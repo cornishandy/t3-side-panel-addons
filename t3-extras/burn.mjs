@@ -15,6 +15,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
+import { normId, plainObject } from "./lib.mjs";
 import {
   KEEP_MS, WINDOWS, DEFAULT_THRESHOLDS, parseClaudeRecord, parseCodexRecord, parseGrokRecord, newCodexState, parseRateTable, overrideTable,
   priceRecord, family, observe, newThreadState, step, tierOf, calibrate,
@@ -58,10 +59,14 @@ export function createBurn(opts = {}) {
   const P = {
     statev2: opts.statev2 ?? path.join(home, ".t3/userdata/statev2.sqlite"),
     claude: path.join(home, ".claude/projects"),
-    codex: { codex: path.join(home, ".codex/sessions"), codex_openai_api: path.join(home, ".codex-t3-api/sessions") },
+    codex: {
+      codex: path.join(home, ".codex/sessions"),
+      codex_openai_api: path.join(home, ".codex-t3-api/sessions"),
+      codex_lean: path.join(home, ".codex-t3-lean/sessions"),
+    },
     grok: path.join(home, ".grok/sessions"),
     rates: path.join(home, ".t3/userdata/usage-model-rates.json"),
-    settings: path.join(home, ".t3/userdata/settings.json"),
+    settings: opts.settings ?? path.join(home, ".t3/userdata/settings.json"),
     scanCache: path.join(home, ".t3/userdata/usage-scan-cache-v5.json"),
   };
   const counts = { ticks: 0, sqlFail: 0, readFail: 0, withheld: 0, unpriced: 0 };
@@ -96,21 +101,20 @@ export function createBurn(opts = {}) {
     });
     return worker;
   }
-  function query(t) {
+  function sqlRequest(fields, timeoutMs) {
     const id = ++reqId;
-    const cutoff = new Date(t - L.mapMinutes * 60_000).toISOString();
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         waiting.delete(id);
         worker?.terminate(); // a stuck read is killed, never left holding the database
         resolve({ error: "timeout" });
-      }, L.sqlTimeoutMs);
+      }, timeoutMs);
       waiting.set(id, (m) => {
         clearTimeout(timer);
         resolve(m);
       });
       try {
-        getWorker().postMessage({ id, file: P.statev2, cutoff, limit: L.maxThreads });
+        getWorker().postMessage({ id, file: P.statev2, ...fields });
       } catch (error) {
         clearTimeout(timer);
         waiting.delete(id);
@@ -119,9 +123,22 @@ export function createBurn(opts = {}) {
     });
   }
 
+  function query(t) {
+    const cutoff = new Date(t - L.mapMinutes * 60_000).toISOString();
+    return sqlRequest({ cutoff, limit: L.maxThreads }, L.sqlTimeoutMs);
+  }
+
+  async function lookupThreadProvider(threadId) {
+    if (typeof threadId !== "string" || threadId.length > 300) return null;
+    const normalized = normId(threadId);
+    if (!normalized) return null;
+    const result = await sqlRequest({ op: "threadProvider", threadId: normalized, exactId: threadId.trim() }, 500);
+    return result.provider ?? null;
+  }
+
   // ---------------- prices: T3's table and overrides, reloaded when they change ----------------
   let rates = { mtime: -1, table: new Map() };
-  let overrides = { mtime: -1, table: new Map() };
+  let settings = { mtime: -1, overrides: new Map(), instances: null };
   function loadPrices() {
     try {
       const st = fs.statSync(P.rates);
@@ -131,7 +148,10 @@ export function createBurn(opts = {}) {
     }
     try {
       const st = fs.statSync(P.settings);
-      if (st.mtimeMs !== overrides.mtime && st.size < 8 << 20) overrides = { mtime: st.mtimeMs, table: overrideTable(JSON.parse(fs.readFileSync(P.settings, "utf8"))?.usagePriceOverrides) };
+      if (st.mtimeMs !== settings.mtime && st.size < 8 << 20) {
+        const config = JSON.parse(fs.readFileSync(P.settings, "utf8"));
+        settings = { mtime: st.mtimeMs, overrides: overrideTable(config?.usagePriceOverrides), instances: config?.providerInstances };
+      }
     } catch (error) {
       if (error.code !== "ENOENT") warn("settings", error);
     }
@@ -144,7 +164,7 @@ export function createBurn(opts = {}) {
       loadPrices();
       const st = fs.statSync(P.scanCache);
       if (st.size > L.scanCacheMaxBytes) return calib;
-      calib = calibrate(JSON.parse(fs.readFileSync(P.scanCache, "utf8")), rates.table, overrides.table, now());
+      calib = calibrate(JSON.parse(fs.readFileSync(P.scanCache, "utf8")), rates.table, settings.overrides, now());
     } catch (error) {
       if (error.code !== "ENOENT") warn("calibration", error);
     }
@@ -175,9 +195,9 @@ export function createBurn(opts = {}) {
       return null;
     }
   }
-  const found = new Map(); // "provider|instance|nativeId" -> { path, root } | { miss: time }
+  const found = new Map(); // "provider|instance|root|nativeId" -> { path, root } | { miss: time }
   let claudeDirs = { at: 0, list: [] };
-  let codexIndex = { at: 0, byId: new Map(), root: null };
+  const codexIndex = new Map();
   let grokDirs = { at: 0, list: [] };
   // This tick's shared work budget: discovery and tailing draw on the same entries, bytes and time.
   let budget = { deadline: Infinity, entries: 0, bytes: 0 };
@@ -209,6 +229,16 @@ export function createBurn(opts = {}) {
     const r = iterDir(root, cap);
     return r.complete ? { at: t, list: r.names } : null;
   }
+  function claudeRootFor(instance) {
+    if (instance === "claudeAgent") return P.claude;
+    const instances = settings.instances;
+    const entry = instances && Object.hasOwn(instances, instance) ? instances[instance] : null;
+    const config = plainObject(entry?.config) ? entry.config : null;
+    const configured = config?.homePath ?? entry?.homePath;
+    if (typeof configured !== "string" || configured.trim() === "") return P.claude;
+    const homePath = configured.startsWith("~/") ? path.join(home, configured.slice(2)) : configured;
+    return path.isAbsolute(homePath) && path.resolve(homePath) === path.dirname(P.claude) ? P.claude : null;
+  }
   function findClaude(id, t) {
     const c = cachedDirs(claudeDirs, P.claude, t, 2_000);
     if (!c) return PARTIAL;
@@ -221,10 +251,9 @@ export function createBurn(opts = {}) {
     }
     return null;
   }
-  function findCodex(instance, id, t) {
-    const root = P.codex[instance];
-    if (!root) return null;
-    const stale = codexIndex.root !== root || (t - codexIndex.at > 2 * 60_000 && !codexIndex.byId.has(id));
+  function findCodex(root, id, t) {
+    let index = codexIndex.get(root);
+    const stale = !index || (t - index.at > 2 * 60_000 && !index.byId.has(id));
     if (stale) {
       const byId = new Map();
       const cut = new Date(t - L.codexIndexDays * 86_400_000);
@@ -252,9 +281,10 @@ export function createBurn(opts = {}) {
         if (error === PARTIAL) return PARTIAL;
         throw error;
       }
-      codexIndex = { at: t, byId, root };
+      index = { at: t, byId };
+      codexIndex.set(root, index);
     }
-    const p = codexIndex.byId.get(id);
+    const p = index.byId.get(id);
     const real = p ? inside(root, p) : null;
     return real ? { path: real, root } : null;
   }
@@ -413,7 +443,7 @@ export function createBurn(opts = {}) {
         if (f.keys.size >= L.maxKeys) f.keys.delete(f.keys.keys().next().value);
         f.keys.set(r.key, r.ts);
       }
-      const { cost, source } = priceRecord(rates.table, overrides.table, r);
+      const { cost, source } = priceRecord(rates.table, settings.overrides, r);
       if (source === "unpriced") counts.unpriced++;
       f.events.push({ ts: r.ts, cost, turn: r.turn, fam: family(r.model), key: r.key });
       if (f.events.length > L.maxEvents) f.events.splice(0, f.events.length - L.maxEvents);
@@ -511,7 +541,7 @@ export function createBurn(opts = {}) {
     // 1. Map threads to sessions (provider + instance + native id).
     const mapped = new Map();
     for (const row of Array.isArray(res.rows) ? res.rows : []) {
-      const prov = PROVIDERS[row.p];
+      const prov = Object.hasOwn(PROVIDERS, row.p) ? PROVIDERS[row.p] : null;
       if (!prov || typeof row.t !== "string" || row.t.length > 200 || typeof row.n !== "string" || !SAFE_ID.test(row.n)) continue; // e.g. Gemini: not measured
       if (!mapped.has(row.t)) mapped.set(row.t, { provider: prov.name, kind: prov.kind, sessions: [] });
       mapped.get(row.t).sessions.push({ p: row.p, i: typeof row.i === "string" ? row.i : row.p, n: row.n });
@@ -527,11 +557,18 @@ export function createBurn(opts = {}) {
     const unresolved = new Set();
     for (const [threadId, m] of mapped) {
       for (const s of m.sessions) {
-        const key = `${s.p}|${s.i}|${s.n}`;
+        const root = s.p === "claudeAgent" ? claudeRootFor(s.i)
+          : s.p === "codex" && Object.hasOwn(P.codex, s.i) ? P.codex[s.i]
+          : s.p === "grok" && s.i === "grok" ? P.grok : null;
+        if (!root) {
+          unresolved.add(threadId);
+          continue;
+        }
+        const key = `${s.p}|${s.i}|${root ?? ""}|${s.n}`;
         let hit = found.get(key);
         if ((!hit || (hit.miss && t - hit.miss > 2 * 60_000)) && lookups < L.discoveriesPerTick) {
           lookups++;
-          const f = s.p === "claudeAgent" ? (s.i === "claudeAgent" ? findClaude(s.n, t) : null) : s.p === "codex" ? findCodex(s.i, s.n, t) : s.i === "grok" ? findGrok(s.n, t) : null;
+          const f = s.p === "claudeAgent" ? findClaude(s.n, t) : s.p === "codex" ? findCodex(root, s.n, t) : findGrok(s.n, t);
           if (f === PARTIAL) {
             unresolved.add(threadId); // the budget ran out mid-search: unknown this tick, no miss recorded
             continue;
@@ -654,6 +691,7 @@ export function createBurn(opts = {}) {
 
   return {
     tick,
+    lookupThreadProvider,
     snapshot,
     recalibrate,
     stats: () => ({ ...counts, threads: threads.size, files: files.size }),

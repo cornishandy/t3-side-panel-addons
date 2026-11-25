@@ -1,0 +1,219 @@
+// Exercise the installed script's normal fetch, navigation, resize and popover entry points.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { readFile, readdir, mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+const min = 60_000;
+const at = (d, h, m = 0, s = 0) => new Date(2026, 10, d, h, m, s).getTime();
+const stamp = at(25, 14, 2, 44), week = at(26, 7), sunday = at(29, 15, 59, 59);
+function reading(role, usedPct, resetsAt, projection) {
+  const long = role === "long";
+  return { id: long ? "cwk" : "c5h", role, kind: long ? "weekly" : "session", label: long ? "Week" : "5-hour",
+    name: long ? "week" : "5-hour", usedPct, leftPct: 100 - usedPct, resetsAt, lengthSec: long ? 7 * 86400 : 18000,
+    fetchedAt: stamp, live: true, projection, projectionAt: stamp, projectionUsed: usedPct };
+}
+function state(mode = "live") {
+  const offline = mode === "offline";
+  const a = { id: "ultra", label: "Ultra", direct: true, disabled: false, status: "active", unavailable: false, cooling: false,
+    cooldownUntil: null, fableCooling: false, fableCooldownUntil: null, source: "usage-api", ageMin: 0,
+    dataAt: stamp, usageAgeMin: 0, usageDataAt: stamp, hasRoomField: true, room: false, hasFableRoomField: true, fableRoom: false,
+    fableResetsAt: sunday, windows: [reading("long", 100, sunday, 105)], scoped: [{ model: "Fable", usedPct: 71, resetsAt: sunday }] };
+  const peer = { ...a, id: "ultra-2", label: "Ultra 2", direct: false, room: true, fableRoom: true, source: "headers",
+    windows: [reading("long", 7, week, 7), reading("short", 34, at(25, 18), 162.579)],
+    scoped: [{ model: "Fable", usedPct: 8, resetsAt: week }], fableResetsAt: week };
+  if (mode === "stale") {
+    peer.ageMin = peer.usageAgeMin = 45;
+    peer.dataAt = peer.usageDataAt = stamp - 45 * min;
+  }
+  if (mode === "ceiling") {
+    peer.usageAgeMin = 31;
+    peer.usageDataAt = stamp - 31 * min;
+    peer.scoped[0].usedPct = 96;
+  }
+  if (mode === "cooling") {
+    peer.cooling = true;
+    peer.cooldownUntil = at(25, 16);
+    peer.room = peer.fableRoom = false;
+  }
+  if (mode === "unknown") peer.room = null;
+  const claudeHub = { checkedAt: stamp, ageMin: peer.ageMin, room: null, fableRoom: null, offline,
+    accounts: offline ? [] : [a, peer], roster: offline ? [a, peer].map(({ id, label, direct }) => ({ id, label, direct })) : [] };
+  const base = { colour: "#d97757", source: "lab-usage", live: true, hasMeter: true, fetchedAt: stamp };
+  const lu = { ...base, id: "claude", name: "Claude", windows: a.windows, verdict: { tier: "T0", tierName: "T0 normal (Ultra 2 has room)",
+    today: { spent: 51.2, share: 5.7 }, stops: ["hold"], hubPool: true, hubWithRoom: ["Ultra 2"], hubWithRoomUnmatched: false,
+    scoped: [], fableStop: 90 } };
+  const second = { ...base, id: "claude-ultra-2", name: "Claude Ultra 2", shortName: "Ultra 2", carrierAt: stamp, hubAccount: true,
+    fetchedAt: peer.dataAt, usageFetchedAt: peer.usageDataAt, hub: { ...peer, offline }, windows: peer.windows, verdict: { scoped: peer.scoped, fableStop: null } };
+  if (offline) Object.assign(second, { live: false, hubOffline: true, hasMeter: false, showUnknown: true, noMeter: "hub offline", fetchedAt: null,
+    usageFetchedAt: null, windows: [], hub: { id: peer.id, label: peer.label, direct: false, offline: true }, verdict: null });
+  const codex = { ...base, id: "codex", name: "Codex", windows: [reading("long", mode === "narrow" ? 95 : 3, sunday, null)], verdict: null };
+  return { localEnvironmentId: "local-env", claudeRoute: "hub", claudeRouteFor: null, claudeRouteEnv: null,
+    tools: { labUsage: true, handover: false }, claudeInstances: { known: true, anyEnabled: true, hasDirectEnabled: true, allHub: false },
+    usage: { fetchedAt: stamp, claudeHub, labs: [lu, second, codex] } };
+}
+
+// Locate the fitted value after a real ResizeObserver update and its post-layout refit.
+async function fitClock() {
+  const host = document.querySelector("aside");
+  for (let width = 226; width >= 145; width -= 2) {
+    host.style.width = width + "px";
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    const value = host.querySelectorAll(".t3x-bar-val")[2];
+    const time = value.querySelector("time");
+    if (time && value.scrollWidth <= value.clientWidth + 1) return [value.innerText, time.title];
+  }
+  return [];
+}
+
+// Only the loopback service is substituted. The HTML provides the same three host anchors as T3.
+function page(initial) {
+  return '<html lang="en"><meta charset="utf-8"><link rel="stylesheet" href="/extras.css"><style>' +
+    ':root{--font-sans:system-ui;--foreground:#242424;--background:white;--popover:white;--popover-foreground:#242424;--muted-foreground:#555;--warning:#975100;--border:#bbb}' +
+    'html.dark{--foreground:white;--background:#171717;--popover:#171717;--popover-foreground:white;--muted-foreground:#aaa;--warning:#ffba56;--border:#555}' +
+    'body{background:var(--background);color:var(--foreground);font-family:system-ui}[data-slot=sidebar-footer]{width:226px}button{box-sizing:border-box}</style>' +
+    '<div data-workspace-titlebar-controls><div></div></div><aside data-slot="sidebar-footer"></aside><div data-chat-composer-actions="right"></div>' +
+    '<script>window.fixture=' + JSON.stringify(initial) + ';Date.now=()=>'+stamp+';window.sent=[];' +
+    'window.fetch=async(input)=>{const u=new URL(input,location.href);if(u.pathname==="/state"){sent.push(u.search);' +
+    'const st=structuredClone(fixture);const env=u.searchParams.get("env"),thread=u.searchParams.get("thread");' +
+    'if(env==="local-env"){Object.assign(st,{claudeRoute:"direct",claudeRouteFor:thread,claudeRouteEnv:env});if(window.holdLocal)await new Promise(r=>window.releaseLocal=r)}' +
+    'return Response.json(st)} return Response.json({samples:[],threads:{},ok:false})};</script><script src="/extras.js"></script></html>';
+}
+
+async function openChrome() {
+  const root = path.join(os.homedir(), ".t3/tools/chrome-headless-shell/mac-arm64");
+  const versions = process.env.CHROME_BIN ? [] : (await readdir(root)).filter((s) => /^\d+(\.\d+)+$/.test(s)).sort((a,b) => b.localeCompare(a, "en", { numeric: true }));
+  const bin = process.env.CHROME_BIN || path.join(root, versions[0], "chrome-headless-shell");
+  const profile = await mkdtemp(path.join(os.tmpdir(), "hub-usage-browser-"));
+  const chrome = spawn(bin, ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--disable-background-networking",
+    "--remote-debugging-pipe", "--user-data-dir=" + profile, "about:blank"], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
+  const exited = once(chrome, "exit");
+  const pending = new Map();
+  let id = 0, buffer = "", sessionId;
+  chrome.stdio[4].setEncoding("utf8");
+  chrome.stdio[4].on("data", (chunk) => {
+    buffer += chunk;
+    for (let end; (end = buffer.indexOf("\0")) >= 0;) {
+      const msg = JSON.parse(buffer.slice(0, end));
+      buffer = buffer.slice(end + 1);
+      const p = pending.get(msg.id);
+      if (!p) continue;
+      pending.delete(msg.id);
+      if (msg.error) p.reject(Error(msg.error.message));
+      else p.resolve(msg.result);
+    }
+  });
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const n = ++id;
+    pending.set(n, { resolve, reject });
+    chrome.stdio[3].write(JSON.stringify({ id: n, method, params, sessionId }) + "\0");
+  });
+  const close = async () => { chrome.kill(); await exited; await rm(profile, { recursive: true, force: true, maxRetries: 3 }); };
+  try {
+    const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+    ({ sessionId } = await send("Target.attachToTarget", { targetId, flatten: true }));
+    const ev = async (expression) => {
+      const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+      if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+      return r.result.value;
+    };
+    const wait = async (expression) => {
+      for (let i = 0; i < 120; i++) {
+        if (await ev(expression)) return;
+        await delay(25);
+      }
+      throw Error("Browser condition timed out: " + expression);
+    };
+    return { send, ev, wait, close };
+  } catch (e) { await close(); throw e; }
+}
+
+test("real sidebar, header, composer and popover in dark and light, including a delayed direct reply", { timeout: 35_000 }, async () => {
+  const [js, css] = await Promise.all(["js", "css"].map((ext) => readFile(new URL("../public/extras." + ext, import.meta.url))));
+  const server = createServer((req, res) => {
+    const [type, data] = req.url === "/extras.js" ? ["text/javascript", js] : req.url === "/extras.css" ? ["text/css", css] : ["text/html", page(state())];
+    res.writeHead(200, { "Content-Type": type + "; charset=utf-8" }).end(data);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  let browser;
+  try {
+    browser = await openChrome();
+    const { send, ev, wait } = browser;
+    const size = (height) => send("Emulation.setDeviceMetricsOverride", { width: 1100, height, deviceScaleFactor: 1, mobile: false });
+    await size(960);
+    await send("Page.navigate", { url: "http://127.0.0.1:" + server.address().port + "/#/remote-env/thread-one" });
+    await wait('document.querySelectorAll(".t3x-bar").length===3');
+    const rows = 'Array.from(document.querySelectorAll(".t3x-lab-name"), e=>e.textContent)';
+    const chip = 'document.querySelector(".t3x-meter-text")';
+    const second = 'document.querySelectorAll(".t3x-lab")[1]';
+    const refresh = async (mode, condition) => {
+      await ev('window.fixture=' + JSON.stringify(state(mode)) + ';window.dispatchEvent(new Event("focus"));void 0');
+      await wait(condition);
+    };
+    for (const theme of ["dark", "light"]) {
+      await ev('document.documentElement.classList.toggle("dark",' + (theme === "dark") + ')');
+      await size(960);
+      await wait('!document.querySelector(".t3x-bars").classList.contains("t3x-bars-c")');
+      await refresh("live", chip + '.innerText.startsWith("Claude Ultra 2 5h 66%")');
+      assert.deepEqual(await ev(rows), ["Claude Ultra", "Claude Ultra 2", "Codex"]);
+      assert.equal(await ev('getComputedStyle(document.querySelectorAll(".t3x-glyph-hub")[1]).marginLeft'), "-4px");
+      assert.match(await ev('document.querySelector(".t3x-glyph-hub").title'), /Claude Ultra ·/);
+      assert.match(await ev('document.querySelectorAll(".t3x-glyph-hub")[1].title'), /Claude Ultra 2 ·/);
+      await ev('document.querySelector(".t3x-bars").click()');
+      await wait('!!document.querySelector(".t3x-hub-tier")');
+      assert.deepEqual(await ev('Array.from(document.querySelector(".t3x-hub-line").parentNode.children,e=>e.className).filter(s=>["t3x-pop-head","t3x-hub-line","t3x-hub-tier","t3x-legend"].includes(s))'),
+        ["t3x-pop-head", "t3x-hub-line", "t3x-hub-tier", "t3x-legend"]);
+      assert.match(await ev('document.querySelector(".t3x-hub-line").innerText'), /room on Ultra 2 · Fable room on Ultra 2/);
+      assert.match(await ev('document.querySelector(".t3x-lab").textContent'), /Limit reached \(100% used\)/);
+      assert.match(await ev('document.querySelector(".t3x-lab").textContent'), /today 51.2 of 5.7 points/);
+      assert.doesNotMatch(await ev('document.querySelector(".t3x-lab").textContent'), /Fable: estimated|T0 normal/);
+      assert.equal(await ev(second + '.querySelector(".t3x-fc").textContent'), "5-hour: estimated to run out Wed 4:04 PM at this pace");
+      assert.match(await ev(second + '.innerText'), /Week projection/);
+      assert.ok(await ev('!!document.querySelector(".t3x-lab .t3x-b-stop")'));
+      assert.equal(await ev(second + '.querySelector(".t3x-b-stop") === null'), true);
+      await refresh("stale", chip + '.classList.contains("t3x-dim") && !!document.querySelector(".t3x-row-stale")');
+      assert.match(await ev('document.querySelector(".t3x-hub-line").textContent'), /Ultra 2 read 45 min ago/);
+      assert.equal(await ev('document.querySelector(".t3x-hub-tier").title'), "T0 normal (Ultra 2 has room)");
+      await refresh("ceiling", chip + '.textContent.startsWith("Claude Ultra 2 Fable 4%")');
+      assert.ok(await ev(chip + '.classList.contains("t3x-dim")'));
+      await refresh("cooling", chip + '.textContent.includes("cooling · until 4:00 PM")');
+      assert.equal(await ev(second + '.querySelector(".t3x-hub-warn").textContent'), "cooling until Wed 4:00 PM");
+      await refresh("unknown", chip + '.textContent.includes("Codex 97% · Claude hub —")');
+      await refresh("offline", second + '.textContent.includes("— · hub offline")');
+      await ev('document.querySelector(".t3x-bars").click()');
+      await refresh("narrow", chip + '.textContent.startsWith("Codex 5%")');
+      await size(680);
+      await wait('document.querySelector(".t3x-bars").classList.contains("t3x-bars-c")');
+      assert.deepEqual(await ev(rows), ["Ultra", "Ultra 2", "Codex"]);
+      assert.match(await ev('document.querySelector(".t3x-bars").getAttribute("aria-label")'), /Claude Ultra 2/);
+      // Resize an actual column until the shortened clock fits but the full local time doesn't.
+      const fit = await ev("(" + fitClock.toString() + ")()");
+      assert.deepEqual(fit, ["5% · Sun 3:59p", "Sun 3:59 PM"]);
+      await ev('document.querySelector("aside").style.width="226px"');
+    }
+
+    await ev('window.holdLocal=true;location.hash="/local-env/thread-one"');
+    await wait('typeof window.releaseLocal==="function"');
+    await ev('location.hash="/remote-env/thread-one"');
+    await wait('sent.at(-1).includes("env=remote-env")');
+    await ev('window.releaseLocal();window.holdLocal=false');
+    await delay(60);
+    assert.match(await ev(chip + '.textContent'), /^Codex 5%/);
+    await ev('location.hash="/local-env/thread-one"');
+    await wait(chip + '.textContent.startsWith("Claude Ultra 0%")');
+    await ev('location.hash="/remote-env/thread-one"');
+    await wait(chip + '.textContent.startsWith("Codex 5%")');
+    assert.ok(await ev('sent.some(q=>q.includes("thread=thread-one&env=local-env"))'));
+  } finally {
+    if (browser) await browser.close();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

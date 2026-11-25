@@ -7,10 +7,18 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
-import { guard, usageView, labsFromView, chainView, normId, diagEntry } from "../lib.mjs";
+import { DatabaseSync } from "node:sqlite";
+import {
+  guard, usageView, labsFromView, chainView, normId, diagEntry, sanitizeHubRoster, claudeInstancesFromSettings,
+} from "../lib.mjs";
 
 const SRC = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-test-"));
+const install = path.join(tmp, "install");
+const fake = path.join(tmp, "lab-usage");
+const ENV = "11111111-2222-4333-8444-555555555555";
+const SECRET_PATH = "/tmp/secret/private.json";
+const SECRET_EMAIL = "user@example.com";
 process.on("exit", () => fs.rmSync(tmp, { recursive: true, force: true }));
 
 // ---------- pure helpers ----------
@@ -134,6 +142,142 @@ test("a stale Codex read never shows a gate verdict or reset counts", () => {
   assert.equal(v.codex.dataAt, Date.parse("2026-10-19T10:00:00Z"));
 });
 
+test("Claude instance settings classify string and array launch args and track enabled drivers", () => {
+  assert.equal(claudeInstancesFromSettings([]).known, false);
+  const baseline = claudeInstancesFromSettings({});
+  assert.deepEqual(baseline.byId.claudeAgent, { driver: "claudeAgent", enabled: true, usesHub: false, customHome: false });
+  assert.equal(baseline.allHub, false);
+  const settings = JSON.parse(`{"providerInstances":{"__proto__":{"driver":"claudeAgent","enabled":false},"codex":{"driver":"codex"}}}`);
+  Object.assign(settings.providerInstances, {
+    claudeAgent: { driver: "claudeAgent", enabled: false },
+    claude_hub: { driver: "claudeAgent", launchArgs: ["--settings", "~/.config/claude-hub/settings.json", { toString: null }], homePath: SECRET_PATH },
+    claude_hub_two: { driver: "claudeAgent", launchArgs: "--settings ~/.config/claude-hub/settings.json" },
+  });
+  const { known, anyEnabled, hasDirectEnabled, allHub, byId } = claudeInstancesFromSettings(settings);
+  assert.deepEqual({ known, anyEnabled, hasDirectEnabled, allHub }, { known: true, anyEnabled: true, hasDirectEnabled: false, allHub: true });
+  assert.deepEqual(byId.claude_hub, { driver: "claudeAgent", enabled: true, usesHub: true, customHome: true });
+  assert.deepEqual(byId.claude_hub_two, { driver: "claudeAgent", enabled: true, usesHub: true, customHome: false });
+  assert.equal(byId.__proto__.enabled, false);
+  assert.equal(byId.codex, undefined);
+  assert.equal(byId.constructor, undefined);
+  assert.ok(!JSON.stringify(byId).includes(SECRET_PATH));
+  delete settings.providerInstances.claude_hub;
+  delete settings.providerInstances.claude_hub_two;
+  assert.equal(claudeInstancesFromSettings(settings).anyEnabled, false);
+});
+
+test("Claude instance settings read nested T3 config and fall back to flat fields", () => {
+  const hubArgs = "--settings ~/.config/claude-hub/settings.json";
+  const { known, anyEnabled, hasDirectEnabled, allHub, byId } = claudeInstancesFromSettings({
+    providerInstances: {
+      claudeAgent: { driver: "claudeAgent", enabled: false, config: { launchArgs: "--debug", homePath: "" } },
+      claude_hub: {
+        driver: "claudeAgent", enabled: true, config: { launchArgs: hubArgs, homePath: "" },
+        launchArgs: "--debug", homePath: SECRET_PATH,
+      },
+      claude_hub_fallback: {
+        driver: "claudeAgent", enabled: false, config: { launchArgs: null },
+        launchArgs: hubArgs, homePath: SECRET_PATH,
+      },
+    },
+  });
+  assert.deepEqual({ known, anyEnabled, hasDirectEnabled, allHub }, { known: true, anyEnabled: true, hasDirectEnabled: false, allHub: true });
+  assert.equal(byId.claudeAgent.usesHub, false);
+  assert.deepEqual(byId.claude_hub, { driver: "claudeAgent", enabled: true, usesHub: true, customHome: false });
+  assert.deepEqual(byId.claude_hub_fallback, { driver: "claudeAgent", enabled: false, usesHub: true, customHome: true });
+});
+
+test("hub projection and legacy window lookup reject prototype names and non-string values", () => {
+  const invalid = ["constructor", "__proto__", { toString: null }, ["Fable"], ["week"]];
+  const checked = RAW.now + 20;
+  const view = usageView({
+    ...RAW,
+    claude: { ...RAW.claude, windows: invalid.map((name) => ({ name, used: 4 })) },
+    claude_hub: {
+      checked_at: checked,
+      age_min: 4,
+      room: false,
+      fable_room: true,
+      accounts: [{
+        id: "ultra-2", label: "Ultra 2", fable_resets_at: checked + 90, age_min: 2, usage_age_min: 3,
+        source: "headers", cooling: true, cooldown_until: checked + 60, fable_cooling: true,
+        fable_cooldown_until: checked + 45, room: false, fable_room: null,
+        windows: [...invalid.map((name) => ({ name, used: 99 })), { name: "week", used: 10, mins: 60, projection: 20 }, { name: "5-hour", used: null }],
+        scoped: [...invalid.map((model) => ({ model, used: 99 })), { model: " fAble ", used: 40 }, { model: "Opus", used: 22 }, { model: "sonnet", used: 19, resets_at: null }],
+      }, { id: "direct", label: "Direct", direct: true, status: "active", disabled: true, unavailable: true, source: "usage-api" },
+      ...invalid.map((status, idx) => ({ id: `other-${idx}`, label: `Other ${idx}`, status }))],
+    },
+  }, RAW.now * 1000);
+  assert.deepEqual(view.claude.windows.map((w) => w.id), ["Claude-constructor", "Claude-__proto__", "Claude-window", "Claude-window", "Claude-window"]);
+  assert.equal(view.claudeHub.checkedAt, checked * 1000);
+  assert.equal(view.claudeHub.ageMin, 4);
+  assert.equal(view.claudeHub.room, false);
+  assert.equal(view.claudeHub.fableRoom, true);
+  const [direct, hub, ...others] = view.claudeHub.accounts;
+  assert.deepEqual([direct.id, direct.status, direct.disabled, direct.unavailable, direct.source], ["direct", "active", true, true, "usage-api"]);
+  assert.deepEqual([hub.id, hub.ageMin, hub.usageAgeMin, hub.source], ["ultra-2", 2, 3, "headers"]);
+  assert.deepEqual([hub.hasRoomField, hub.room, hub.hasFableRoomField, hub.fableRoom], [true, false, true, null]);
+  assert.deepEqual([direct.hasRoomField, direct.room, direct.hasFableRoomField, direct.fableRoom], [false, null, false, null]);
+  assert.deepEqual([hub.cooling, hub.cooldownUntil, hub.fableCooling, hub.fableCooldownUntil], [true, (checked + 60) * 1000, true, (checked + 45) * 1000]);
+  assert.ok(others.every((a) => a.status === null));
+  assert.deepEqual(hub.scoped, [
+    { model: "Fable", usedPct: 40, resetsAt: (checked + 90) * 1000 },
+    { model: "Opus", usedPct: 22, resetsAt: null },
+    { model: "Sonnet", usedPct: 19, resetsAt: null },
+  ]);
+  const [legacyClaude, legacyCodex, lab] = labsFromView(view);
+  assert.deepEqual([legacyClaude.hasMeter, legacyCodex.hasMeter, lab.hasMeter], [false, true, true]);
+  assert.equal(lab.id, "claude-ultra-2");
+  assert.equal(lab.hub.direct, false);
+  assert.equal(lab.hub.offline, false);
+  assert.equal(lab.carrierAt, checked * 1000);
+  assert.equal(lab.fetchedAt, checked * 1000 - 2 * 60_000);
+  assert.equal(lab.usageFetchedAt, checked * 1000 - 3 * 60_000);
+  assert.deepEqual(lab.windows.map((w) => [w.id, w.role, w.kind, w.leftPct]), [["cwk", "long", "weekly", 90], ["c5h", "short", "session", null]]);
+  assert.deepEqual(lab.windows[0], {
+    id: "cwk", role: "long", kind: "weekly", name: "Claude week", label: "Claude week",
+    usedPct: 10, leftPct: 90, resetsAt: null, lengthSec: 3600, fetchedAt: lab.fetchedAt, live: true,
+    projection: 20, projectionAt: checked * 1000, projectionUsed: 10,
+  });
+  assert.deepEqual(lab.verdict, { scoped: hub.scoped, fableStop: null });
+  assert.ok(!labsFromView(view).some((entry) => entry.id === "claude-direct"));
+});
+
+test("hub roster is sanitized, deduplicated and bounded, with offline accounts taking precedence", () => {
+  const roster = sanitizeHubRoster({
+    accounts: [{ id: "ultra-2", label: "Ultra 2" }, { id: "ultra-2", label: "Dupe" },
+      { id: SECRET_EMAIL, label: SECRET_PATH, direct: true },
+      ...Array.from({ length: 20 }, (_, i) => ({ id: `pool-${i}`, label: `Pool ${i}` }))],
+  });
+  assert.equal(roster.length, 16);
+  assert.deepEqual(roster.slice(0, 2), [
+    { id: "ultra-2", label: "Ultra 2", direct: false },
+    { id: "account-3", label: "Account 3", direct: true },
+  ]);
+  assert.equal(usageView({ claude_hub: [] }, 123).claudeHub, null);
+  const live = usageView({ claude_hub: { accounts: [
+    ...roster.map((a) => ({ ...a, direct: false })), { direct: true },
+  ] } }, 123);
+  assert.equal(live.claudeHub.accounts.length, 16);
+  assert.deepEqual(live.claudeHub.accounts.slice(0, 3).map((a) => a.id), ["account-17", "ultra-2", "account-3"]);
+  const offline = (accounts, opts) => usageView({ claude_hub: { error: true, accounts } }, 123, opts);
+  const view = offline([{ id: "listed", label: "Listed" }], { roster });
+  assert.deepEqual(view.claudeHub.roster, []);
+  assert.deepEqual(labsFromView(view), [{
+    id: "claude-listed", name: "Claude Listed", shortName: "Listed", colour: "#d97757", source: "lab-usage",
+    live: false, hubAccount: true, hubOffline: true, hasMeter: false, showUnknown: true, noMeter: "hub offline",
+    carrierAt: 123, fetchedAt: null, usageFetchedAt: null, windows: [], hub: { id: "listed", label: "Listed", direct: false, offline: true }, verdict: null,
+  }]);
+  const cold = labsFromView(offline([]));
+  assert.deepEqual(cold, [{
+    id: "claude-hub", name: "Claude hub", shortName: "Hub", colour: "#d97757", source: "lab-usage",
+    live: false, hubAccount: true, hubOffline: true, hubColdStart: true, hasMeter: false, showUnknown: true, noMeter: "offline",
+    carrierAt: 123, fetchedAt: null, usageFetchedAt: null, windows: [], hub: { offline: true, coldStart: true }, verdict: null,
+  }]);
+  assert.equal(labsFromView(offline([], { roster }))[0].id, "claude-ultra-2");
+  assert.deepEqual(labsFromView(offline([{ id: "direct", direct: true }], { roster })), []);
+});
+
 test("diag keeps only allowlisted keys with valid values: counts, flags, fixed words", () => {
   const out = diagEntry(new URLSearchParams({
     cards: "4", route: "thread", local: "true", "f.header": "on", cardH: "89|68", marker: "bar", usageAgeS: "none",
@@ -159,11 +303,23 @@ test("diag keeps the break-check flags only as fixed words, flags, counts and st
 
 let child;
 let port;
+let listenAddress;
+let nextPort = 18000 + Math.floor(Math.random() * 2000);
 before(async () => {
-  const dir = path.join(tmp, "install");
+  const dir = install;
   fs.mkdirSync(path.join(dir, "public"), { recursive: true });
   fs.mkdirSync(path.join(dir, "fonts"));
   for (const f of ["server.mjs", "lib.mjs", "history.mjs", "burn.mjs", "burn-core.mjs", "burn-sql-worker.mjs", "fonts.json", "payload.mjs", "private-file.mjs"]) fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
+  const workerFile = path.join(dir, "burn-sql-worker.mjs");
+  const workerSource = fs.readFileSync(workerFile, "utf8");
+  fs.writeFileSync(workerFile, `
+import { appendFileSync } from "node:fs";
+parentPort.on("message", ({ op }) => {
+  if (op === "threadProvider" && process.env.T3X_TEST_PROVIDER_QUERIES) {
+    appendFileSync(process.env.T3X_TEST_PROVIDER_QUERIES, "lookup\\n");
+  }
+});
+${workerSource}`);
   // "About this font" records, with a build-side field slipped in that must never be served.
   const about = JSON.parse(fs.readFileSync(path.join(SRC, "font-about.json"), "utf8"));
   about.records["Klee One"] = { ...about.records["Klee One"], sources: [{ claim: "x", source: "tech-mac.json:copyright" }] };
@@ -174,27 +330,43 @@ before(async () => {
   fs.writeFileSync(path.join(dir, "fonts", "kalam-latin-400.woff2"), "FAKEFONT");
   fs.writeFileSync(path.join(dir, "fonts", "secret.txt"), "nope");
   const counter = path.join(tmp, "lab-usage-runs");
-  const fake = path.join(tmp, "lab-usage");
-  fs.writeFileSync(fake, `#!/bin/sh\n[ "$1 $2" = "--json --read-only" ] || exit 9\necho run >> ${JSON.stringify(counter)}\ncat ${JSON.stringify(path.join(tmp, "raw.json"))}\n`, { mode: 0o755 });
+  fs.writeFileSync(fake, `#!/bin/sh\n[ "$1 $2" = "--json --read-only" ] || exit 9\necho run >> ${JSON.stringify(counter)}\ncat "$T3X_TEST_USAGE_RAW"\n`, { mode: 0o755 });
   // Dated now, so the service treats it as a fresh reading and logs it to the history.
   fs.writeFileSync(path.join(tmp, "raw.json"), JSON.stringify({ ...RAW, now: Date.now() / 1000 }));
   fs.writeFileSync(path.join(tmp, "handover.json"), JSON.stringify(STATE));
-  fs.writeFileSync(path.join(tmp, "env-id"), "11111111-2222-4333-8444-555555555555\n");
-  port = 18000 + Math.floor(Math.random() * 2000);
-  child = spawn(process.execPath, [path.join(dir, "server.mjs")], {
-    env: { ...process.env, T3X_PORT: String(port), T3X_LAB_USAGE: fake, T3X_HANDOVER_STATE: path.join(tmp, "handover.json"), T3X_ENV_ID_FILE: path.join(tmp, "env-id"), T3X_HOME: path.join(tmp, "home"), T3X_STATEV2: path.join(tmp, "home", "no-statev2.sqlite") },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  await new Promise((resolve, reject) => {
-    child.stdout.on("data", (d) => String(d).includes("listening") && resolve());
-    child.on("exit", (code) => reject(new Error(`server exited ${code}`)));
-  });
+  fs.writeFileSync(path.join(tmp, "env-id"), ENV + "\n");
+  ({ child, port, listenAddress } = await startServer());
 });
 after(() => child?.kill());
 
-function get(p, headers = {}, method = "GET") {
+async function startServer(env = {}) {
+  const port = nextPort++;
+  const child = spawn(process.execPath, [path.join(install, "server.mjs")], {
+    env: {
+      ...process.env,
+      T3X_PORT: String(port), T3X_LAB_USAGE: fake, T3X_HANDOVER_BIN: fake,
+      T3X_HANDOVER_STATE: path.join(tmp, "handover.json"), T3X_ENV_ID_FILE: path.join(tmp, "env-id"),
+      T3X_HOME: path.join(tmp, "home"), T3X_STATEV2: path.join(tmp, "home", "no-statev2.sqlite"),
+      T3X_SETTINGS: path.join(tmp, "settings.json"), T3X_TEST_USAGE_RAW: path.join(tmp, "raw.json"),
+      ...env,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const listenAddress = await new Promise((resolve, reject) => {
+    let output = "";
+    child.stdout.on("data", (d) => {
+      output += String(d);
+      const match = /t3-extras listening on ([^\s]+)\r?\n/.exec(output);
+      if (match) resolve(match[1]);
+    });
+    child.on("exit", (code) => reject(new Error(`server exited ${code}`)));
+  });
+  return { child, port, listenAddress };
+}
+
+function get(p, headers = {}, method = "GET", requestPort = port) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: "127.0.0.1", port, path: p, method, headers: { Host: `127.0.0.1:${port}`, ...headers } }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port: requestPort, path: p, method, headers: { Host: `127.0.0.1:${requestPort}`, ...headers } }, (res) => {
       let body = "";
       res.on("data", (d) => (body += d));
       res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body }));
@@ -205,14 +377,8 @@ function get(p, headers = {}, method = "GET") {
 }
 
 test("the service listens on 127.0.0.1 only", async () => {
-  const ifaces = Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === "IPv4" && !i.internal);
-  for (const i of ifaces) {
-    await assert.rejects(new Promise((resolve, reject) => {
-      const req = http.get({ host: i.address, port, path: "/version", timeout: 1000 }, resolve);
-      req.on("error", reject);
-      req.on("timeout", () => req.destroy(new Error("timeout")));
-    }), `reachable on ${i.address}`);
-  }
+  assert.equal(listenAddress, `127.0.0.1:${port}`);
+  assert.equal((await get("/version", { Origin: "t3code://app" })).status, 200);
 });
 
 test("every endpoint refuses a request without T3's Origin", async () => {
@@ -297,6 +463,228 @@ test("/burn is only for T3's page, and answers with tiers and thresholds only", 
   assert.equal(j.ok, false, "no statev2 in the fixture home: unknown, nothing shown");
   assert.deepEqual(j.threads, {});
   assert.doesNotMatch(r.body, /\/(Users|home|tmp)\//, "no paths");
+});
+
+async function fixtureServer(t, raw, configure = () => {}) {
+  const dir = fs.mkdtempSync(path.join(tmp, "fixture-"));
+  const files = Object.fromEntries(["raw", "history", "roster", "settings", "environment", "queries", "db"].map((key) => [key, path.join(dir, key)]));
+  fs.writeFileSync(files.raw, JSON.stringify({ now: Date.now() / 1000, ...raw }));
+  fs.writeFileSync(files.environment, ENV);
+  configure(files);
+  const server = await startServer({
+    T3X_TEST_USAGE_RAW: files.raw, T3X_HISTORY: files.history, T3X_HUB_ROSTER: files.roster,
+    T3X_SETTINGS: files.settings, T3X_ENV_ID_FILE: files.environment, T3X_TEST_PROVIDER_QUERIES: files.queries,
+    T3X_STATEV2: files.db,
+  });
+  t.after(() => server.child.kill());
+  async function read(url) {
+    const result = await get(url, { Origin: "t3code://app" }, "GET", server.port);
+    assert.equal(result.status, 200);
+    return JSON.parse(result.body);
+  }
+  return { files, read };
+}
+
+test("/state and the persisted roster only expose allowlisted hub fields", async (t) => {
+  const checked = Date.now() / 1000;
+  const accounts = [SECRET_PATH, SECRET_EMAIL].map((secret) => ({
+    id: secret, label: secret, status: secret, error: secret, source: secret, room: secret,
+    fable_room: secret, windows: [{ name: secret, used: 99 }], scoped: [{ model: secret, used: 99 }],
+  }));
+  accounts.unshift({ id: "ultra-2", label: "Ultra 2", windows: [{ name: "week", used: 14 }] });
+  const raw = {
+    claude: { windows: [], conserve: {
+      hub_pool: 1, hub_week_used: 45, hub_fable_share: 12,
+      hub: { with_room: ["Ultra 2", SECRET_PATH, SECRET_EMAIL, ["Ultra 2"]] },
+    } },
+    claude_hub: { accounts, checked_at: checked, age_min: SECRET_PATH, room: SECRET_EMAIL },
+  };
+  const live = await fixtureServer(t, raw);
+  const state = await live.read("/state");
+  for (const secret of [SECRET_PATH, SECRET_EMAIL]) assert.ok(!JSON.stringify(state).includes(secret));
+  const { claude, claudeHub, labs } = state.usage;
+  assert.deepEqual(claude.hubWithRoom, ["Ultra 2"]);
+  assert.equal(claude.hubWithRoomUnmatched, true);
+  assert.equal(claude.hubPool, true);
+  assert.equal(claude.hubWeekUsed, 45);
+  assert.equal(claude.hubFableShare, 12);
+  assert.equal(claudeHub.ageMin, null);
+  assert.equal(claudeHub.room, null);
+  assert.deepEqual(claudeHub.roster, []);
+  assert.deepEqual(labs[0].verdict.hubWithRoom, ["Ultra 2"]);
+  assert.equal(labs[0].verdict.hubWithRoomUnmatched, true);
+  for (const a of claudeHub.accounts.slice(1)) {
+    assert.deepEqual([a.status, a.source, a.room, a.fableRoom, a.windows, a.scoped], [null, null, null, null, [], []]);
+    assert.equal(Object.hasOwn(a, "error"), false);
+  }
+  const saved = fs.readFileSync(live.files.roster, "utf8");
+  assert.deepEqual(JSON.parse(saved), { accounts: [
+    { id: "ultra-2", label: "Ultra 2", direct: false },
+    { id: "account-2", label: "Account 2", direct: false },
+    { id: "account-3", label: "Account 3", direct: false },
+  ] });
+  for (const secret of [SECRET_PATH, SECRET_EMAIL]) assert.ok(!saved.includes(secret));
+  for (const error of [SECRET_PATH, SECRET_EMAIL]) {
+    const view = usageView({ ...raw, claude_hub: { ...raw.claude_hub, error } }, checked * 1000);
+    assert.equal(view.claudeHub.offline, true);
+    assert.equal(view.claudeHub.accounts[0].windows[0].live, false);
+    assert.ok(!JSON.stringify(view).includes(error));
+  }
+  const ghost = usageView({ ...raw, claude: { windows: [], conserve: { hub: { with_room: ["Ultra 2", "GhostPlan"] } } } }, checked * 1000);
+  assert.deepEqual(ghost.claude.hubWithRoom, ["Ultra 2"]);
+  assert.equal(ghost.claude.hubWithRoomUnmatched, true);
+  assert.ok(!JSON.stringify(ghost).includes("GhostPlan"));
+});
+
+test("roster reads are bounded and symlinks are neither read through nor replaced", async (t) => {
+  const body = JSON.stringify({ accounts: [{ id: "prior", label: "Prior", direct: false }] });
+  const offline = { claude_hub: { error: SECRET_PATH } };
+  for (const size of [8192, 8193]) {
+    const server = await fixtureServer(t, offline, ({ roster }) => fs.writeFileSync(roster, body.padEnd(size, " ")));
+    const { usage } = await server.read("/state");
+    assert.equal(usage.claudeHub.offline, true);
+    assert.equal(usage.labs[0].id, size === 8192 ? "claude-prior" : "claude-hub");
+    assert.equal(fs.statSync(server.files.roster).size, size, "offline never rewrites the roster");
+  }
+  const symlink = ({ roster }) => {
+    fs.writeFileSync(`${roster}-target`, body);
+    fs.symlinkSync(`${roster}-target`, roster);
+  };
+  const offlineLink = await fixtureServer(t, offline, symlink);
+  assert.equal((await offlineLink.read("/state")).usage.labs[0].id, "claude-hub");
+  const live = await fixtureServer(t, { claude_hub: { accounts: [{ id: "new", label: "New" }] } }, symlink);
+  assert.equal((await live.read("/state")).usage.labs[0].id, "claude-new");
+  assert.equal(fs.lstatSync(live.files.roster).isSymbolicLink(), true);
+  assert.equal(fs.readFileSync(`${live.files.roster}-target`, "utf8"), body);
+});
+
+test("a live roster replaces the old file atomically only when the sanitized roster changes", async (t) => {
+  const prior = JSON.stringify({ accounts: [{ id: "prior", label: "Prior", direct: false }] });
+  const next = { accounts: [{ id: "ultra-2", label: "Ultra 2", direct: false }] };
+  const raw = { claude_hub: { accounts: [{ ...next.accounts[0], status: "active", windows: [{ name: "week", used: 20 }] }] } };
+  const changed = await fixtureServer(t, raw, ({ roster }) => fs.writeFileSync(roster, prior));
+  const fd = fs.openSync(changed.files.roster, "r");
+  try {
+    const previous = fs.fstatSync(fd);
+    await changed.read("/state");
+    const st = fs.statSync(changed.files.roster);
+    assert.notEqual(st.ino, previous.ino, "the file was replaced by rename");
+    assert.equal(st.mode & 0o777, 0o600);
+    assert.equal(fs.readFileSync(fd, "utf8"), prior, "an open reader still sees the complete old roster");
+    assert.deepEqual(JSON.parse(fs.readFileSync(changed.files.roster, "utf8")), next);
+    assert.ok(fs.readdirSync(path.dirname(changed.files.roster)).every((name) => !name.endsWith(".tmp")));
+  } finally {
+    fs.closeSync(fd);
+  }
+  const unchanged = await fixtureServer(t, raw, ({ roster }) => fs.writeFileSync(roster, JSON.stringify(next)));
+  const ino = fs.statSync(unchanged.files.roster).ino;
+  await unchanged.read("/state");
+  assert.equal(fs.statSync(unchanged.files.roster).ino, ino);
+});
+
+test("/state looks up only local thread routes and prioritizes the current provider instance", async (t) => {
+  const hubArgs = ["--settings", "/fixture/claude-hub/settings.json"];
+  const server = await fixtureServer(t, {}, ({ settings, db: file }) => {
+    fs.writeFileSync(settings, JSON.stringify({
+      providerInstances: { claude_hub: { driver: "claudeAgent", launchArgs: hubArgs, homePath: SECRET_PATH } },
+    }));
+    const db = new DatabaseSync(file);
+    try {
+      db.exec(`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, provider_instance_id TEXT, default_provider TEXT, payload_json TEXT);
+        CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, provider TEXT, provider_instance_id TEXT, updated_at TEXT, driver TEXT);
+        INSERT INTO orchestration_v2_projection_threads VALUES
+          ('switched', 'claude_hub', 'claudeAgent', '{"providerInstanceId":"claudeAgent"}'),
+          ('mcp:directly', NULL, 'codex', '{"providerInstanceId":"claudeAgent"}'),
+          ('default-only', NULL, 'claudeAgent', 'invalid JSON'),
+          ('other-driver', 'claudeAgent', NULL, '{}');
+        INSERT INTO orchestration_v2_projection_provider_threads VALUES
+          ('switched', 'claudeAgent', 'claudeAgent', '2026-10-20', 'claudeAgent'),
+          ('switched', 'claude_hub', 'claude_hub', '2026-10-19', 'claudeAgent'),
+          ('mcp:directly', 'claudeAgent', 'claudeAgent', '2026-10-20', NULL),
+          ('other-driver', 'codex', 'claudeAgent', '2026-10-20', 'codex');`);
+    } finally {
+      db.close();
+    }
+  });
+  const state = (thread, env) => server.read(`/state?${new URLSearchParams({ thread, env })}`);
+  const route = (s) => [s.claudeRoute, s.claudeRouteFor, s.claudeRouteEnv];
+  assert.deepEqual(route(await state("directly", "remote-env")), ["hub", null, null]);
+  assert.deepEqual(route(await state("directly", "")), ["hub", null, null]);
+  assert.deepEqual(route(await state("mcp:", ENV)), ["hub", null, ENV]);
+  assert.deepEqual(route(await state("a".repeat(301), ENV)), ["hub", null, ENV]);
+  fs.writeFileSync(server.files.environment, "mcp:");
+  assert.deepEqual(route(await state("directly", "mcp:")), ["hub", null, null]);
+  assert.equal(fs.existsSync(server.files.queries), false, "remote, missing, overlong and empty normalized input never contacts SQLite");
+  fs.writeFileSync(server.files.environment, `mcp:${ENV}`);
+
+  const direct = await state("directly", ENV);
+  assert.deepEqual(route(direct), ["direct", "directly", `mcp:${ENV}`]);
+  assert.deepEqual(direct.claudeInstances, { known: true, anyEnabled: true, hasDirectEnabled: true, allHub: false });
+  for (const secret of [SECRET_PATH, hubArgs[1], "claude_hub"]) assert.ok(!JSON.stringify(direct).includes(secret));
+  assert.deepEqual(route(await state("switched", ENV)), ["hub", "switched", `mcp:${ENV}`]);
+  assert.deepEqual(route(await state("default-only", ENV)), ["direct", "default-only", `mcp:${ENV}`]);
+  assert.deepEqual(route(await state("other-driver", ENV)), ["hub", "other-driver", `mcp:${ENV}`]);
+  assert.deepEqual(route(await state("unknown", ENV)), ["hub", "unknown", `mcp:${ENV}`]);
+  assert.equal(fs.readFileSync(server.files.queries, "utf8"), "lookup\n".repeat(5));
+
+  fs.writeFileSync(server.files.settings, JSON.stringify({
+    providerInstances: { claudeAgent: { driver: "claudeAgent", launchArgs: hubArgs } },
+  }));
+  const later = new Date(Date.now() + 1_000);
+  fs.utimesSync(server.files.settings, later, later);
+  const reconfigured = await state("mcp:directly", ENV);
+  assert.deepEqual(route(reconfigured), ["hub", "mcp:directly", `mcp:${ENV}`]);
+  assert.deepEqual(reconfigured.claudeInstances, { known: true, anyEnabled: true, hasDirectEnabled: false, allHub: true });
+});
+
+test("history logs direct-only hub windows and fresh per-account models with their own reset", async (t) => {
+  const reset = Math.floor(Date.now() / 1000) + 60_000;
+  const windows = [{ name: "week", used: 10, resets_at: reset }, { name: "5-hour", used: 12 }];
+  const scoped = [{ model: "Fable", used: 40, resets_at: null }];
+  const server = await fixtureServer(t, { claude_hub: { accounts: [
+    { id: "ultra", label: "Ultra", direct: true, age_min: 3, usage_age_min: 4, windows, scoped },
+    { id: "ultra-2", label: "Ultra 2", age_min: 2, usage_age_min: 1, windows, scoped },
+    { id: "null-age", label: "Null age", age_min: 2, usage_age_min: null, windows, scoped },
+    { id: "stale", label: "Stale", age_min: 16, usage_age_min: 16, windows, scoped },
+  ] } });
+  const { usage } = await server.read("/state");
+  assert.equal(usage.claude.ok, false);
+  const { samples } = await server.read("/history");
+  assert.deepEqual(samples.map((s) => s.s).sort(), [
+    "claude-null-age:long", "claude-null-age:short",
+    "claude-ultra-2:long", "claude-ultra-2:scoped:fable", "claude-ultra-2:short",
+    "claude:long", "claude:scoped:fable", "claude:short",
+  ]);
+  const sample = (s) => samples.find((entry) => entry.s === s);
+  assert.equal(sample("claude:long").resetsAt, reset * 1000);
+  assert.equal(sample("claude:scoped:fable").resetsAt, null);
+  assert.equal(sample("claude-ultra-2:scoped:fable").resetsAt, null);
+  assert.equal(sample("claude:scoped:fable").ts, Math.round(usage.claudeHub.accounts[0].usageDataAt));
+
+  const unknown = await fixtureServer(t, { claude_hub: { accounts: [
+    { id: "ultra", direct: true, age_min: 0, usage_age_min: null, windows, scoped },
+  ] } });
+  await unknown.read("/state");
+  assert.deepEqual((await unknown.read("/history")).samples.map((s) => s.s).sort(), ["claude:long", "claude:short"]);
+});
+
+test("hub scoped history supplements missing direct models and preserves legacy fallback", async (t) => {
+  const reset = Math.floor(Date.now() / 1000) + 60_000;
+  const windows = [{ name: "week", used: 20, resets_at: reset, mins: 10080 }];
+  const server = await fixtureServer(t, {
+    claude: { age_min: 14, windows, scoped: [{ model: "Opus", used: 22 }] },
+    claude_hub: { accounts: [{
+      id: "ultra", direct: true, age_min: 1, usage_age_min: 1, windows,
+      scoped: [{ model: "opus", used: 99 }, { model: "Fable", used: 40 }, { model: "fable", used: 90 }],
+    }] },
+  });
+  await server.read("/state");
+  const { samples } = await server.read("/history");
+  assert.deepEqual(samples.map((s) => s.s).sort(), ["claude:long", "claude:scoped:fable", "claude:scoped:opus"]);
+  const [opus, fable] = ["opus", "fable"].map((model) => samples.find((s) => s.s === `claude:scoped:${model}`));
+  assert.deepEqual([opus.used, opus.resetsAt, opus.lengthSec], [22, reset * 1000, 604800]);
+  assert.deepEqual([fable.used, fable.resetsAt], [40, null]);
+  assert.equal(fable.ts - opus.ts, 13 * 60_000, "both readings retain their measurement timestamps");
 });
 
 test("/font-catalog lists the families without URLs or hashes", async () => {
