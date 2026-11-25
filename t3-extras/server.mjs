@@ -380,15 +380,21 @@ function localEnvironmentId() {
   }
 }
 
-let settings = { mtimeMs: null, config: claudeInstancesFromSettings(null) };
+let settings = { key: null, config: claudeInstancesFromSettings(null) };
 function claudeConfig() {
   try {
-    const { mtimeMs } = fs.statSync(SETTINGS_FILE);
-    if (mtimeMs !== settings.mtimeMs) {
-      settings = { mtimeMs, config: claudeInstancesFromSettings(JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf8"))) };
+    const fd = fs.openSync(SETTINGS_FILE, fs.constants.O_RDONLY);
+    try {
+      const st = fs.fstatSync(fd);
+      const key = `${st.mtimeMs}:${st.ctimeMs}:${st.size}:${st.ino}`;
+      if (key !== settings.key) {
+        settings = { key, config: claudeInstancesFromSettings(JSON.parse(fs.readFileSync(fd, "utf8"))) };
+      }
+    } finally {
+      fs.closeSync(fd);
     }
   } catch {
-    settings = { mtimeMs: null, config: claudeInstancesFromSettings(null) };
+    settings = { key: null, config: claudeInstancesFromSettings(null) };
   }
   return settings.config;
 }

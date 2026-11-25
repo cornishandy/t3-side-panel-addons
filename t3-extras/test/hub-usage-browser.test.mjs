@@ -35,6 +35,14 @@ function state(mode = "live") {
     peer.windows[0] = reading("long", 100, week, 105);
     peer.room = peer.fableRoom = false;
   }
+  if (mode === "fable-limit" || mode === "stale-fable-limit" || mode === "stale-limit") {
+    peer.scoped[0].usedPct = 100;
+    peer.fableRoom = false;
+    peer.ageMin = mode === "stale-limit" ? 45 : 1;
+    peer.usageAgeMin = mode === "fable-limit" ? 1 : 45;
+    peer.dataAt = stamp - peer.ageMin * min;
+    peer.usageDataAt = stamp - peer.usageAgeMin * min;
+  }
   if (mode === "disabled") Object.assign(peer, { disabled: true, status: "disabled", room: false, fableRoom: false });
   if (mode === "ceiling") {
     peer.usageAgeMin = 31;
@@ -155,8 +163,9 @@ async function withUsageBrowser(run) {
     await size(960);
     await send("Page.navigate", { url: "http://127.0.0.1:" + server.address().port + "/#/remote-env/thread-one" });
     await wait('document.querySelectorAll(".t3x-bar").length===3');
-    const refresh = async (mode, condition) => {
-      await ev('window.fixture=' + JSON.stringify(state(mode)) + ';window.dispatchEvent(new Event("focus"));void 0');
+    const refresh = async (fixture, condition) => {
+      if (typeof fixture === "string") fixture = state(fixture);
+      await ev('window.fixture=' + JSON.stringify(fixture) + ';window.dispatchEvent(new Event("focus"));void 0');
       await wait(condition);
     };
     await run({ ev, wait, size, refresh });
@@ -260,4 +269,72 @@ test("header and sidebar tooltips follow hub status changes with identical quota
     for (const title of await titles()) assert.match(title, /off in hub/);
     await refresh("live", tag + ' === "hub"');
     assert.deepEqual(await titles(), live);
+  }));
+
+test("Fable's refill keeps its muted or live warning colour according to its own reading", { timeout: 15_000 },
+  () => withUsageBrowser(async ({ ev, wait, refresh }) => {
+    const section = 'document.querySelectorAll(".t3x-lab")[1]';
+    const line = 'Array.from(' + section + '.querySelectorAll(".t3x-fc")).find(e => e.textContent.startsWith("Fable:"))';
+    await ev('document.documentElement.style.setProperty("--warning-foreground", "rgb(230, 140, 0)")');
+    await ev('document.querySelector(".t3x-bars").click()');
+    await wait('!!' + section);
+    for (const [mode, condition, kind, color] of [
+      ["fable-limit", line, "out", "rgb(230, 140, 0)"],
+      ["stale-fable-limit", section + '.querySelector(".t3x-row-stale")', "stale", "rgb(85, 85, 85)"],
+      ["stale-limit", section + '.classList.contains("t3x-stale")', "stale", "rgb(85, 85, 85)"],
+    ]) {
+      await refresh(mode, 'Boolean(' + condition + ')');
+      assert.equal(await ev(line + '.textContent'), "Fable: limit reached; refills Thu 7:00 AM");
+      assert.equal(await ev(line + '.classList.contains("t3x-fc-' + kind + '")'), true);
+      assert.equal(await ev('getComputedStyle(' + line + ').color'), color);
+      assert.equal(await ev(section + '.classList.contains("t3x-stale")'), mode === "stale-limit");
+    }
+  }));
+
+// Seed the direct provider in this test's empty Chrome profile, using the same cache the UI reads.
+function seedDirectUsage(checkedAt, resetsAt) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open("t3code:connection-runtime", 1);
+    open.onupgradeneeded = () => {
+      const store = open.result.createObjectStore("server-config");
+      const windows = [["seven_day", 50], ["seven_day_fable", 88]].map(([id, usedPercent]) =>
+        ({ id, usedPercent, kind: "weekly", windowDurationMins: 7 * 1440, resetsAt: new Date(resetsAt).toISOString() }));
+      store.put({ schemaVersion: 1, environmentId: "local-env", config: { providers: [{
+        driver: "claudeAgent", instanceId: "claudeAgent", usageLimits: { checkedAt: new Date(checkedAt).toISOString(), windows },
+      }] } }, "local-env");
+    };
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => { open.result.close(); resolve(); };
+  });
+}
+
+test("stale and offline hub cooldowns leave the direct T3 forecast and composer chip visible", { timeout: 15_000 },
+  () => withUsageBrowser(async ({ ev, wait, refresh }) => {
+    await ev("(" + seedDirectUsage.toString() + ")(" + (stamp - min) + "," + sunday + ")");
+    await ev('location.hash="/local-env/thread-one"');
+    await wait('sent.at(-1).includes("env=local-env")');
+    await ev('document.querySelector(".t3x-bars").click()');
+    const section = 'document.querySelector(".t3x-lab")';
+    const warning = section + '.querySelector(".t3x-fable-cool")';
+    const chip = 'document.querySelector(".t3x-meter-text").textContent';
+    const fixture = state();
+    const hub = fixture.usage.claudeHub;
+    const [direct] = hub.accounts;
+    const codex = fixture.usage.labs.find((l) => l.id === "codex");
+    codex.windows = [reading("long", 60, sunday, null)];
+    fixture.usage.labs = [codex];
+    hub.accounts = [direct];
+    Object.assign(direct, { dataAt: stamp - 2 * min, fableCooling: true });
+    for (const offline of [false, true]) {
+      hub.offline = false;
+      hub.checkedAt = stamp;
+      direct.fableCooldownUntil = offline ? null : stamp + 2 * 60 * min;
+      await refresh(fixture, chip + '.startsWith("Codex 40%") && !!' + warning);
+      hub.offline = offline;
+      hub.checkedAt = offline ? stamp : stamp - 15 * min;
+      await refresh(fixture, chip + '.startsWith("Claude Ultra Fable 12%")');
+      assert.equal(await ev(warning + ' === null'), true);
+      assert.doesNotMatch(await ev(section + '.textContent'), /Fable cooling/);
+      assert.match(await ev(section + '.textContent'), /Fable: estimated to run out/);
+    }
   }));

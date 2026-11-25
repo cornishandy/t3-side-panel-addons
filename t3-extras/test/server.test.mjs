@@ -670,6 +670,38 @@ test("/state keeps a hub route when settings become unreadable and uses the buil
   assert.equal(valid.claudeRoute, "direct");
 });
 
+test("/state falls back to hub when settings lose read permission with unchanged mtime", {
+  skip: !process.getuid || process.getuid() === 0 ? "requires an unprivileged POSIX user" : false,
+}, async (t) => {
+  const server = await fixtureServer(t, {}, ({ settings, db: file }) => {
+    fs.writeFileSync(settings, "{}", { mode: 0o600 });
+    const db = new DatabaseSync(file);
+    try {
+      db.exec(`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, default_provider TEXT);
+        INSERT INTO orchestration_v2_projection_threads VALUES ('local-thread', 'claudeAgent');`);
+    } finally {
+      db.close();
+    }
+  });
+  const state = async () => {
+    const { claudeInstances, claudeRoute } = await server.read(`/state?thread=local-thread&env=${ENV}`);
+    return [claudeInstances.known, claudeRoute];
+  };
+  assert.deepEqual(await state(), [true, "direct"]);
+
+  const file = server.files.settings;
+  const { mtimeMs } = fs.statSync(file);
+  try {
+    fs.chmodSync(file, 0o000);
+    assert.equal(fs.statSync(file).mtimeMs, mtimeMs);
+    assert.throws(() => fs.readFileSync(file), { code: "EACCES" });
+    assert.deepEqual(await state(), [false, "hub"]);
+  } finally {
+    fs.chmodSync(file, 0o600);
+  }
+  assert.deepEqual(await state(), [true, "direct"]);
+});
+
 test("history logs direct-only hub windows and fresh per-account models with their own reset", async (t) => {
   const reset = Math.floor(Date.now() / 1000) + 60_000;
   const windows = [{ name: "week", used: 10, resets_at: reset }, { name: "5-hour", used: 12 }];

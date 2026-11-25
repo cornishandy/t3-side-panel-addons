@@ -93,6 +93,22 @@ test("35 sums the carrier age before flooring and includes the oldest supporting
   assert.match(scene({ peer }).summary.text, /no Fable room · read 14 min ago$/);
 });
 
+test("an exhausted Fable forecast uses the age of Fable's reading for its warning style", () => {
+  for (const [weekAge, fableAge] of [[1, 45], [45, 45], [1, 1]]) {
+    const weekAt = NOW - weekAge * MIN;
+    const peer = account(false, { source: "headers", dataAt: weekAt, usageDataAt: NOW - fableAge * MIN,
+      windows: [windowReading("long", weekAge === 45 ? 100 : 7, THU, 105, weekAt), windowReading("short", 34, NOW + HOUR, 80, weekAt)],
+      scoped: fable(100), fableRoom: false });
+    const v = scene({ peer }).second;
+    assert.equal(v.stale, weekAge === 45);
+    assert.equal(v.fable.stale, fableAge === 45);
+    const lines = C.forecastBlocks(v, NOW).lines;
+    const limit = lines.find((line) => line.text === "Fable: limit reached; refills Thu 7:00 AM");
+    assert.equal(limit?.kind, fableAge === 45 ? "stale" : "out");
+    if (weekAge === 45) assert.equal(lines[0].kind, "stale");
+  }
+});
+
 test("38 and 43 reproduce the 2:13 baseline, suppress it on a blocked account, and use the actual crossing", () => {
   const stamp = at(25, 14, 13);
   const direct = account(true, { cooldownUntil: SUN + MIN, cooling: true, fableCooling: true, fableCooldownUntil: SUN + MIN,
@@ -204,6 +220,23 @@ test("Ultra week and scoped provenance survive three-way freshness, ties and a m
   assert.equal(supplemented.fable.resetsAt, null);
 });
 
+test("fresh hub headers can win the week while lab-usage keeps its fresher Fable reading", () => {
+  const luAt = NOW - 5 * MIN;
+  const lu = ordinary("claude", 50, luAt, { verdict: { scoped: fable(71, SUN) } });
+  const weekAt = NOW - MIN;
+  for (const usageAt of [NOW - 20 * MIN, NOW - 6 * MIN, null]) {
+    const direct = account(true, { source: "headers", dataAt: weekAt, usageDataAt: usageAt,
+      windows: [windowReading("long", 55, THU, null, weekAt)], scoped: fable(60) });
+    const v = scene({ direct, more: [lu] }).ultra;
+    assert.equal(v.lp.left, 45);
+    assert.equal(v.fetchedAt, weekAt);
+    assert.equal(v.fable.used, 71);
+    assert.equal(v.fable.fetchedAt, luAt);
+    assert.equal(v.fable.resetsAt, SUN);
+    assert.equal(v.fable.stale, false);
+  }
+});
+
 test("change 8 preserves legacy ranking, canonical disabled readings and authoritative settings", () => {
   function provider(canonical, enabled, usedPercent) {
     return { lab: "claude", canonical, enabled, limits: { checkedAt: NOW, windows: [{ id: "seven_day", kind: "weekly", usedPercent,
@@ -257,6 +290,29 @@ test("an active Fable cooldown excludes Fable on both routes while account coold
   assert.equal(scene({ direct: accountCooling, peer: null, more }).directChip.main, "Claude Ultra Fable 12%");
   const elapsed = { ...accountCooling, fableCooling: true, fableCooldownUntil: NOW };
   assert.equal(scene({ direct: elapsed, peer: null, more }).directChip.main, "Claude Ultra Fable 12%");
+});
+
+test("stale or offline hub cooling leaves fresh direct T3 Fable warnings, forecasts and chip readings alone", () => {
+  const t3At = NOW - MIN;
+  const t3 = C.labsFromT3({ state: "ok", providers: [{ lab: "claude", canonical: true, enabled: true,
+    limits: { checkedAt: t3At, windows: [["seven_day", 50], ["seven_day_fable", 88]].map(([id, usedPercent]) =>
+      ({ id, usedPercent, kind: "weekly", durationMins: 7 * 1440, resetsAt: SUN })) } }] }, NOW);
+  for (const offline of [false, true]) {
+    for (const until of [NOW + HOUR, null]) {
+      const direct = account(true, { fableCooling: true, fableCooldownUntil: until });
+      const s = scene({ direct, peer: null, t3, offline, checkedAt: offline ? NOW : NOW - 15 * MIN,
+        more: [ordinary("codex", 60, NOW)] });
+      assert.equal(s.ultra.fable.source, "t3");
+      assert.equal(s.ultra.fable.stale, false);
+      assert.equal(C.hubAccountEval(s.ultra, NOW).fableCoolingLabel, null);
+      assert.equal(C.fableForecastSuppressed(s.ultra, NOW), false);
+      assert.ok(fc(s.ultra).some((line) => line.startsWith("Fable: estimated to run out")));
+      assert.equal(s.directChip.main, "Claude Ultra Fable 12%");
+    }
+  }
+  const peer = account(false, { cooling: true, cooldownUntil: NOW + HOUR });
+  const s = scene({ peer, checkedAt: NOW - 15 * MIN });
+  assert.equal(C.fableForecastSuppressed(s.second, NOW), false);
 });
 
 test("a stale Fable ceiling greys only its winning chip, while exhausted and cooling Fable leave the comparison", () => {

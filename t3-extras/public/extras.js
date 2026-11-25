@@ -1214,7 +1214,13 @@
     for (const s of current ? direct.scoped : []) {
       if (!known(s.usedPct)) continue;
       const i = scoped.findIndex((e) => e.model.toLowerCase() === s.model.toLowerCase());
-      if (i >= 0 && known(scoped[i].usedPct) && winner !== candHub && (direct.usageDataAt ?? -Infinity) <= (candLU?.fetchedAt ?? -Infinity)) continue;
+      if (candLU && i >= 0 && known(scoped[i].usedPct)) {
+        // Headers can refresh the week without refreshing a per-model reading.
+        const hubStale = staleStatus || figureStale(direct.usageDataAt, now, HUB_STALE_MS);
+        const luStale = stale(candLU);
+        const hubNewer = (direct.usageDataAt ?? -Infinity) > (candLU.fetchedAt ?? -Infinity);
+        if (hubStale === luStale ? !hubNewer : hubStale) continue;
+      }
       const entry = { ...s, hubScoped: true, usageFetchedAt: direct.usageDataAt };
       if (i < 0) scoped.push(entry);
       else scoped[i] = entry;
@@ -1685,7 +1691,7 @@
     const elapsed = passed(h.cooldownUntil, now);
     const unavailable = h.unavailable && !cooling && !elapsed && !h.cooling;
     const unknownCooldown = h.cooling && !cooling;
-    const fableCooling = h.fableCooling && !passed(h.fableCooldownUntil, now);
+    const fableCooling = !statusStale && h.fableCooling && !passed(h.fableCooldownUntil, now);
     const windows = [v.long, v.short].filter(Boolean);
     const out = windows.filter((w) => exhausted(w, now));
     const valid = v.hasData && windows.length && windows.every((w) => known(w.usedPct) && !passed(w.resetsAt, now))
@@ -2040,7 +2046,7 @@
   function fableForecastSuppressed(v, now) {
     if (!v?.hub) return false;
     const e = hubAccountEval(v, now);
-    return exhausted(v.long, now) || e.fableCooling || (!v.hub.direct && e.cooling);
+    return exhausted(v.long, now) || e.fableCooling || (!v.hub.direct && !e.statusStale && e.cooling);
   }
 
   /** Week line, plus a Fable line when Fable is at its stop, at zero, or projected to run out. */
@@ -2069,7 +2075,9 @@
     const atStop = known(v.stopLeft) && entry.leftExact <= v.stopLeft;
     if (entry.leftExact <= 0 || !suppressed && (atStop || fc?.state === "out")) {
       if (!multi && lines.length) lines[0].text = `All models: ${week.text[0].toLowerCase()}${week.text.slice(1)}`;
-      lines.push(fableForecastLine(entry, fc, now));
+      const line = fableForecastLine(entry, fc, now);
+      if (v.hub && entry.stale && entry.leftExact <= 0) line.kind = "stale";
+      lines.push(line);
     }
     return { lines };
   }

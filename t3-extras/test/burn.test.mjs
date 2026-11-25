@@ -427,6 +427,22 @@ test("thread provider lookup works with legacy schemas and keeps the database re
   assert.equal(sha(file), before);
 });
 
+test("an empty session driver falls back to provider for routing and burn", async () => {
+  const m = mini([{ thread: "empty-driver", provider: "claudeAgent", driver: "", native: U(50) }]);
+  const db = new DatabaseSync(path.join(m.home, ".t3/userdata/statev2.sqlite"));
+  try {
+    db.exec(`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, provider_instance_id TEXT);
+      INSERT INTO orchestration_v2_projection_threads VALUES ('empty-driver', 'claudeAgent');`);
+  } finally {
+    db.close();
+  }
+  const transcript = m.claude(50);
+  fs.writeFileSync(transcript, cheapLine(50, 2, "direct-charge"));
+  assert.deepEqual(await m.b.lookupThreadProvider("empty-driver"), { instanceId: "claudeAgent", driver: "claudeAgent" });
+  await m.b.tick();
+  assert.equal(m.b._files.get(fs.realpathSync(transcript))?.events[0]?.cost, 2);
+});
+
 test("a stalled thread provider lookup returns unknown at the 500 ms deadline", async (t) => {
   const m = mini([]);
   const post = t.mock.method(Worker.prototype, "postMessage", () => {});

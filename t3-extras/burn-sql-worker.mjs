@@ -31,7 +31,7 @@ function threadProvider(db, threadId, exactId) {
   const sessionColumns = new Set(db.prepare("PRAGMA table_info(orchestration_v2_projection_provider_threads)").all().map((c) => c.name));
   let session;
   if (sessionColumns.has("provider_instance_id")) {
-    const driver = sessionColumns.has("driver") ? "COALESCE(driver, provider)" : "provider";
+    const driver = sessionColumns.has("driver") ? "COALESCE(NULLIF(driver, ''), provider)" : "provider";
     session = db.prepare(`SELECT ${driver} AS driver
       FROM orchestration_v2_projection_provider_threads
       WHERE thread_id IN (?, ?) AND COALESCE(NULLIF(provider_instance_id, ''), provider) = ?
@@ -51,7 +51,7 @@ parentPort.on("message", ({ id, file, op, cutoff, limit, threadId, exactId }) =>
       parentPort.postMessage({ id, provider: threadProvider(db, threadId, exactId) });
     } else {
       const columns = new Set(db.prepare("PRAGMA table_info(orchestration_v2_projection_provider_threads)").all().map((c) => c.name));
-      const driver = columns.has("driver") ? "COALESCE(driver, provider)" : "provider";
+      const driver = columns.has("driver") ? "COALESCE(NULLIF(driver, ''), provider)" : "provider";
       const instance = columns.has("provider_instance_id") ? "COALESCE(NULLIF(provider_instance_id, ''), provider)" : "provider";
       const rows = db.prepare(burnSql(driver, instance)).all(String(cutoff), Number(limit));
       parentPort.postMessage({ id, rows });
