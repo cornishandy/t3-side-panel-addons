@@ -532,6 +532,32 @@ test("interleaved Codex instances reuse their own indexes and only explicit root
   assert.equal(m.b._files.has(fs.realpathSync(custom)), false);
 });
 
+test("Codex Lean burn uses the stored provider when the instance ID is unavailable", async () => {
+  const m = mini([{ thread: "lean", provider: "codex_lean", driver: "codex", native: U(81) }]);
+  const lean = m.codex(81).replace("/.codex/", "/.codex-t3-lean/");
+  fs.mkdirSync(path.dirname(lean), { recursive: true });
+  fs.writeFileSync(lean, JSON.stringify({ type: "session_meta", timestamp: iso(NOW), payload: { id: U(81) } }) + "\n");
+  const file = fs.realpathSync(lean);
+  await m.b.tick();
+  assert.equal(m.b._files.has(file), true);
+
+  const db = new DatabaseSync(path.join(m.home, ".t3/userdata/statev2.sqlite"));
+  try {
+    for (const change of [
+      "UPDATE orchestration_v2_projection_provider_threads SET provider_instance_id = NULL",
+      "UPDATE orchestration_v2_projection_provider_threads SET provider_instance_id = ''",
+      "ALTER TABLE orchestration_v2_projection_provider_threads DROP COLUMN provider_instance_id",
+    ]) {
+      db.exec(change);
+      await m.b.tick();
+      assert.equal(m.b.snapshot().ok, true, change);
+      assert.equal(m.b._files.has(file), true, change);
+    }
+  } finally {
+    db.close();
+  }
+});
+
 test("a same-inode rewrite (truncated, then grown past our offset) is spotted and re-read from the start (Sol B1)", async () => {
   const m = mini([{ thread: "a", native: U(31) }]);
   fs.writeFileSync(m.claude(31), cheapLine(31, 2, "old"));

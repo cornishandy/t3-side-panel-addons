@@ -400,7 +400,7 @@ async function claudeRouting(thread, environment, localEnvironment) {
   const lookup = local && thread && thread.length <= 300 && normId(thread);
   const provider = lookup ? await burn.lookupThreadProvider(thread) : null;
   const { byId, known, anyEnabled, hasDirectEnabled, allHub } = claudeConfig();
-  const direct = provider?.driver === "claudeAgent" && byId[provider.instanceId]?.usesHub === false;
+  const direct = known && provider?.driver === "claudeAgent" && byId[provider.instanceId]?.usesHub === false;
   return {
     claudeRoute: direct ? "direct" : "hub",
     claudeRouteFor: lookup ? thread : null,

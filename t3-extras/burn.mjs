@@ -544,7 +544,7 @@ export function createBurn(opts = {}) {
       const prov = Object.hasOwn(PROVIDERS, row.p) ? PROVIDERS[row.p] : null;
       if (!prov || typeof row.t !== "string" || row.t.length > 200 || typeof row.n !== "string" || !SAFE_ID.test(row.n)) continue; // e.g. Gemini: not measured
       if (!mapped.has(row.t)) mapped.set(row.t, { provider: prov.name, kind: prov.kind, sessions: [] });
-      mapped.get(row.t).sessions.push({ p: row.p, i: typeof row.i === "string" ? row.i : row.p, n: row.n });
+      mapped.get(row.t).sessions.push({ p: row.p, i: typeof row.i === "string" && row.i ? row.i : row.p, n: row.n });
     }
     // 2. Find transcripts (a bounded number of new lookups per tick).
     let lookups = 0;

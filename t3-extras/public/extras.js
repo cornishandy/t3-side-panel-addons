@@ -1817,8 +1817,8 @@
     if (!chosen) return { id: "claude-hub", name: "Claude hub", colour: ultra.colour, hasData: false, showUnknown: true, noMeter: "hub room unknown" };
     const v = chosen.view;
     const f = v.fable;
-    const fableAllowed = direct || !chosen.fableCooling && !passed(v.hub?.fableCooldownUntil, now)
-      && (v.hub.direct || !v.hub.hasFableRoomField || v.hub.fableRoom === true || (f?.stale && v.hub.fableRoom === null));
+    const fableAllowed = !chosen.fableCooling && (direct || !passed(v.hub?.fableCooldownUntil, now)
+      && (v.hub.direct || !v.hub.hasFableRoomField || v.hub.fableRoom === true || (f?.stale && v.hub.fableRoom === null)));
     const useFable = f && f.leftExact > 0 && !passed(f.resetsAt, now) && fableAllowed;
     const scoped = (v.scoped ?? []).filter((s) => s.model !== "fable" || useFable);
     const limits = [v.lp.leftExact, ...(!v.blocked && v.sp ? [v.sp.leftExact] : []), ...scoped.filter((s) => s.leftExact > 0).map((s) => s.leftExact)];
@@ -2055,6 +2055,12 @@
         .sort((a, b) => rank(a) - rank(b) || (a.kind === "out" && b.kind === "out" ? a.crossing - b.crossing : 0));
     } else {
       lines = v.hub && passed(v.long?.resetsAt, now) ? [] : [{ kind: week.state, text: week.text }];
+    }
+    // Keep exhausted windows first, including when their readings have aged.
+    if (v.hub && v.stale) {
+      for (const line of lines) {
+        if (line.kind === "limit") line.kind = "stale";
+      }
     }
     const entry = v?.fable;
     if (!entry || v.hub && passed(entry.resetsAt, now)) return { lines };
@@ -4565,9 +4571,10 @@
       const labs = visibleLabs(vs);
       if (sig(usage, labs.map(viewKey).join(";"))) {
         usage.replaceChildren(...(labs.length
-          ? labs.map((v) => h("span", { class: v.hub ? "t3x-glyph t3x-glyph-hub" : "t3x-glyph", title: bTooltip(v, now) }, bSvg(v, 34, 14, "sm")))
+          ? labs.map((v) => h("span", { class: v.hub ? "t3x-glyph t3x-glyph-hub" : "t3x-glyph" }, bSvg(v, 34, 14, "sm")))
           : [h("span", { text: "Usage —" })]));
       }
+      updateUsageTitles(usage.querySelectorAll(".t3x-glyph"), labs, now);
       const spoken = (v) => spokenUsage(v) ?? compactLabel(v, now);
       usage.setAttribute("aria-label", labs.length ? `Usage on this Mac: ${labs.map((v) => `${v.name} ${spoken(v)}${v.stale ? " (stale)" : ""}`).join("; ")}. Click for details.` : "Usage on this Mac: no readings yet. Click for details.");
       usage.title = labs.length ? "" : "Usage on this Mac: no readings yet. Click for details.";
@@ -4622,6 +4629,13 @@
       probe.textContent = text ?? "";
       return probe.getBoundingClientRect().width;
     };
+  }
+  // Header glyphs and sidebar rows can keep their geometry when only their titles change.
+  function updateUsageTitles(nodes, labs, now) {
+    labs.forEach((v, i) => {
+      const title = bTooltip(v, now);
+      if (nodes[i].title !== title) nodes[i].title = title;
+    });
   }
   features.bars = {
     on: pieceVisible.bars,
@@ -4683,7 +4697,7 @@
             const room = Math.max(0, content - (wide ? 5.4 : 3.6) * fs - gw - 12);
             const val = v.hasData ? lineVal(v, room) : h("span", { class: "t3x-bar-val", text: shortBarText(v, now) });
             if (v.hasData) refit.push({ v, val, room, make: lineVal });
-            return h("span", { class: `t3x-bar${v.stale ? " t3x-dim" : ""}`, title: bTooltip(v, now) },
+            return h("span", { class: `t3x-bar${v.stale ? " t3x-dim" : ""}` },
               h("span", { class: "t3x-bar-label" }, h("span", { class: "t3x-lab-name", text: v.shortName ?? v.name })),
               h("span", { class: "t3x-bar-glyph" }, bSvg(v, gw, 12, "sm")),
               val);
@@ -4692,7 +4706,7 @@
             const room = Math.max(0, content - measure(v.name) - 8);
             const val = v.barScoped ? sideVal(v, room) : h("span", { class: "t3x-bar-val" }, compactParts(v, now).map((p) => (p.rw ? h("span", { class: "t3x-rw", text: p.t }) : p.t)));
             if (v.barScoped) refit.push({ v, val, room, make: sideVal });
-            return h("span", { class: `t3x-bar${v.stale ? " t3x-dim" : ""}`, title: bTooltip(v, now) },
+            return h("span", { class: `t3x-bar${v.stale ? " t3x-dim" : ""}` },
               h("span", { class: "t3x-bar-label" }, h("span", { class: "t3x-lab-name", text: v.name })),
               val,
               h("span", { class: "t3x-bar-glyph" }, bSvg(v, width, 17, "md")));
@@ -4706,6 +4720,7 @@
           }
         }
       }
+      updateUsageTitles(node.querySelectorAll(".t3x-bar"), labs, now);
       const spoken = (v) => spokenUsage(v) ?? compactLabel(v, now);
       node.setAttribute("aria-label", labs.length ? `This Mac: ${labs.map((v) => `${v.name} ${spoken(v)}${v.stale ? " (stale)" : ""}`).join("; ")}. Click for details.` : "Usage: no readings yet. Click for details.");
     },

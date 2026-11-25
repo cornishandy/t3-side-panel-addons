@@ -637,6 +637,39 @@ test("/state looks up only local thread routes and prioritizes the current provi
   assert.deepEqual(reconfigured.claudeInstances, { known: true, anyEnabled: true, hasDirectEnabled: false, allHub: true });
 });
 
+test("/state keeps a hub route when settings become unreadable and uses the built-in direct route with valid settings", async (t) => {
+  const server = await fixtureServer(t, {}, ({ settings, db: file }) => {
+    fs.writeFileSync(settings, JSON.stringify({
+      providerInstances: {
+        claudeAgent: { driver: "claudeAgent", config: { launchArgs: "--settings /fixture/claude-hub/settings.json" } },
+      },
+    }));
+    const db = new DatabaseSync(file);
+    try {
+      db.exec(`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, default_provider TEXT);
+        INSERT INTO orchestration_v2_projection_threads VALUES ('hub-thread', 'claudeAgent');`);
+    } finally {
+      db.close();
+    }
+  });
+  const state = () => server.read(`/state?thread=hub-thread&env=${ENV}`);
+  const hub = await state();
+  assert.equal(hub.claudeInstances.known, true);
+  assert.equal(hub.claudeRoute, "hub");
+
+  fs.writeFileSync(server.files.settings, "{");
+  const later = new Date(Date.now() + 1_000);
+  fs.utimesSync(server.files.settings, later, later);
+  const corrupt = await state();
+  assert.equal(corrupt.claudeInstances.known, false);
+  assert.equal(corrupt.claudeRoute, "hub");
+
+  fs.writeFileSync(server.files.settings, "{}");
+  const valid = await state();
+  assert.equal(valid.claudeInstances.known, true);
+  assert.equal(valid.claudeRoute, "direct");
+});
+
 test("history logs direct-only hub windows and fresh per-account models with their own reset", async (t) => {
   const reset = Math.floor(Date.now() / 1000) + 60_000;
   const windows = [{ name: "week", used: 10, resets_at: reset }, { name: "5-hour", used: 12 }];

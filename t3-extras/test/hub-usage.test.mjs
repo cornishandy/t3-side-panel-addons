@@ -78,8 +78,10 @@ test("34(c,d) sort competing run-outs and remove the short forecast only when th
   const blocked = scene({ peer }).second;
   assert.equal(blocked.blocked, true);
   assert.deepEqual(fc(blocked), ["Week: limit reached; refills Thu 6:59 AM"]);
-  const stale = scene({ peer: account(false, { ...peer, dataAt: NOW - 18 * MIN }) }).second;
+  assert.equal(C.forecastBlocks(blocked, NOW).lines[0].kind, "limit");
+  const stale = scene({ peer: account(false, { ...peer, dataAt: NOW - 45 * MIN }) }).second;
   assert.deepEqual(fc(stale), fc(blocked));
+  assert.equal(C.forecastBlocks(stale, NOW).lines[0].kind, "stale");
 });
 
 test("35 sums the carrier age before flooring and includes the oldest supporting Fable figure", () => {
@@ -241,6 +243,20 @@ test("chip tiers 1–4, cross-lab comparison, sub-percent room, bound recovery, 
   assert.equal(direct.directChip.main, "Claude Ultra 0%");
   const passed = scene({ more: [codex], peer: account(false, { windows: [windowReading("long", 20, THU, null), windowReading("short", 100, NOW - MIN, null)] }) });
   assert.equal(passed.chip.main, "Codex 12% · Claude hub —");
+});
+
+test("an active Fable cooldown excludes Fable on both routes while account cooldown alone permits direct Fable", () => {
+  const direct = account(true, { windows: [windowReading("long", 50, THU, 60)], scoped: fable(88), fableRoom: false });
+  const more = [ordinary("codex", 60, NOW)];
+  for (const until of [NOW + MIN, null]) {
+    const s = scene({ direct: { ...direct, fableCooling: true, fableCooldownUntil: until }, peer: null, more });
+    assert.equal(s.directChip.main, "Codex 40%");
+    assert.equal(s.chip.main, "Codex 40%");
+  }
+  const accountCooling = { ...direct, cooling: true, cooldownUntil: NOW + MIN, room: false };
+  assert.equal(scene({ direct: accountCooling, peer: null, more }).directChip.main, "Claude Ultra Fable 12%");
+  const elapsed = { ...accountCooling, fableCooling: true, fableCooldownUntil: NOW };
+  assert.equal(scene({ direct: elapsed, peer: null, more }).directChip.main, "Claude Ultra Fable 12%");
 });
 
 test("a stale Fable ceiling greys only its winning chip, while exhausted and cooling Fable leave the comparison", () => {

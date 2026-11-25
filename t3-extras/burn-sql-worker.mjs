@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 
 // updated_at is ISO text ("2026-10-20T04:10:46.071Z"), so the cutoff is bound as ISO text too
 // (datetime('now', …) gives "2026-10-20 03:31:00", which every same-day row sorts after).
-const burnSql = (provider) => `SELECT thread_id AS t, ${provider} AS p, provider_instance_id AS i,
+const burnSql = (driver, instance) => `SELECT thread_id AS t, ${driver} AS p, ${instance} AS i,
   json_extract(payload_json, '$.nativeThreadRef.nativeId') AS n
   FROM orchestration_v2_projection_provider_threads
   WHERE updated_at >= ? ORDER BY updated_at DESC LIMIT ?`;
@@ -50,9 +50,10 @@ parentPort.on("message", ({ id, file, op, cutoff, limit, threadId, exactId }) =>
     if (op === "threadProvider") {
       parentPort.postMessage({ id, provider: threadProvider(db, threadId, exactId) });
     } else {
-      const hasDriver = db.prepare("PRAGMA table_info(orchestration_v2_projection_provider_threads)").all().some((c) => c.name === "driver");
-      const provider = hasDriver ? "COALESCE(driver, provider)" : "provider";
-      const rows = db.prepare(burnSql(provider)).all(String(cutoff), Number(limit));
+      const columns = new Set(db.prepare("PRAGMA table_info(orchestration_v2_projection_provider_threads)").all().map((c) => c.name));
+      const driver = columns.has("driver") ? "COALESCE(driver, provider)" : "provider";
+      const instance = columns.has("provider_instance_id") ? "COALESCE(NULLIF(provider_instance_id, ''), provider)" : "provider";
+      const rows = db.prepare(burnSql(driver, instance)).all(String(cutoff), Number(limit));
       parentPort.postMessage({ id, rows });
     }
   } catch (error) {

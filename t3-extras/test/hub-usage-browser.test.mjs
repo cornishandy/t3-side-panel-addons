@@ -27,10 +27,15 @@ function state(mode = "live") {
   const peer = { ...a, id: "ultra-2", label: "Ultra 2", direct: false, room: true, fableRoom: true, source: "headers",
     windows: [reading("long", 7, week, 7), reading("short", 34, at(25, 18), 162.579)],
     scoped: [{ model: "Fable", usedPct: 8, resetsAt: week }], fableResetsAt: week };
-  if (mode === "stale") {
+  if (mode === "stale" || mode === "stale-limit") {
     peer.ageMin = peer.usageAgeMin = 45;
     peer.dataAt = peer.usageDataAt = stamp - 45 * min;
   }
+  if (mode === "limit" || mode === "stale-limit") {
+    peer.windows[0] = reading("long", 100, week, 105);
+    peer.room = peer.fableRoom = false;
+  }
+  if (mode === "disabled") Object.assign(peer, { disabled: true, status: "disabled", room: false, fableRoom: false });
   if (mode === "ceiling") {
     peer.usageAgeMin = 31;
     peer.usageDataAt = stamp - 31 * min;
@@ -134,7 +139,7 @@ async function openChrome() {
   } catch (e) { await close(); throw e; }
 }
 
-test("real sidebar, header, composer and popover in dark and light, including a delayed direct reply", { timeout: 35_000 }, async () => {
+async function withUsageBrowser(run) {
   const [js, css] = await Promise.all(["js", "css"].map((ext) => readFile(new URL("../public/extras." + ext, import.meta.url))));
   const server = createServer((req, res) => {
     const [type, data] = req.url === "/extras.js" ? ["text/javascript", js] : req.url === "/extras.css" ? ["text/css", css] : ["text/html", page(state())];
@@ -150,13 +155,23 @@ test("real sidebar, header, composer and popover in dark and light, including a 
     await size(960);
     await send("Page.navigate", { url: "http://127.0.0.1:" + server.address().port + "/#/remote-env/thread-one" });
     await wait('document.querySelectorAll(".t3x-bar").length===3');
-    const rows = 'Array.from(document.querySelectorAll(".t3x-lab-name"), e=>e.textContent)';
-    const chip = 'document.querySelector(".t3x-meter-text")';
-    const second = 'document.querySelectorAll(".t3x-lab")[1]';
     const refresh = async (mode, condition) => {
       await ev('window.fixture=' + JSON.stringify(state(mode)) + ';window.dispatchEvent(new Event("focus"));void 0');
       await wait(condition);
     };
+    await run({ ev, wait, size, refresh });
+  } finally {
+    if (browser) await browser.close();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+test("real sidebar, header, composer and popover in dark and light, including a delayed direct reply", { timeout: 35_000 },
+  () => withUsageBrowser(async ({ ev, wait, size, refresh }) => {
+    const rows = 'Array.from(document.querySelectorAll(".t3x-lab-name"), e=>e.textContent)';
+    const chip = 'document.querySelector(".t3x-meter-text")';
+    const second = 'document.querySelectorAll(".t3x-lab")[1]';
     for (const theme of ["dark", "light"]) {
       await ev('document.documentElement.classList.toggle("dark",' + (theme === "dark") + ')');
       await size(960);
@@ -211,9 +226,38 @@ test("real sidebar, header, composer and popover in dark and light, including a 
     await ev('location.hash="/remote-env/thread-one"');
     await wait(chip + '.textContent.startsWith("Codex 5%")');
     assert.ok(await ev('sent.some(q=>q.includes("thread=thread-one&env=local-env"))'));
-  } finally {
-    if (browser) await browser.close();
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
-  }
-});
+  }));
+
+test("stale exhausted weeks keep the refill sentence with the ordinary muted forecast styling", { timeout: 15_000 },
+  () => withUsageBrowser(async ({ ev, wait, refresh }) => {
+    const section = 'document.querySelectorAll(".t3x-lab")[1]';
+    const headline = section + '.querySelector(".t3x-fc")';
+    const style = () => ev('(() => { const line = ' + headline + '; const s = getComputedStyle(line);' +
+      'return [s.color, s.opacity, getComputedStyle(line.parentElement).opacity] })()');
+    await ev('document.documentElement.style.setProperty("--destructive", "rgb(250, 0, 0)")');
+    await ev('document.querySelector(".t3x-bars").click()');
+    await wait('!!' + section);
+    await refresh("stale", section + '.classList.contains("t3x-stale")');
+    const muted = await style();
+    assert.equal(muted[0], "rgb(85, 85, 85)");
+    const limit = "Week: limit reached; refills Thu 7:00 AM";
+    await refresh("limit", headline + '.textContent === ' + JSON.stringify(limit));
+    assert.deepEqual(await style(), ["rgb(250, 0, 0)", "1", "1"]);
+    await refresh("stale-limit", section + '.classList.contains("t3x-stale")');
+    assert.equal(await ev(headline + '.textContent'), limit);
+    assert.deepEqual(await style(), muted);
+  }));
+
+test("header and sidebar tooltips follow hub status changes with identical quota readings", { timeout: 15_000 },
+  () => withUsageBrowser(async ({ ev, wait, refresh }) => {
+    const tag = 'document.querySelectorAll(".t3x-lab")[1].querySelector(".t3x-hub-tag").textContent';
+    const titles = () => ev('[document.querySelectorAll(".t3x-glyph-hub")[1].title, document.querySelectorAll(".t3x-bar")[1].title]');
+    await ev('document.querySelector(".t3x-bars").click()');
+    await wait('document.querySelectorAll(".t3x-hub-tag").length >= 2');
+    const live = await titles();
+    for (const title of live) assert.doesNotMatch(title, /off in hub/);
+    await refresh("disabled", tag + ' === "off in hub"');
+    for (const title of await titles()) assert.match(title, /off in hub/);
+    await refresh("live", tag + ' === "hub"');
+    assert.deepEqual(await titles(), live);
+  }));
