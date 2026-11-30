@@ -5610,25 +5610,40 @@
         return first && first.textContent.trim().toLowerCase() === "needs you";
       });
     };
-    // R6 B3 fix: when Needs you items live in a trailing <details> fold after the plan table, scroll that row (or its summary if closed)
-    const findDetailsHit = (rootEl) => {
-      if (!rootEl) return null;
-      for (const det of rootEl.querySelectorAll("details")) {
-        const sum = det.querySelector("summary");
-        if (!sum || sum.querySelector('[itemprop="made"]')) continue;
-        if (!/needs\s+you/i.test(sum.textContent || "")) continue;
-        const hit = findHit(det) || [...det.querySelectorAll("tbody tr")].find((tr) => {
-          const first = tr.querySelector("td");
-          return first && /^\d+\.?(?:\s|$)/.test(first.textContent.trim());
-        });
-        if (hit) return det.open ? hit : sum;
+    // R6 B3 & R7 B2 fix: inspect ONLY footer disclosure sibling(s) immediately following the marked FOOTER_CARD
+    // (never an earlier disclosure in the reply body), supporting both native <details> and T3's [data-markdown-details].
+    const findDetailsHit = (card) => {
+      if (!card) return null;
+      let sib = card.nextElementSibling;
+      while (sib) {
+        const det = sib.matches("details, [data-markdown-details]")
+          ? sib
+          : sib.querySelector(":scope > details, :scope > [data-markdown-details]");
+        if (!det) break;
+        const isNative = det.tagName === "DETAILS";
+        const sum = isNative
+          ? det.querySelector(":scope > summary")
+          : det.querySelector(":scope > [data-markdown-details-summary]");
+        const isMade = Boolean(sum?.querySelector('[itemprop="made"]'));
+        if (!isMade && sum && /needs\s+you/i.test(sum.textContent || "")) {
+          const scope = isNative ? det : (det.querySelector(":scope > [data-markdown-details-content]") || det);
+          const hit = findHit(scope) || [...scope.querySelectorAll("tbody tr")].find((tr) => {
+            const first = tr.querySelector("td");
+            return first && /^\d+\.?(?:\s|$)/.test(first.textContent.trim());
+          });
+          if (hit) {
+            const isOpen = isNative ? det.open : det.getAttribute("data-markdown-details-open") === "true";
+            return isOpen ? hit : sum;
+          }
+        }
+        sib = sib.nextElementSibling;
       }
       return null;
     };
     if (pendingNeedsScroll.replyId) {
       const msgEl = D.querySelector(`[data-message-id="${CSS.escape(pendingNeedsScroll.replyId)}"]`);
       const card = msgEl?.querySelector(FOOTER_CARD);
-      const hit = (card ? findHit(card) : null) || findDetailsHit(msgEl);
+      const hit = card ? (findHit(card) || findDetailsHit(card)) : null;
       if (hit) {
         hit.scrollIntoView({ block: "center", behavior: "smooth" });
         pendingNeedsScroll = null;
@@ -5638,7 +5653,7 @@
     }
     const cards = [...D.querySelectorAll(FOOTER_CARD)];
     for (let i = cards.length - 1; i >= 0; i--) {
-      const hit = findHit(cards[i]) || findDetailsHit(cards[i].closest("[data-message-id]") || cards[i].parentElement);
+      const hit = findHit(cards[i]) || findDetailsHit(cards[i]);
       if (hit) {
         hit.scrollIntoView({ block: "center", behavior: "smooth" });
         pendingNeedsScroll = null;

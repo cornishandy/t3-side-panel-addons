@@ -348,8 +348,9 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       WHERE aggregate_kind = 'thread' AND aggregate_id = ? AND status = 'accepted'
         AND command_type IN ('runtime-request.respond', 'checkpoint.capture')
     `);
-    // R2 B1 & R6 S2 fix: never cap thread events to 2,000 rows, AND page in 400-row indexed chunks
-    // so a giant stream yields cooperatively within deadlineMs and resumes on the next tick.
+    // R2 B1, R6 S2 & R7 B3 fix: never cap thread events to 2,000 rows, AND page in adaptive indexed chunks
+    // (64 rows initially, throttling down to 32 on huge 256 KB blobs and ramping up to 400 on small rows)
+    // so even massive payloads yield strictly within tight poll deadlines (<= 160 ms).
     const stmtEventsWindowChunk = db.prepare(`
       SELECT sequence, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id,
              CASE WHEN event_type IN ('run.updated', 'message.updated', 'runtime-request.updated')
@@ -363,7 +364,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       FROM orchestration_events
       WHERE aggregate_kind = 'thread' AND stream_id = ? AND sequence > ?
       ORDER BY sequence ASC
-      LIMIT 400
+      LIMIT ?
     `);
     // R2 B2 & R3 B1 fix: select aggregate_kind and do NOT filter by stream_id or aggregate_kind when fetching
     // resolve events by command_id, so foreign-aggregate, foreign-stream, null, or empty conflicts are quarantined.
@@ -374,8 +375,9 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         AND event_type = 'runtime-request.updated'
       ORDER BY sequence ASC
     `);
-    // R4 B1, R5 B1 & R6 B1 fix: indexed lookups (skip-scan distinct non-'thread' aggregate_kind + empty/null thread stream
-    // + resumable indexed command_id scan for cross-thread resolves on mcp:-receipt threads) so cold scans match warm scans.
+    // R4 B1, R5 B1, R6 B1, R7 B1 & R7 B3 fix: indexed lookups (skip-scan distinct non-'thread' aggregate_kind + empty/null
+    // thread stream + resumable indexed non-null AND null command_id scans projecting only {id, status}) so cold matches warm
+    // across all streams & command_ids while staying strictly within tight byte/time budgets.
     let foreignReqCache = null;
     const stmtForeignAggReqs = db.prepare(`
       SELECT sequence, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id, payload_json
@@ -389,11 +391,27 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
     `);
     const stmtCmdReqEventsChunk = db.prepare(`
       SELECT sequence, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id,
-             CASE WHEN event_type = 'runtime-request.updated' THEN payload_json ELSE NULL END AS payload_json
+             CASE WHEN event_type = 'runtime-request.updated'
+                  THEN CASE WHEN json_valid(payload_json)
+                            THEN json_object('id', COALESCE(json_extract(payload_json, '$.id'), json_extract(payload_json, '$.requestId')), 'status', json_extract(payload_json, '$.status'))
+                            ELSE '{}' END
+                  ELSE NULL END AS payload_json
       FROM orchestration_events
       WHERE (command_id, sequence) > (?, ?)
       ORDER BY command_id ASC, sequence ASC
-      LIMIT 1000
+      LIMIT ?
+    `);
+    const stmtNullCmdReqEventsChunk = db.prepare(`
+      SELECT sequence, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id,
+             CASE WHEN event_type = 'runtime-request.updated'
+                  THEN CASE WHEN json_valid(payload_json)
+                            THEN json_object('id', COALESCE(json_extract(payload_json, '$.id'), json_extract(payload_json, '$.requestId')), 'status', json_extract(payload_json, '$.status'))
+                            ELSE '{}' END
+                  ELSE NULL END AS payload_json
+      FROM orchestration_events
+      WHERE command_id IS ? AND sequence > ?
+      ORDER BY sequence ASC
+      LIMIT ?
     `);
     const indexReqEv = (byReqId, byStreamId, e) => {
       if (typeof e.stream_id === "string" && e.stream_id) {
@@ -444,29 +462,54 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       const pruneReset = c && c.dbMinSeq !== inc.dbMinSeq;
       if (!c || coldReset || pruneReset) {
         c = {
-          done: false,
+          doneCmd: false,
+          doneNull: false,
           dbMinSeq: inc.dbMinSeq,
           dbMaxSeq: inc.dbMaxSeq,
           cursorCid: "",
           cursorSeq: -1,
+          nullSeq: 0,
+          chunkLim: 100,
           byReqId: new Map(),
           byStreamId: new Map(),
         };
         setBounded(cmdReqScanCache, file, c, 4);
       }
-      while (!c.done) {
+      while (!c.doneCmd) {
         if (Date.now() >= stopAt) return null;
-        const chunk = stmtCmdReqEventsChunk.all(c.cursorCid, c.cursorSeq);
+        const lim = c.chunkLim || 100;
+        const t0 = performance.now();
+        const chunk = stmtCmdReqEventsChunk.all(c.cursorCid, c.cursorSeq, lim);
+        const dt = performance.now() - t0;
+        if (dt <= 5 && lim < 1000) c.chunkLim = Math.min(1000, lim * 2);
+        else if (dt > 25 && lim > 64) c.chunkLim = Math.max(64, Math.floor(lim / 2));
         for (const e of chunk) {
           if (e.payload_json !== null) indexReqEv(c.byReqId, c.byStreamId, e);
         }
-        if (chunk.length < 1000) {
-          c.done = true;
+        if (chunk.length < lim) {
+          c.doneCmd = true;
           break;
         }
         const last = chunk[chunk.length - 1];
         c.cursorCid = last.command_id;
         c.cursorSeq = last.sequence;
+      }
+      while (!c.doneNull) {
+        if (Date.now() >= stopAt) return null;
+        const lim = c.chunkLim || 100;
+        const t0 = performance.now();
+        const chunk = stmtNullCmdReqEventsChunk.all(null, c.nullSeq, lim);
+        const dt = performance.now() - t0;
+        if (dt <= 5 && lim < 1000) c.chunkLim = Math.min(1000, lim * 2);
+        else if (dt > 25 && lim > 64) c.chunkLim = Math.max(64, Math.floor(lim / 2));
+        for (const e of chunk) {
+          if (e.payload_json !== null) indexReqEv(c.byReqId, c.byStreamId, e);
+        }
+        if (chunk.length < lim) {
+          c.doneNull = true;
+          break;
+        }
+        c.nullSeq = chunk[chunk.length - 1].sequence;
       }
       return c;
     };
@@ -491,7 +534,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
     let brokenCount = 0;
     let budgetSkipped = 0;
     let cardConflicts = 0;
-    const reserveMs = deadlineMs > 0 ? Math.min(140, Math.floor(deadlineMs * 0.15)) : 0;
+    const reserveMs = deadlineMs > 0 ? Math.min(140, Math.max(30, Math.floor(deadlineMs * 0.3))) : 0;
     const pollStopAt = started + deadlineMs - reserveMs;
 
     for (const thread of eligible) {
@@ -567,9 +610,9 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         continue;
       }
 
-      // Full exact Rule 8 evaluation on the candidate thread, bounded by poll & per-thread budgets (B2 & R6 S2 fix)
+      // Full exact Rule 8 evaluation on the candidate thread, bounded by poll & per-thread budgets (B2, R6 S2 & R7 B3 fix)
       const remaining = pollStopAt - Date.now();
-      if (remaining < 120) {
+      if (deadlineMs < 120 || remaining < Math.min(80, Math.max(10, Math.floor(deadlineMs * 0.2)))) {
         // Not enough budget left in this tick to give a candidate thread a fair evaluation: defer cleanly
         delete nextFingerprints[tid];
         partial = true;
@@ -581,83 +624,81 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       const reqCmdIds = receipts.filter((rc) => rc.command_type === "runtime-request.respond" && rc.command_id).map((rc) => rc.command_id);
       const hasResolvedReq = requests.some((rq) => rq.status === "resolved");
 
-      // R6 S2 fix: chunked resumable event-window read so large streams yield within deadlineMs and resume on later ticks
+      // R6 S2 & R7 B3 fix: adaptive indexed chunked event-window read (starts 48 rows, shrinks to 32 on 256 KB blobs,
+      // ramps to 400 on tiny rows) so both huge payloads and deep streams stay strictly within deadlineMs.
       const resumeKey = `${file}\0${tid}`;
       const prevResume = streamResumeCache.get(resumeKey);
       let cursorSeq = 0;
       let winEvents = [];
+      let winLim = 48;
+      let streamDone = false;
       if (prevResume && prevResume.fp === fp && prevResume.dbMinSeq === inc.dbMinSeq) {
         cursorSeq = prevResume.cursorSeq;
         winEvents = prevResume.rows;
+        winLim = prevResume.winLim || 48;
+        streamDone = Boolean(prevResume.streamDone);
       } else if (prevResume) {
         streamResumeCache.delete(resumeKey);
       }
-      const sliceEnd = Math.min(pollStopAt, Date.now() + Math.min(250, Math.max(20, pollStopAt - Date.now())));
+      const sliceEnd = Math.min(pollStopAt, Date.now() + Math.min(250, Math.max(15, pollStopAt - Date.now())));
       let streamYielded = false;
-      for (;;) {
-        const chunk = stmtEventsWindowChunk.all(tid, cursorSeq);
-        for (const e of chunk) {
-          if (e.payload_json !== null) winEvents.push(e);
-        }
-        if (chunk.length < 400) {
-          streamResumeCache.delete(resumeKey);
-          break;
-        }
-        cursorSeq = chunk[chunk.length - 1].sequence;
-        if (Date.now() >= sliceEnd) {
-          setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents }, 8);
-          delete nextFingerprints[tid];
-          partial = true;
-          if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
-          streamYielded = true;
-          break;
+      if (!streamDone) {
+        for (;;) {
+          const t0 = performance.now();
+          const chunk = stmtEventsWindowChunk.all(tid, cursorSeq, winLim);
+          const dt = performance.now() - t0;
+          for (const e of chunk) {
+            if (e.payload_json !== null) winEvents.push(e);
+          }
+          if (chunk.length < winLim) {
+            streamDone = true;
+            break;
+          }
+          if (dt <= 8 && winLim < 400) winLim = Math.min(400, winLim * 2);
+          else if (dt > 30 && winLim > 32) winLim = Math.max(32, Math.floor(winLim / 2));
+          cursorSeq = chunk[chunk.length - 1].sequence;
+          if (Date.now() >= sliceEnd) {
+            setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: false }, 8);
+            delete nextFingerprints[tid];
+            partial = true;
+            if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
+            streamYielded = true;
+            break;
+          }
         }
       }
       if (streamYielded) continue;
-
-      // R6 B1 fix: when a candidate thread has resolved requests AND an accepted mcp: card receipt, ensure cross-thread
-      // command-indexed runtime-request.updated events are loaded (resumable within pollStopAt) so cold matches warm.
-      let cmdReqCache = null;
-      if (hasResolvedReq && reqCmdIds.some((c) => c.startsWith("mcp:"))) {
-        const cmdStopAt = Math.min(pollStopAt, Date.now() + Math.min(250, Math.max(20, pollStopAt - Date.now())));
-        cmdReqCache = advanceCmdReqCache(cmdStopAt);
-        if (!cmdReqCache) {
-          delete nextFingerprints[tid];
-          partial = true;
-          if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
-          continue;
-        }
+      if (pollStopAt - Date.now() < 20) {
+        setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: true }, 8);
+        delete nextFingerprints[tid];
+        partial = true;
+        if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
+        continue;
       }
+      streamResumeCache.delete(resumeKey);
 
-      evaluated++;
       const cmdEvents = reqCmdIds.length ? stmtEventsByCmd.all(JSON.stringify(reqCmdIds)) : [];
       const evBySeq = new Map();
       for (const e of winEvents) evBySeq.set(e.sequence, e);
       for (const e of cmdEvents) if (!evBySeq.has(e.sequence)) evBySeq.set(e.sequence, e);
-      if (hasResolvedReq) {
-        const mergeReqCache = (cache) => {
-          const byS = cache.byStreamId.get(tid);
-          if (byS) for (const e of byS) if (!evBySeq.has(e.sequence)) evBySeq.set(e.sequence, e);
-          for (const rq of requests) {
-            if (rq.status !== "resolved" || !rq.runtime_request_id) continue;
-            const byR = cache.byReqId.get(rq.runtime_request_id);
-            if (byR) for (const e of byR) if (!evBySeq.has(e.sequence)) evBySeq.set(e.sequence, e);
-          }
-        };
-        mergeReqCache(getForeignReqCache());
-        if (cmdReqCache) mergeReqCache(cmdReqCache);
-      }
-      const keptEvents = [...evBySeq.values()].sort((a, b) => a.sequence - b.sequence);
-      // Persist any resolved card links (including foreign-aggregate conflicts) discovered on cold scans
-      for (const e of keptEvents) {
-        if (e.event_type === "runtime-request.updated" && e.command_id) {
-          const ep = safeJson(e.payload_json);
-          if (ep?.status === "resolved") {
-            discoveredCardLinks.push([ep.id || ep.requestId || "", e.command_id, e.stream_id, e.aggregate_kind]);
-          }
+      const mergeReqCache = (cache) => {
+        let added = 0;
+        const byS = cache.byStreamId.get(tid);
+        if (byS) for (const e of byS) if (!evBySeq.has(e.sequence)) { evBySeq.set(e.sequence, e); added++; }
+        for (const rq of requests) {
+          if (rq.status !== "resolved" || !rq.runtime_request_id) continue;
+          const byR = cache.byReqId.get(rq.runtime_request_id);
+          if (byR) for (const e of byR) if (!evBySeq.has(e.sequence)) { evBySeq.set(e.sequence, e); added++; }
         }
-      }
+        return added;
+      };
+      if (hasResolvedReq) mergeReqCache(getForeignReqCache());
+      let keptEvents = [...evBySeq.values()].sort((a, b) => a.sequence - b.sequence);
       const userMsgs = stmtUserMsgs.all(tid);
+      const runs = stmtRuns.all(tid);
+      const attempts = stmtAttempts.all(tid);
+      const allMsgs = [...userMsgs, ...asstMsgs];
+      const svContiguous = (a, b) => Number(stmtSvCount.get(tid, a, b)?.cnt) === (b - a + 1);
       const threadRec = {
         thread_id: tid,
         project_id: thread.project_id,
@@ -670,22 +711,54 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         }),
       };
       const evalRemaining = Math.max(1, pollStopAt - Date.now());
-      const threadDeadlineAt = Date.now() + Math.min(450, evalRemaining);
+      const threadDeadlineAt = Date.now() + Math.min(900, evalRemaining);
+      const runEval = (rcList, evList) => evaluateThread({
+        thread: threadRec,
+        runs,
+        attempts,
+        messages: allMsgs,
+        turnItems,
+        requests,
+        receipts: rcList,
+        keptEvents: evList,
+        persisted: workingPersisted,
+        svContiguous,
+        deadlineAt: threadDeadlineAt,
+      });
       let res;
       try {
-        res = evaluateThread({
-          thread: threadRec,
-          runs: stmtRuns.all(tid),
-          attempts: stmtAttempts.all(tid),
-          messages: [...userMsgs, ...asstMsgs],
-          turnItems,
-          requests,
-          receipts,
-          keptEvents,
-          persisted: workingPersisted,
-          svContiguous: (a, b) => Number(stmtSvCount.get(tid, a, b)?.cnt) === (b - a + 1),
-          deadlineAt: threadDeadlineAt,
-        });
+        res = runEval(receipts, keptEvents);
+        // R7 B1 fix: check whether this thread's mark actually depends on any accepted mcp: card receipt.
+        // Only when sensitive does it need the cross-thread non-null + null command_id audit (0 threads on live DB,
+        // 100% exact cold/warm parity on cross-thread resolves with any command_id including NULL).
+        const mcpCids = hasResolvedReq ? reqCmdIds.filter((c) => c.startsWith("mcp:")) : [];
+        if (mcpCids.length) {
+          const sameVerdict = (a, b) => a.on === b.on && a.n === b.n && a.replyId === b.replyId && a.broken === b.broken;
+          const mcpSet = new Set(mcpCids);
+          let sensitive = !sameVerdict(res, runEval(receipts.filter((rc) => !(rc.command_type === "runtime-request.respond" && mcpSet.has(rc.command_id))), keptEvents));
+          if (!sensitive && mcpCids.length > 1) {
+            for (const cid of mcpCids) {
+              if (!sameVerdict(res, runEval(receipts.filter((rc) => rc.command_id !== cid), keptEvents))) {
+                sensitive = true;
+                break;
+              }
+            }
+          }
+          if (sensitive) {
+            const cmdStopAt = Math.min(pollStopAt, Date.now() + Math.min(250, Math.max(15, pollStopAt - Date.now())));
+            const cmdReqCache = advanceCmdReqCache(cmdStopAt);
+            if (!cmdReqCache) {
+              delete nextFingerprints[tid];
+              partial = true;
+              if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
+              continue;
+            }
+            if (mergeReqCache(cmdReqCache) > 0) {
+              keptEvents = [...evBySeq.values()].sort((a, b) => a.sequence - b.sequence);
+              res = runEval(receipts, keptEvents);
+            }
+          }
+        }
       } catch (err) {
         if (err instanceof ThreadBudgetError) {
           // S-A fix: never cache a budget skip into cleanFps; report tid + fp so service can retry cleanly
@@ -696,6 +769,16 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
           continue;
         }
         throw err;
+      }
+      evaluated++;
+      // Persist any resolved card links (including foreign-aggregate conflicts) discovered on cold scans
+      for (const e of keptEvents) {
+        if (e.event_type === "runtime-request.updated" && e.command_id) {
+          const ep = safeJson(e.payload_json);
+          if (ep?.status === "resolved") {
+            discoveredCardLinks.push([ep.id || ep.requestId || "", e.command_id, e.stream_id, e.aggregate_kind]);
+          }
+        }
       }
       if (res.broken) {
         brokenCount++;

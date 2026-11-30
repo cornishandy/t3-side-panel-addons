@@ -1241,14 +1241,31 @@ export function parseNeedsFooter(text) {
 
   const { items, endIdx } = parseTableItemsFromLines(lines, idx + 2);
 
-  // Also allow an immediately following <details> whose summary explicitly names Needs you items
-  // (e.g., long Thread health watch lists folded under a Needs you <details> block after the table).
+  // Also allow an immediately following <details> whose <summary> (same line or following line) explicitly names
+  // Needs you items (e.g., long Thread health watch lists folded under a Needs you <details> block after the table).
   let tailIdx = endIdx;
   while (tailIdx < lines.length && !lines[tailIdx].trim()) tailIdx++;
   if (tailIdx < lines.length && !isIndentedCodeLine(lines[tailIdx]) && /^<details\b/i.test(lines[tailIdx].trim())) {
-    const summaryLine = lines[tailIdx].trim();
-    if (/needs\s+you/i.test(stripInlineMarkup(summaryLine)) && !/itemprop\s*=\s*["']made["']/i.test(summaryLine)) {
-      let j = tailIdx + 1;
+    let summaryText = lines[tailIdx].trim();
+    let bodyStart = tailIdx + 1;
+    // R7 B4 fix: handle multi-line <details>\n<summary>...</summary> as well as single-line <details><summary>...
+    if (!/<\/summary>/i.test(summaryText)) {
+      let sIdx = tailIdx + 1;
+      const parts = [summaryText];
+      while (sIdx < lines.length && sIdx <= tailIdx + 6) {
+        const sLine = lines[sIdx].trim();
+        if (/^<\/details>/i.test(sLine) || sLine.startsWith("|")) break;
+        if (sLine) parts.push(sLine);
+        sIdx++;
+        if (/<\/summary>/i.test(sLine)) break;
+      }
+      summaryText = parts.join(" ");
+      bodyStart = sIdx;
+    }
+    const sumMatch = /<summary\b[^>]*>([\s\S]*?)<\/summary>/i.exec(summaryText);
+    const sumInner = sumMatch ? sumMatch[1] : summaryText;
+    if (/needs\s+you/i.test(stripInlineMarkup(sumInner)) && !/itemprop\s*=\s*["']made["']/i.test(summaryText)) {
+      let j = bodyStart;
       let detFence = null;
       let inNeedsRun = false;
       while (j < lines.length && !/^<\/details>/i.test(lines[j].trim())) {
