@@ -1274,7 +1274,8 @@ export function parseNeedsFooter(text) {
             const topic = extractTopic(`${cells[0]} ${cells[1]}`);
             if (topic) items.push(topic);
           } else if (!col0Plain) {
-            if (inNeedsRun || /^\*\*\d+\./.test(cells[1].trim())) {
+            // R6 B2 fix: blank col-1 continuation inside <details> only counts when continuing a Needs you row
+            if (inNeedsRun) {
               const topic = extractTopic(cells[1]);
               if (topic) items.push(topic);
             }

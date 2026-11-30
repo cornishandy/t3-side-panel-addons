@@ -746,7 +746,23 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       await new Promise(r => setTimeout(r, 120));
       clonedRow.replaceWith(cardRow);
 
-      return { oldBeforeMount, oldAfterMount, lateAfterMount, scrolledAfterCompactClick, remoteRes, compactScroll, reusedRemoteRes, mountedRowClicks };
+      // R6 B3: details-only Needs you row inside open <details> after plan table scrolls cleanly on pill click
+      let detailsScrolled = 0;
+      const mdWrap = document.querySelector('[data-message-id="msg-late-99"] .chat-markdown');
+      const mainRows = [...(mdWrap?.querySelectorAll('tbody tr') || [])];
+      const origCells = mainRows.map((tr) => tr.cells?.[0]?.textContent || '');
+      for (const tr of mainRows) if (tr.cells?.[0]) tr.cells[0].textContent = 'Done';
+      const detBox = document.createElement('div');
+      detBox.innerHTML = '<details data-markdown-details open><summary>Needs you</summary><table><tbody><tr><td>Needs you</td><td><strong>1. Choose</strong></td><td></td></tr></tbody></table></details>';
+      mdWrap?.querySelector('.chat-markdown-table-container')?.after(detBox);
+      const detTr = detBox.querySelector('tbody tr');
+      detTr.scrollIntoView = () => { detailsScrolled++; };
+      cardLi.querySelector('[data-t3x="needs"]').click();
+      await new Promise(r => setTimeout(r, 220));
+      detBox.remove();
+      mainRows.forEach((tr, idx) => { if (tr.cells?.[0]) tr.cells[0].textContent = origCells[idx]; });
+
+      return { oldBeforeMount, oldAfterMount, lateAfterMount, scrolledAfterCompactClick, remoteRes, compactScroll, reusedRemoteRes, mountedRowClicks, detailsScrolled };
     })()`);
     assert.equal(lateScroll.oldBeforeMount, false, "B6: must NOT fall back to older Needs you footer while target replyId is loading");
     assert.equal(lateScroll.oldAfterMount, false, "B6: older footer must stay untouched even after target mounts");
@@ -756,6 +772,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
     assert.deepEqual(lateScroll.compactScroll, { forwarded: 1, scrolled: true }, "R4 B4b: marked compact row forwards click once and reaches its reply");
     assert.deepEqual(lateScroll.reusedRemoteRes.filter((x) => x.scrolled), [], "R5 B6a: reused <li> turned remote cancels scroll on click, Enter, and Space");
     assert.equal(lateScroll.mountedRowClicks, 1, "R5 B6b: pill forwards click to replacement mounted row button");
+    assert.equal(lateScroll.detailsScrolled, 1, "R6 B3: clicking pill scrolls details-only Needs you row inside open <details>");
 
     // 9. S-C: transient ok:false with fresh asOf (<60s) holds pills steady (no flash); stale asOf (>60s) clears pills
     needsPayload = { ...needsPayload, ok: false, error: "timeout", asOf: Date.now() - 5000 };

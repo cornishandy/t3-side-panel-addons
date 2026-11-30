@@ -5610,10 +5610,25 @@
         return first && first.textContent.trim().toLowerCase() === "needs you";
       });
     };
+    // R6 B3 fix: when Needs you items live in a trailing <details> fold after the plan table, scroll that row (or its summary if closed)
+    const findDetailsHit = (rootEl) => {
+      if (!rootEl) return null;
+      for (const det of rootEl.querySelectorAll("details")) {
+        const sum = det.querySelector("summary");
+        if (!sum || sum.querySelector('[itemprop="made"]')) continue;
+        if (!/needs\s+you/i.test(sum.textContent || "")) continue;
+        const hit = findHit(det) || [...det.querySelectorAll("tbody tr")].find((tr) => {
+          const first = tr.querySelector("td");
+          return first && /^\d+\.?(?:\s|$)/.test(first.textContent.trim());
+        });
+        if (hit) return det.open ? hit : sum;
+      }
+      return null;
+    };
     if (pendingNeedsScroll.replyId) {
       const msgEl = D.querySelector(`[data-message-id="${CSS.escape(pendingNeedsScroll.replyId)}"]`);
       const card = msgEl?.querySelector(FOOTER_CARD);
-      const hit = card ? findHit(card) : null;
+      const hit = (card ? findHit(card) : null) || findDetailsHit(msgEl);
       if (hit) {
         hit.scrollIntoView({ block: "center", behavior: "smooth" });
         pendingNeedsScroll = null;
@@ -5623,7 +5638,7 @@
     }
     const cards = [...D.querySelectorAll(FOOTER_CARD)];
     for (let i = cards.length - 1; i >= 0; i--) {
-      const hit = findHit(cards[i]);
+      const hit = findHit(cards[i]) || findDetailsHit(cards[i].closest("[data-message-id]") || cards[i].parentElement);
       if (hit) {
         hit.scrollIntoView({ block: "center", behavior: "smooth" });
         pendingNeedsScroll = null;

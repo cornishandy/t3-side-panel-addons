@@ -1459,9 +1459,14 @@ test("Astra R5 gate regressions (B1 cross-stream foreign resolve, B2 deferred st
     assert.equal(parseNeedsFooter(["````markdown", "```text", needs, "```", "````"].join("\n")).kind, "none", "R5 B5: 4-backtick nested fence must not light pill");
     assert.equal(parseNeedsFooter(needs.split("\n").map((l) => `    ${l}`).join("\n")).kind, "none", "R5 B5: 4-space indented code must not light pill");
     assert.equal(
-      parseNeedsFooter(`${hdr}\n| Done | Finished | |\n\n<details><summary>Needs you history</summary>\n\n| Running | **4. Build step** | |\n</details>`).kind,
+      parseNeedsFooter(`${hdr}\n| Done | Finished | |\n\n<details><summary>Needs you history</summary>\n\n| Running | **4. Build step** | |\n| | **5. Test build** | |\n</details>`).kind,
       "clear",
-      "R5 B5: non-Needs row inside <details> must not count",
+      "R5 B5 & R6 B2: non-Needs row and its blank continuation inside <details> must not count",
+    );
+    assert.equal(
+      parseNeedsFooter(`${hdr}\n| Done | Finished | |\n\n<details><summary>Needs you history</summary>\n\n| Needs you | **1. Pick** | |\n| | **2. Sign** | |\n</details>`).n,
+      2,
+      "R6 B2: Needs you row and its blank continuation inside <details> must count",
     );
   }
 
@@ -1484,15 +1489,45 @@ test("Astra R5 gate regressions (B1 cross-stream foreign resolve, B2 deferred st
       return { dbPath, db };
     };
 
-    // ---- R5 B1: cold scan catches foreign-aggregate resolve on DIFFERENT stream (project/B) with unrelated command_id ----
-    {
-      const { dbPath, db } = mkBase("r5b1");
-      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(31, "project", "B", 0, "runtime-request.updated", ts(30), "unrelated", JSON.stringify({ id: "Q", status: "resolved" }));
+    // ---- R5 B1, R6 B1 & R6 S1: cold scan catches cross-stream resolves strictly OUTSIDE the 1,000-seq startup window ----
+    for (const [label, ak, streamId] of [
+      ["project-B", "project", "B"],
+      ["thread-B", "thread", "B"],
+      ["thread-null", "thread", null],
+      ["thread-empty", "thread", ""],
+    ]) {
+      const { dbPath, db } = mkBase(`r6b1-${label}`);
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(31, ak, streamId, 0, "runtime-request.updated", ts(30), "unrelated", JSON.stringify({ id: "Q", status: "resolved" }));
+      // R6 S1: push global head to 4050 so seq 31 is strictly outside the 1,000-seq startup window
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(4050, "thread", "filler", 0, "other", ts(40), null, "{}");
       db.close();
       const cold = scanDatabase({ file: dbPath });
       const warm = scanDatabase({ file: dbPath, sinceSeq: 0 });
-      assert.equal(cold.updates.A, null, "R5 B1: cold scan must quarantine foreign-aggregate cross-stream request-ID match");
-      assert.equal(warm.updates.A, null, "R5 B1: warm scan matches cold scan");
+      assert.equal(cold.updates.A, null, `R6 B1 (${label}): cold scan must quarantine cross-stream resolve outside startup window`);
+      assert.equal(warm.updates.A, null, `R6 B1 (${label}): warm scan matches cold scan`);
+    }
+
+    // ---- R6 S2: large stream yields cooperatively within tight poll budget and resumes to completion on next tick ----
+    {
+      const { dbPath, db } = mkBase("r6s2-resume");
+      db.exec("DELETE FROM orchestration_command_receipts; DELETE FROM orchestration_v2_projection_runtime_requests; BEGIN");
+      const insEv = db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)");
+      const bigBlob = JSON.stringify({ type: "tool_call", out: "x".repeat(4000) });
+      for (let i = 0; i < 6000; i++) {
+        insEv.run(100 + i, "thread", "A", 3 + i, "turn-item.updated", ts(25), null, bigBlob);
+      }
+      db.exec("COMMIT");
+      db.close();
+      let fps = {};
+      let finalRes = null;
+      let ticks = 0;
+      for (; ticks < 20; ticks++) {
+        const r = scanDatabase({ file: dbPath, fingerprints: fps, deadlineMs: 160 });
+        assert.equal(r.ok, true);
+        Object.assign(fps, r.fingerprints);
+        if (r.updates.A) { finalRes = r.updates.A; break; }
+      }
+      assert.equal(finalRes?.n, 1, `R6 S2: large stream must resume across ticks and produce exact mark (took ${ticks + 1} ticks)`);
     }
 
     // ---- R5 B2: deferred pending-request status, same-batch resolve+opening, and foreign-opening control ----
