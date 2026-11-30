@@ -1204,28 +1204,120 @@ function parseTableItemsFromLines(lines, startIdx) {
  * matching a 3-column verdict header table and column-1 `Needs you` label + continuation rows).
  * Returns `{ kind: "none" }`, `{ kind: "clear" }`, or `{ kind: "items", n, topics, more }`.
  */
+const CM_HTML_BLOCK_OPEN = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:\s|\/?>|$)/i;
+
+function isAnySepRow(cells) {
+  return Boolean(cells && cells.length >= 1 && cells.every((c) => /^:?-{1,}:?$/.test(c.trim())));
+}
+
 export function parseNeedsFooter(text) {
   if (typeof text !== "string" || !text.trim()) return { kind: "none", n: 0, topics: [], more: 0 };
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   let fence = null;
+  let inHtmlComment = false;
+  let detailsDepth = 0;
+  let inParagraph = false;
+  let inTable = false;
   let lastHr = -1;
+  const updateDetailsDepth = (line) => {
+    const tagRe = /<\/?details(?:\s|>|$)/gi;
+    let m;
+    while ((m = tagRe.exec(line)) !== null) {
+      if (m[0][1] === "/") detailsDepth = Math.max(0, detailsDepth - 1);
+      else detailsDepth++;
+    }
+  };
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i];
     if (fence) {
       if (isFenceClose(rawLine, fence)) fence = null;
+      inParagraph = false;
+      inTable = false;
       continue;
     }
-    if (isIndentedCodeLine(rawLine)) continue;
+    if (inHtmlComment) {
+      if (rawLine.includes("-->")) inHtmlComment = false;
+      inParagraph = false;
+      inTable = false;
+      continue;
+    }
+    if (isIndentedCodeLine(rawLine)) {
+      if (!inParagraph) inTable = false;
+      continue;
+    }
     const opened = parseFenceOpen(rawLine);
     if (opened) {
       fence = opened;
+      inParagraph = false;
+      inTable = false;
       continue;
     }
-    if (/^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(rawLine.trimEnd())) lastHr = i;
+    if (/^ {0,3}<!--/.test(rawLine)) {
+      const afterOpen = rawLine.slice(rawLine.indexOf("<!--") + 4);
+      if (!afterOpen.includes("-->") && !/^ {0,3}<!---?>/.test(rawLine)) {
+        inHtmlComment = true;
+      }
+      inParagraph = false;
+      inTable = false;
+      continue;
+    }
+    const trimmedEnd = rawLine.trimEnd();
+    const trimmed = trimmedEnd.trim();
+    if (!trimmed) {
+      inParagraph = false;
+      inTable = false;
+      continue;
+    }
+    // CommonMark §4.3: `---` immediately after a paragraph line is a Setext H2 underline, NOT a thematic break.
+    if (inParagraph && /^ {0,3}(?:=+|-+)[ \t]*$/.test(trimmedEnd)) {
+      inParagraph = false;
+      inTable = false;
+      continue;
+    }
+    if (/^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(trimmedEnd)) {
+      if (detailsDepth === 0) lastHr = i;
+      inParagraph = false;
+      inTable = false;
+      continue;
+    }
+    if (/^ {0,3}<\/?details(?:\s|>|$)/i.test(rawLine)) {
+      updateDetailsDepth(rawLine.replace(/`+[^`]*`+/g, ""));
+      inParagraph = false;
+      inTable = false;
+      continue;
+    }
+    if (
+      /^ {0,3}#{1,6}(?:[ \t]|$)/.test(rawLine)
+      || /^ {0,3}>/.test(rawLine)
+      || /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/.test(rawLine)
+      || CM_HTML_BLOCK_OPEN.test(rawLine)
+      || /^ {0,3}<[!?]/.test(rawLine)
+    ) {
+      inParagraph = false;
+      inTable = false;
+      continue;
+    }
+    if (inTable) {
+      if (rawLine.includes("|")) {
+        inParagraph = false;
+        continue;
+      }
+      inTable = false;
+    }
+    if (rawLine.includes("|") && i + 1 < lines.length && !isIndentedCodeLine(lines[i + 1])) {
+      const hCells = splitTableRow(rawLine);
+      const sCells = splitTableRow(lines[i + 1]);
+      if (hCells && sCells && isAnySepRow(sCells) && hCells.length === sCells.length) {
+        inTable = true;
+        inParagraph = false;
+        continue;
+      }
+    }
+    inParagraph = true;
   }
   if (lastHr < 0) return { kind: "none", n: 0, topics: [], more: 0 };
 
-  // Find the first non-blank line after the last HR; it must begin the 3-column verdict plan table.
+  // Find the first non-blank line after the last top-level HR; it must begin the 3-column verdict plan table.
   let idx = lastHr + 1;
   while (idx < lines.length && !lines[idx].trim()) idx++;
   if (idx + 1 >= lines.length) return { kind: "none", n: 0, topics: [], more: 0 };
@@ -1235,17 +1327,20 @@ export function parseNeedsFooter(text) {
 
   const headerCells = splitTableRow(lines[idx]);
   const sepCells = splitTableRow(lines[idx + 1]);
-  if (!isVerdictHeader(headerCells) || !isSeparatorRow(sepCells)) {
+  if (!isVerdictHeader(headerCells) || !isSeparatorRow(sepCells) || headerCells.length !== sepCells.length) {
     return { kind: "none", n: 0, topics: [], more: 0 };
   }
 
   const { items, endIdx } = parseTableItemsFromLines(lines, idx + 2);
 
-  // Also allow an immediately following <details> whose <summary> (same line or following line) explicitly names
-  // Needs you items (e.g., long Thread health watch lists folded under a Needs you <details> block after the table).
+  // Also allow immediately following footer <details> sibling(s) whose <summary> (same line or following line)
+  // explicitly names Needs you items (e.g., long Thread health watch lists folded after the plan table).
   let tailIdx = endIdx;
-  while (tailIdx < lines.length && !lines[tailIdx].trim()) tailIdx++;
-  if (tailIdx < lines.length && !isIndentedCodeLine(lines[tailIdx]) && /^<details\b/i.test(lines[tailIdx].trim())) {
+  for (;;) {
+    while (tailIdx < lines.length && !lines[tailIdx].trim()) tailIdx++;
+    if (tailIdx >= lines.length || isIndentedCodeLine(lines[tailIdx]) || !/^<details\b/i.test(lines[tailIdx].trim())) {
+      break;
+    }
     let summaryText = lines[tailIdx].trim();
     let bodyStart = tailIdx + 1;
     // R7 B4 fix: handle multi-line <details>\n<summary>...</summary> as well as single-line <details><summary>...
@@ -1264,21 +1359,41 @@ export function parseNeedsFooter(text) {
     }
     const sumMatch = /<summary\b[^>]*>([\s\S]*?)<\/summary>/i.exec(summaryText);
     const sumInner = sumMatch ? sumMatch[1] : summaryText;
-    if (/needs\s+you/i.test(stripInlineMarkup(sumInner)) && !/itemprop\s*=\s*["']made["']/i.test(summaryText)) {
-      let j = bodyStart;
-      let detFence = null;
-      let inNeedsRun = false;
-      while (j < lines.length && !/^<\/details>/i.test(lines[j].trim())) {
-        const rawLine = lines[j];
-        if (detFence) {
-          if (isFenceClose(rawLine, detFence)) detFence = null;
-          j++;
-          continue;
-        }
-        if (isIndentedCodeLine(rawLine)) { j++; continue; }
-        const opened = parseFenceOpen(rawLine);
-        if (opened) { detFence = opened; j++; continue; }
-        const line = rawLine.trim();
+    const isNeedsFold = /needs\s+you/i.test(stripInlineMarkup(sumInner)) && !/itemprop\s*=\s*["']made["']/i.test(summaryText);
+    let j = bodyStart;
+    let detFence = null;
+    let detComment = false;
+    let inNeedsRun = false;
+    let innerDepth = 0;
+    while (j < lines.length) {
+      const rawLine = lines[j];
+      if (detFence) {
+        if (isFenceClose(rawLine, detFence)) detFence = null;
+        j++;
+        continue;
+      }
+      if (detComment) {
+        if (rawLine.includes("-->")) detComment = false;
+        j++;
+        continue;
+      }
+      if (isIndentedCodeLine(rawLine)) { j++; continue; }
+      const opened = parseFenceOpen(rawLine);
+      if (opened) { detFence = opened; j++; continue; }
+      if (/^ {0,3}<!--/.test(rawLine)) {
+        const afterOpen = rawLine.slice(rawLine.indexOf("<!--") + 4);
+        if (!afterOpen.includes("-->") && !/^ {0,3}<!---?>/.test(rawLine)) detComment = true;
+        j++;
+        continue;
+      }
+      const line = rawLine.trim();
+      if (/^<details\b/i.test(line)) { innerDepth++; j++; continue; }
+      if (/^<\/details>/i.test(line)) {
+        if (innerDepth > 0) { innerDepth--; j++; continue; }
+        j++;
+        break;
+      }
+      if (isNeedsFold && innerDepth === 0) {
         const cells = splitTableRow(line);
         if (cells && cells.length >= 2 && !isSeparatorRow(cells)) {
           const col0Plain = stripInlineMarkup(cells[0]);
@@ -1303,9 +1418,10 @@ export function parseNeedsFooter(text) {
         } else if (!line) {
           inNeedsRun = false;
         }
-        j++;
       }
+      j++;
     }
+    tailIdx = j;
   }
 
   if (items.length === 0) return { kind: "clear", n: 0, topics: [], more: 0 };
@@ -1665,7 +1781,8 @@ export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents
 // ==================== 4. Thread event extraction & Rule 7/8 evaluator ====================
 
 const UNFINISHED_RUN_STATUSES = new Set(["queued", "preparing", "starting", "running", "waiting"]);
-const NO_TURN_SLASH = /^\/(?:compact|model|clear|help|status|login|logout|cost|config|permissions|doctor|bug|exit|quit)\b/i;
+const COMPACT_SLASH = /^\/compact(?:\s|$)/i;
+const NO_TURN_SLASH = /^\/(?:model|clear|help|status|login|logout|cost|config|permissions|doctor|bug|exit|quit)(?:\s|$)/i;
 
 function safeJson(raw) {
   if (typeof raw !== "string" || !raw) return null;
@@ -2108,11 +2225,17 @@ export function evaluateThread({
   };
 
   for (const um of userMsgs) {
-    // Only user-created messages; exclude limit-resume, idle-compact, /compact, no-turn slash cmds
+    // Only user-created messages; exclude limit-resume, idle-compact, /compact, and no-turn slash commands
+    // (R10 B2 fix: require whitespace/EOL boundary so hyphenated skills like /model-review count, and any
+    // non-/compact command with a recorded run counts as starting an agent turn).
     if (um.createdBy !== "user") continue;
     if (um.id.startsWith("limit-resume:") || um.id.startsWith("idle-compact:")) continue;
     const trimmed = um.text.trim();
-    if (!um.id.startsWith("async-answer:") && NO_TURN_SLASH.test(trimmed)) continue;
+    const run = um.runId ? runMap.get(um.runId) : null;
+    if (!um.id.startsWith("async-answer:")) {
+      if (COMPACT_SLASH.test(trimmed)) continue;
+      if (!run && NO_TURN_SLASH.test(trimmed)) continue;
+    }
 
     // If async-answer:*, check paired request for all-"Not now" and agent mcp: authorship
     const pairedRid = matchAsyncAnswerReqId(um.id, reqIdSet);
@@ -2131,7 +2254,6 @@ export function evaluateThread({
     if (msgMs === null) continue; // unreadable time -> counts as not his
 
     // Determine run taking up this message
-    const run = um.runId ? runMap.get(um.runId) : null;
     if (!run) {
       // Legacy no-run message (18 Sep - 2 Oct 2026) -> reaches at its own created_at
       const mSeq = msgCreatedSeq.get(um.id) || ownActionSeq(um.id);

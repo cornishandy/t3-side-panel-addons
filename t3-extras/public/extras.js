@@ -5610,8 +5610,10 @@
         return first && first.textContent.trim().toLowerCase() === "needs you";
       });
     };
-    // R6 B3 & R7 B2 fix: inspect ONLY footer disclosure sibling(s) immediately following the marked FOOTER_CARD
-    // (never an earlier disclosure in the reply body), supporting both native <details> and T3's [data-markdown-details].
+    // R6 B3, R7 B2 & R10 B8 fix: inspect ONLY footer disclosure sibling(s) immediately following the marked card
+    // (never an earlier disclosure in the reply body), opening closed native <details> or T3 [data-markdown-details]
+    // folds so the first Needs you item is revealed and scrolled into view.
+    const PENDING_FOLD = Symbol("pending-fold");
     const findDetailsHit = (card) => {
       if (!card) return null;
       let sib = card.nextElementSibling;
@@ -5626,15 +5628,42 @@
           : det.querySelector(":scope > [data-markdown-details-summary]");
         const isMade = Boolean(sum?.querySelector('[itemprop="made"]'));
         if (!isMade && sum && /needs\s+you/i.test(sum.textContent || "")) {
-          const scope = isNative ? det : (det.querySelector(":scope > [data-markdown-details-content]") || det);
-          const hit = findHit(scope) || [...scope.querySelectorAll("tbody tr")].find((tr) => {
-            const first = tr.querySelector("td");
-            return first && /^\d+\.?(?:\s|$)/.test(first.textContent.trim());
-          });
-          if (hit) {
-            const isOpen = isNative ? det.open : det.getAttribute("data-markdown-details-open") === "true";
-            return isOpen ? hit : sum;
+          const isOpenNow = () => {
+            if (isNative) return Boolean(det.open);
+            if (det.getAttribute("data-markdown-details-open") !== "true") return false;
+            const c = det.querySelector(":scope > [data-markdown-details-content]");
+            return !c || !c.hidden;
+          };
+          const pickRow = () => {
+            const scope = isNative ? det : (det.querySelector(":scope > [data-markdown-details-content]") || det);
+            return findHit(scope) || [...scope.querySelectorAll("tbody tr")].find((tr) => {
+              const first = tr.querySelector("td");
+              return first && /^\d+\.?(?:\s|$)/.test(first.textContent.trim());
+            }) || null;
+          };
+          const preHit = pickRow();
+          if (isNative && !preHit) {
+            sib = sib.nextElementSibling;
+            continue;
           }
+          if (!isOpenNow()) {
+            if (!pendingNeedsScroll.openedFolds) pendingNeedsScroll.openedFolds = new WeakSet();
+            if (!pendingNeedsScroll.openedFolds.has(det)) {
+              pendingNeedsScroll.openedFolds.add(det);
+              if (isNative) det.open = true;
+              else sum.click();
+            }
+            if (!isOpenNow()) {
+              pendingNeedsScroll.foldRetries = (pendingNeedsScroll.foldRetries || 0) + 1;
+              if (pendingNeedsScroll.foldRetries <= 25) {
+                setTimeout(tryScrollToNeedsRow, 40);
+                return PENDING_FOLD;
+              }
+              return preHit ? sum : null;
+            }
+          }
+          const hit = pickRow() || preHit;
+          if (hit) return hit;
         }
         sib = sib.nextElementSibling;
       }
@@ -5659,7 +5688,7 @@
       const msgEl = D.querySelector(`[data-message-id="${CSS.escape(pendingNeedsScroll.replyId)}"]`);
       const card = msgEl ? (msgEl.querySelector(FOOTER_CARD) || findFooterCards(msgEl)[0] || null) : null;
       const hit = card ? (findHit(card) || findDetailsHit(card)) : null;
-      if (hit) {
+      if (hit && hit !== PENDING_FOLD) {
         hit.scrollIntoView({ block: "center", behavior: "smooth" });
         pendingNeedsScroll = null;
       }
@@ -5669,6 +5698,7 @@
     const cards = findFooterCards(D);
     for (let i = cards.length - 1; i >= 0; i--) {
       const hit = findHit(cards[i]) || findDetailsHit(cards[i]);
+      if (hit === PENDING_FOLD) return;
       if (hit) {
         hit.scrollIntoView({ block: "center", behavior: "smooth" });
         pendingNeedsScroll = null;

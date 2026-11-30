@@ -798,7 +798,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       clonedRow.replaceWith(cardRow);
       await waitPill(cardLi);
 
-      // R6 B3, R7 B2 & R9 B6: plain verdict footer (no itemprop) and details-only footer folds scroll ONLY after plan table
+      // R6 B3, R7 B2, R9 B6 & R10 B8: plain verdict footer (no itemprop) and CLOSED native/T3 footer folds open & scroll ONLY after plan table
       let detailsScrolled = 0;
       let earlierDetailsScrolled = 0;
       let t3DetailsScrolled = 0;
@@ -819,20 +819,28 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       const origCells = mainRows.map((tr) => tr.cells?.[0]?.textContent || '');
       for (const tr of mainRows) if (tr.cells?.[0]) tr.cells[0].textContent = 'Done';
       const detBox = document.createElement('div');
-      detBox.innerHTML = '<details data-markdown-details open><summary>Needs you</summary><table><tbody><tr><td>Needs you</td><td><strong>1. Choose</strong></td><td></td></tr></tbody></table></details>';
+      detBox.innerHTML = '<details data-markdown-details><summary>Needs you</summary><table><tbody><tr><td>Needs you</td><td><strong>1. Choose</strong></td><td></td></tr></tbody></table></details>';
       mdWrap?.querySelector('.chat-markdown-table-container')?.after(detBox);
       const earlierBox = detBox.cloneNode(true);
+      earlierBox.querySelector('details').open = true;
       mdWrap?.prepend(earlierBox);
       earlierBox.querySelector('tbody tr').scrollIntoView = () => { earlierDetailsScrolled++; };
-      detBox.querySelector('tbody tr').scrollIntoView = () => { detailsScrolled++; };
+      detBox.querySelector('tbody tr').scrollIntoView = () => { if (detBox.querySelector('details').open) detailsScrolled++; };
       cardLi.querySelector('[data-t3x="needs"]').click();
       for (let i = 0; i < 40; i++) {
         if (detailsScrolled >= 1) break;
         await new Promise(r => setTimeout(r, 25));
       }
       earlierBox.remove();
-      detBox.innerHTML = '<div data-markdown-details data-markdown-details-open="true"><button data-markdown-details-summary>Needs you</button><div data-markdown-details-content><table><tbody><tr><td>Needs you</td><td><strong>1. Real item</strong></td><td></td></tr></tbody></table></div></div>';
-      detBox.querySelector('tbody tr').scrollIntoView = () => { t3DetailsScrolled++; };
+      detBox.innerHTML = '<div data-markdown-details data-markdown-details-open="false"><button data-markdown-details-summary>Needs you</button><div data-markdown-details-content hidden><table><tbody><tr><td>Needs you</td><td><strong>1. Real item</strong></td><td></td></tr></tbody></table></div></div>';
+      const t3Fold = detBox.firstElementChild;
+      t3Fold.querySelector('button').onclick = () => {
+        t3Fold.setAttribute('data-markdown-details-open', 'true');
+        t3Fold.querySelector('[data-markdown-details-content]').hidden = false;
+      };
+      detBox.querySelector('tbody tr').scrollIntoView = () => {
+        if (!t3Fold.querySelector('[data-markdown-details-content]').hidden) t3DetailsScrolled++;
+      };
       cardLi.querySelector('[data-t3x="needs"]').click();
       for (let i = 0; i < 40; i++) {
         if (t3DetailsScrolled >= 1) break;

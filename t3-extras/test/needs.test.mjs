@@ -1825,6 +1825,140 @@ test("Astra R5 gate regressions (B1 cross-stream foreign resolve, B2 deferred st
       const parsed = parseNeedsFooter(indented);
       assert.equal(parsed.kind, "none", `R9 B5: indent ${JSON.stringify(indent)} must not light pill`);
     }
+
+    // ---- R10 B1: Cold start audits resolved-request conflicts even on clear-footer threads ----
+    for (const [kind, stream, cid] of [["thread", "B", null], ["project", "B", "bad"]]) {
+      for (const since of [null, 0]) {
+        const { dbPath, db } = mkBase(`r10b1-${kind}-${String(since)}`);
+        db.prepare("UPDATE orchestration_v2_projection_messages SET payload_json = ? WHERE message_id = 'm'").run(JSON.stringify({ text: FOOTER_CLEAR }));
+        db.prepare("UPDATE orchestration_events SET payload_json = ? WHERE sequence = 12").run(JSON.stringify({ id: "m", role: "assistant", text: FOOTER_CLEAR }));
+        db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(
+          31, kind, stream, 0, "runtime-request.updated", ts(30), cid, JSON.stringify({ id: "", requestId: "Q", status: "resolved" }),
+        );
+        db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(
+          4050, "thread", "pad", 0, "other", ts(60), null, "{}",
+        );
+        db.close();
+        const save = path.join(tmp, `r10b1-${kind}-${String(since)}.json`);
+        if (since !== null) fs.writeFileSync(save, JSON.stringify({ lastSeq: since }));
+        let svc = createNeeds({ statev2: dbPath, persistFile: save });
+        try {
+          const snap = await svc.tick();
+          assert.equal(Boolean(snap.threads.A), false, `R10 B1 (${kind}/${String(since)}): clear footer stays OFF`);
+        } finally {
+          svc.dispose();
+        }
+        svc = createNeeds({ statev2: dbPath, persistFile: save });
+        try {
+          assert.equal(Boolean(svc._persisted().liveCardMap.Q?.conflict), true, `R10 B1 (${kind}/${String(since)}): quarantine survives reload`);
+        } finally {
+          svc.dispose();
+        }
+      }
+    }
+
+    // ---- R10 B2: Running hyphenated skill command (/model-review) clears pill just like /review ----
+    for (const cmd of ["/review", "/model-review"]) {
+      const { dbPath, db } = mkBase(`r10b2-${cmd.slice(1)}`);
+      db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)").run("r2", "A", 2, "running", ts(48), null, JSON.stringify({ userMessageId: "u2" }));
+      db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)").run("r2:attempt:1", "A", "r2", 1, JSON.stringify({ startedAt: ts(50) }));
+      db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)").run("u2", "A", "r2", "node:u2", "user", ts(48), ts(48), JSON.stringify({ text: cmd, createdBy: "user", creationSource: "web" }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(48, "thread", "A", 3, "message.updated", ts(48), "user", JSON.stringify({ id: "u2", role: "user", text: cmd }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(50, "thread", "A", 4, "run.updated", ts(50), "start", JSON.stringify({ id: "r2", status: "running", activeAttemptId: "r2:attempt:1", startedAt: ts(50) }));
+      db.close();
+      const r = scanDatabase({ file: dbPath });
+      assert.equal(r.ok, true);
+      assert.equal(r.updates.A, null, `R10 B2 (${cmd}): running skill command clears pill`);
+    }
+
+    // ---- R10 B3: Snooze expiry updates shelf & countsOnHidden on first post-expiry poll even after 4,200 appends ----
+    {
+      const { dbPath, db } = mkBase("r10b3-snooze");
+      const svc = createNeeds({ statev2: dbPath, deadlineMs: 160 });
+      try {
+        const until = Date.now() + 250;
+        db.prepare("UPDATE orchestration_v2_projection_threads SET payload_json = ? WHERE thread_id = 'A'").run(
+          JSON.stringify({ snoozedAt: ts(35), snoozedUntil: new Date(until).toISOString() }),
+        );
+        const before = await svc.tick();
+        assert.equal(before.threads.A?.shelf, "snoozed");
+        assert.equal(before.threads.A?.countsOnHidden, false);
+        db.exec("BEGIN");
+        const ins = db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)");
+        for (let i = 0; i < 4200; i++) ins.run(100 + i, "thread", "other", i, "other", ts(51), null, "{}");
+        db.exec("COMMIT");
+        await new Promise((r) => setTimeout(r, Math.max(0, until - Date.now() + 25)));
+        const after = (await svc.tick()).threads.A;
+        assert.equal(after?.shelf, "main", "R10 B3: shelf flips to main on first post-expiry poll");
+        assert.equal(after?.countsOnHidden, true, "R10 B3: countsOnHidden flips to true on first post-expiry poll");
+      } finally {
+        svc.dispose();
+        db.close();
+      }
+    }
+
+    // ---- R10 B4: Same-thread streaming tool_call appends converge while appends continue ----
+    {
+      const { dbPath, db } = mkBase("r10b4-moving");
+      db.exec("CREATE INDEX idx_win ON orchestration_events(aggregate_kind, stream_id, sequence); DELETE FROM orchestration_v2_projection_runtime_requests; DELETE FROM orchestration_command_receipts; BEGIN");
+      db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)").run("agent-run", "A", 2, "running", ts(21), null, "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)").run("agent-run:attempt:1", "A", "agent-run", 1, JSON.stringify({ startedAt: ts(22) }));
+      const ins = db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)");
+      const blob = JSON.stringify({ type: "tool_call", out: "x".repeat(160 * 1024) });
+      for (let i = 0; i < 2400; i++) ins.run(100 + i, "thread", "A", 3 + i, "turn-item.updated", ts(51), null, blob);
+      db.exec("COMMIT");
+      let since = 2499, fps = {}, p = {}, movingHits = 0, worst = 0;
+      for (let i = 0; i < 18; i++) {
+        ins.run(2500 + i, "thread", "A", 2403 + i, "turn-item.updated", ts(51), null, JSON.stringify({ type: "tool_call", out: "x" }));
+        const r = scanDatabase({ file: dbPath, sinceSeq: since, persisted: p, fingerprints: fps, deadlineMs: 160 });
+        assert.equal(r.ok, true);
+        since = r.nextSeq; fps = r.fingerprints;
+        foldObservationsInto(p, { ...r, eligibleIds: new Set(r.eligibleIds) });
+        worst = Math.max(worst, r.stats.ms);
+        if (r.updates.A?.n === 1) movingHits++;
+      }
+      db.close();
+      assert.ok(movingHits >= 1, `R10 B4: must converge while same-thread appends continue (hits=${movingHits})`);
+      assert.ok(worst <= 160, `R10 B4: worst poll ${worst}ms exceeded 160ms`);
+    }
+
+    // ---- R10 B5: 1,400 x 80 KB assistant replies stay <= 160 ms per poll and converge ----
+    {
+      const { dbPath, db } = mkBase("r10b5-history");
+      db.exec("BEGIN");
+      const insRun = db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)");
+      const insMsg = db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)");
+      const body = JSON.stringify({ text: "word ".repeat(16384) });
+      for (let i = 0; i < 1400; i++) {
+        insRun.run(`old${i}`, "A", i + 2, "completed", ts(50 + i * 2), ts(51 + i * 2), "{}");
+        insMsg.run(`reply${i}`, "A", `old${i}`, `n${i}`, "assistant", ts(50 + i * 2), ts(51 + i * 2), body);
+      }
+      db.exec("COMMIT");
+      db.close();
+      let worst = 0, marked = false;
+      for (let i = 0; i < 4; i++) {
+        const r = scanDatabase({ file: dbPath, sinceSeq: 20, deadlineMs: 160 });
+        assert.equal(r.ok, true);
+        worst = Math.max(worst, r.stats.ms);
+        if (r.updates.A?.n === 1) marked = true;
+      }
+      assert.ok(worst <= 160, `R10 B5: worst poll ${worst}ms exceeded 160ms`);
+      assert.equal(marked, true, "R10 B5: converged to 1-item mark");
+    }
+
+    // ---- R10 B6 & B7: Setext heading underline, HTML comment, nested <details> divider, inline `<details>`, & delimiter width ----
+    {
+      const foot = "---\n\n| Don't settle yet | Paused | 1/2 |\n|---|---|--:|\n| Needs you | **1. Choose** | |";
+      assert.equal(parseNeedsFooter(`Release checklist\n${foot}`).kind, "none", "R10 B6: Setext H2 underline must not start footer");
+      assert.equal(parseNeedsFooter(`Option A | Option B\n${foot}`).kind, "none", "R10 B6: Setext H2 underline after paragraph with pipe must not start footer");
+      assert.equal(parseNeedsFooter(`<span>Title</span>\n${foot}`).kind, "none", "R10 B6: Setext H2 underline after inline HTML paragraph must not start footer");
+      assert.equal(parseNeedsFooter(`<!--\n${foot}\n-->`).kind, "none", "R10 B6: HTML comment must not light pill");
+      assert.equal(parseNeedsFooter(`${foot}\n\n<details><summary>Notes</summary>\n\n---\n\nNotes\n\n</details>`).kind, "items", "R10 B6: divider inside <details> must not hide genuine footer");
+      assert.equal(parseNeedsFooter(`Fixed the \`<details>\` bug.\n\n${foot}`).kind, "items", "R10 B6: inline backtick <details> in body must not hide genuine footer");
+      assert.equal(parseNeedsFooter(foot.replace("|---|---|--:|", "|---|---|")).kind, "none", "R10 B7: mismatched delimiter width must stay OFF");
+      const madeThenNeeds = "---\n\n| Don't settle yet | Paused | 1/2 |\n|---|---|--:|\n| Done | ~~Build~~ | Opus |\n\n<details><summary><span itemprop=\"made\">Made so far</span> · 1 item</summary>\n\n| Page | [Doc](https://example.com) | 30 Nov |\n|---|---|--:|\n\n</details>\n\n<details><summary>Needs you · 1 item</summary>\n\n| Needs you | **1. Confirm** | |\n|---|---|--:|\n\n</details>";
+      assert.equal(parseNeedsFooter(madeThenNeeds).n, 1, "Footer Needs you fold after Made so far fold must parse");
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

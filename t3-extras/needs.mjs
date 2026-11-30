@@ -52,6 +52,7 @@ export function createNeeds(opts = {}) {
 
   // In-memory snapshot & incremental cache
   let threads = {}; // threadId -> { n, topics, more, replyId, completedAt, shelf, countsOnHidden, projectId }
+  const threadShelfMeta = new Map(); // tid -> { settledAt, settledOverride, snoozedAt, snoozedUntil }
   let fingerprints = {};
   const budgetAttempts = new Map(); // tid -> { fp, count } (allows 3 retries before in-memory cooldown; never persisted)
   const budgetCooled = new Map(); // tid -> fp (in-memory cooldown ONLY; never written to cleanFps)
@@ -261,6 +262,13 @@ export function createNeeds(opts = {}) {
           eligibleSet,
         );
 
+        if (res.shelfMeta && typeof res.shelfMeta === "object") {
+          threadShelfMeta.clear();
+          for (const [tid, meta] of Object.entries(res.shelfMeta)) {
+            if (meta) threadShelfMeta.set(tid, meta);
+          }
+        }
+
         const deferredSet = new Set(res.deferredTouched || []);
         const nextThreads = {};
         for (const [tid, val] of Object.entries(threads)) {
@@ -270,6 +278,27 @@ export function createNeeds(opts = {}) {
         for (const [tid, val] of Object.entries(res.updates || {})) {
           if (val) nextThreads[tid] = val;
           else delete nextThreads[tid];
+        }
+        // R10 B3 fix: recompute snooze/settled shelf & countsOnHidden against live clock even on partial/incremental polls
+        const curMs = now();
+        for (const [tid, val] of Object.entries(nextThreads)) {
+          const meta = threadShelfMeta.get(tid);
+          const settledAtMs = typeof meta?.settledAt === "string" && meta.settledAt ? Date.parse(meta.settledAt) : NaN;
+          const snoozedAtMs = typeof meta?.snoozedAt === "string" && meta.snoozedAt ? Date.parse(meta.snoozedAt) : NaN;
+          const snoozedUntilMs = typeof meta?.snoozedUntil === "string" && meta.snoozedUntil ? Date.parse(meta.snoozedUntil) : NaN;
+          const isSettled = meta ? (meta.settledOverride === "settled" || meta.settledOverride === true || meta.settledOverride === 1 || (meta.settledOverride == null && Boolean(meta.settledAt))) : false;
+          const isSnoozed = Number.isFinite(snoozedUntilMs) && snoozedUntilMs > curMs;
+          const shelf = isSnoozed ? "snoozed" : isSettled ? "settled" : "main";
+          const compMs = typeof val.completedAt === "string" && val.completedAt ? Date.parse(val.completedAt) : NaN;
+          let countsOnHidden = true;
+          if (shelf === "settled") {
+            countsOnHidden = !Number.isFinite(settledAtMs) || !Number.isFinite(compMs) ? true : settledAtMs < compMs;
+          } else if (shelf === "snoozed") {
+            countsOnHidden = !Number.isFinite(snoozedAtMs) || !Number.isFinite(compMs) ? true : snoozedAtMs < compMs;
+          }
+          if (val.shelf !== shelf || val.countsOnHidden !== countsOnHidden) {
+            nextThreads[tid] = { ...val, shelf, countsOnHidden };
+          }
         }
         threads = nextThreads;
 

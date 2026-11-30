@@ -14,6 +14,7 @@ import {
   foldObservationsInto,
   parseNeedsFooter,
   pickLastAssistantMessage,
+  resolveCardAuthorship,
   sha16,
 } from "./needs-core.mjs";
 
@@ -31,8 +32,9 @@ const REQUIRED = {
 const ELIGIBLE = `archived_at IS NULL AND deleted_at IS NULL
   AND IFNULL(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.relationshipToParent') END, '') != 'subagent'`;
 
-// Bounded in-worker resumable scan state (R6 B1, S2 & R9 B1-B3: keeps large streams & cross-stream card audits strictly within deadlineMs)
+// Bounded in-worker resumable scan state (R6 B1, S2, R9 B1-B3 & R10 B4-B5: keeps large streams, assistant histories & card audits strictly within deadlineMs)
 const streamResumeCache = new Map(); // `${file}\0${tid}` -> { fp, dbMinSeq, cursorSeq, rows, winLim, streamDone }
+const asstResumeCache = new Map(); // `${file}\0${tid}` -> { fp, cursorCreated, cursorMid, lim, rows, done }
 const cmdReqScanCache = new Map(); // file -> { doneCmd, doneNull, dbMinSeq, trackedSeq, cursorCid, cursorSeq, nullSeq, chunkLim, byReqId, byStreamId, byCmdId, seenSeqs }
 
 function extractReqId(p) {
@@ -169,9 +171,12 @@ function scanIncrementalEvents(db, sinceSeq, prevThreadSv = null, prevLiveCardMa
   let totalRows = 0;
   let incLim = 32;
   let incomplete = false;
+  // R10 B3 fix: when stopAt > 0, let the time deadline bound incremental catch-up naturally rather than
+  // capping at 4,000 tiny rows while >90% of the poll budget remains unused.
+  const rowCap = stopAt > 0 ? Infinity : maxRows;
 
   for (;;) {
-    const lim = Math.min(incLim, maxRows - totalRows);
+    const lim = Number.isFinite(rowCap) ? Math.min(incLim, rowCap - totalRows) : incLim;
     if (lim <= 0) {
       incomplete = nextSeq < dbMaxSeq;
       break;
@@ -275,9 +280,9 @@ function scanIncrementalEvents(db, sinceSeq, prevThreadSv = null, prevLiveCardMa
       incomplete = false;
       break;
     }
-    if (dt <= 4 && incLim < 128) incLim = Math.min(128, incLim * 2);
+    if (dt <= 4 && incLim < 256) incLim = Math.min(256, incLim * 2);
     else if (dt > 15 && incLim > 16) incLim = Math.max(16, Math.floor(incLim / 2));
-    if (totalRows >= maxRows || (stopAt > 0 && Date.now() >= stopAt)) {
+    if (totalRows >= rowCap || (stopAt > 0 && Date.now() >= stopAt)) {
       incomplete = nextSeq < dbMaxSeq;
       break;
     }
@@ -339,7 +344,20 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       LIMIT ?
     `).all(limit);
 
-    // R8 B3 & R9 B2 fix: when incremental catch-up yielded to stay within deadlineMs, advance any
+    // Build lightweight shelf metadata (settled/snoozed fields) so needs.mjs can recompute snooze expiry live even on partial polls (R10 B3).
+    const shelfMeta = {};
+    for (const r of eligible) {
+      if (r.settled_at || r.settled_override != null || r.snoozed_at || r.snoozed_until) {
+        shelfMeta[r.thread_id] = {
+          settledAt: r.settled_at,
+          settledOverride: r.settled_override === 1 ? true : r.settled_override,
+          snoozedAt: r.snoozed_at,
+          snoozedUntil: r.snoozed_until,
+        };
+      }
+    }
+
+    // R8 B3, R9 B2 & R10 B3 fix: when incremental catch-up yielded to stay within deadlineMs, advance any
     // in-progress/cached cmdReqScanCache across the observed slice and return cleanly before thread evaluation.
     if (inc.incomplete) {
       const cached = cmdReqScanCache.get(file);
@@ -374,17 +392,28 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         }
         cached.trackedSeq = inc.nextSeq;
       }
-      const eligibleIdsEarly = eligible.map((r) => r.thread_id);
+      const eligibleIdsEarly = [];
       const keepFps = {};
       const deferEarly = [];
-      for (const tid of eligibleIdsEarly) {
-        if (touchedSet.has(tid)) deferEarly.push(tid);
-        else if (Object.hasOwn(fingerprints, tid)) keepFps[tid] = fingerprints[tid];
+      for (const r of eligible) {
+        const tid = r.thread_id;
+        eligibleIdsEarly.push(tid);
+        if (touchedSet.has(tid)) {
+          deferEarly.push(tid);
+        } else if (Object.hasOwn(fingerprints, tid)) {
+          const suMs = typeof r.snoozed_until === "string" && r.snoozed_until ? Date.parse(r.snoozed_until) : NaN;
+          const sAct = Number.isFinite(suMs) && suMs > started ? 1 : 0;
+          const prefix = `${r.updated_at || ""}|${r.project_id || ""}|${r.settled_at || ""}|${r.settled_override ?? ""}|${r.snoozed_at || ""}|${r.snoozed_until || ""}|${sAct}|`;
+          if (typeof fingerprints[tid] === "string" && fingerprints[tid].startsWith(prefix)) {
+            keepFps[tid] = fingerprints[tid];
+          }
+        }
       }
       return {
         ok: true,
         partial: true,
         eligibleIds: eligibleIdsEarly,
+        shelfMeta,
         updates: {},
         fingerprints: keepFps,
         deferredTouched: deferEarly,
@@ -411,13 +440,22 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       };
     }
 
-    // Single-query partial-index lookups (<1 ms total) for active runs and pending requests
+    // Single-query partial/covering-index lookups (~2 ms total) for active runs, pending requests & any requests
     const liveRunSet = new Set(
       db.prepare(`SELECT DISTINCT thread_id FROM orchestration_v2_projection_runs WHERE status IN ('queued','preparing','starting','running','waiting')`).all().map((r) => r.thread_id)
     );
     const pendingReqSet = new Set(
       db.prepare(`SELECT DISTINCT thread_id FROM orchestration_v2_projection_runtime_requests WHERE status = 'pending'`).all().map((r) => r.thread_id)
     );
+    const anyReqSet = new Set(
+      db.prepare(`SELECT DISTINCT thread_id FROM orchestration_v2_projection_runtime_requests`).all().map((r) => r.thread_id)
+    );
+    const stmtHasRespReceipt = db.prepare(`
+      SELECT 1 FROM orchestration_command_receipts
+      WHERE aggregate_kind = 'thread' AND aggregate_id = ? AND status = 'accepted'
+        AND command_type = 'runtime-request.respond'
+      LIMIT 1
+    `);
 
     const eligibleIds = new Set(eligible.map((r) => r.thread_id));
     const stmtMaxOrd = db.prepare(`
@@ -456,13 +494,20 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       WHERE thread_id = ? AND role = 'user'
       ORDER BY created_at ASC, message_id ASC
     `);
-    // Blocker 2 fix: load ALL assistant messages & turn items for the thread (never cap to N tail runs).
-    const stmtAsstMsgs = db.prepare(`
+    // Blocker 2 & R10 B5 fix: page ALL assistant messages in adaptive indexed chunks using a lossless SQL
+    // footer pre-filter (`|` + `settle`/`\u`) so huge non-footer reply histories never copy megabytes into V8
+    // and always stay strictly within tight poll deadlines (<= 160 ms).
+    const stmtAsstMsgsChunk = db.prepare(`
       SELECT message_id, thread_id, run_id, node_id, role, created_at, updated_at,
-             json_extract(payload_json, '$.text') AS text
+             CASE WHEN (instr(payload_json, '|') > 0 OR instr(payload_json, '\\u007c') > 0 OR instr(payload_json, '\\u007C') > 0)
+                       AND (payload_json LIKE '%settle%' OR instr(payload_json, '\\u') > 0)
+                  THEN json_extract(payload_json, '$.text')
+                  ELSE NULL END AS text
       FROM orchestration_v2_projection_messages
       WHERE thread_id = ? AND role = 'assistant' AND run_id IS NOT NULL
+        AND (created_at, message_id) > (?, ?)
       ORDER BY created_at ASC, message_id ASC
+      LIMIT ?
     `);
     const stmtTurnItems = db.prepare(`
       SELECT thread_id, run_id, node_id, ordinal, type,
@@ -662,6 +707,75 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
     let budgetSkipped = 0;
     let cardConflicts = 0;
 
+    // R10 B1 fix: audit runtime-request/receipt conflicts even on clear-footer / zero-completed-run threads so cold
+    // replay always persists the exact same card quarantines as warm incremental replay.
+    const auditThreadCards = (tid) => {
+      if (!anyReqSet.has(tid) && !stmtHasRespReceipt.get(tid)) return true;
+      const cmdReqCache = advanceCmdReqCache(pollStopAt);
+      if (!cmdReqCache) return false;
+      const requests = stmtReqs.all(tid);
+      const receipts = stmtReceipts.all(tid);
+      const reqCmdIds = receipts.filter((rc) => rc.command_type === "runtime-request.respond" && rc.command_id).map((rc) => rc.command_id);
+      const evBySeq = new Map();
+      const byS = cmdReqCache.byStreamId.get(tid);
+      if (byS) for (const e of byS) evBySeq.set(e.sequence, e);
+      for (const cid of reqCmdIds) {
+        const byC = cmdReqCache.byCmdId.get(cid);
+        if (byC) for (const e of byC) if (!evBySeq.has(e.sequence)) evBySeq.set(e.sequence, e);
+      }
+      for (const rq of requests) {
+        if (!rq.runtime_request_id) continue;
+        const byR = cmdReqCache.byReqId.get(rq.runtime_request_id);
+        if (byR) for (const e of byR) if (!evBySeq.has(e.sequence)) evBySeq.set(e.sequence, e);
+      }
+      const reqEvs = [];
+      for (const e of [...evBySeq.values()].sort((a, b) => a.sequence - b.sequence)) {
+        const ep = safeJson(e.payload_json) || {};
+        const rrid = extractReqId(ep);
+        const st = typeof ep.status === "string" ? ep.status : null;
+        if (st === "resolved" && e.command_id) {
+          discoveredCardLinks.push([rrid || "", e.command_id, e.stream_id, e.aggregate_kind]);
+        }
+        reqEvs.push({
+          event_type: e.event_type,
+          aggregate_kind: e.aggregate_kind === undefined ? "thread" : e.aggregate_kind,
+          sequence: Number.isInteger(e.sequence) ? e.sequence : null,
+          stream_id: typeof e.stream_id === "string" && e.stream_id ? e.stream_id : null,
+          command_id: e.command_id || null,
+          requestId: rrid,
+          status: st,
+        });
+      }
+      let threadLiveMap = null;
+      if (workingPersisted.liveCardMap && typeof workingPersisted.liveCardMap === "object") {
+        const reqIdsForLive = new Set(requests.map((r) => r.runtime_request_id));
+        const recIdsForLive = new Set(receipts.map((rc) => rc.command_id));
+        threadLiveMap = {};
+        for (const [rrid, entry] of Object.entries(workingPersisted.liveCardMap)) {
+          if (typeof entry === "string") {
+            if (reqIdsForLive.has(rrid) || recIdsForLive.has(entry)) threadLiveMap[rrid] = entry;
+          } else if (entry && typeof entry === "object") {
+            if (entry.conflict) {
+              const touchesRec = Array.isArray(entry.cids) && entry.cids.some((c) => recIdsForLive.has(c));
+              if (entry.tid === tid || reqIdsForLive.has(rrid) || touchesRec) threadLiveMap[rrid] = entry;
+            } else if (typeof entry.cid === "string") {
+              if (entry.tid === tid || reqIdsForLive.has(rrid) || recIdsForLive.has(entry.cid)) {
+                threadLiveMap[rrid] = entry;
+              }
+            }
+          }
+        }
+      }
+      const ca = resolveCardAuthorship({ requests, receipts, keptEvents: reqEvs, liveMap: threadLiveMap });
+      cardConflicts += ca.conflicts.length;
+      if (ca.conflictedPairs?.length) {
+        const batchQ = ca.conflictedPairs.map(([qKey, qCids]) => [qKey, tid, qCids]);
+        quarantinedCards.push(...batchQ);
+        foldObservationsInto(workingPersisted, { quarantinedCards: batchQ });
+      }
+      return true;
+    };
+
     for (const thread of eligible) {
       const tid = thread.thread_id;
       const isSettled = thread.settled_override === "settled" || thread.settled_override === 1 || (thread.settled_override == null && Boolean(thread.settled_at));
@@ -690,18 +804,110 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       }
       nextFingerprints[tid] = fp;
 
+      const resumeKey = `${file}\0${tid}`;
       const compRuns = stmtCompletedDesc.all(tid);
       if (!compRuns.length) {
+        if (!auditThreadCards(tid)) {
+          delete nextFingerprints[tid];
+          partial = true;
+          if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
+          continue;
+        }
         skippedClear++;
         updates[tid] = null;
         continue;
       }
 
-      // Blocker 2 & 3 fix: load ALL assistant messages & turn items across every completed run and skip
-      // ONLY when zero completed runs have a Needs you `items` footer (100% exact; never drops a competing
-      // clear run and never skips an overlapping items reply written after a clear reply).
-      const asstMsgs = stmtAsstMsgs.all(tid);
+      // Blocker 2, 3 & R10 B5 fix: page ALL assistant messages in adaptive chunks across every completed run,
+      // dropping non-footer message bodies immediately so 1,400+ huge replies stay <= 160 ms per poll (and resuming
+      // cleanly across non-message appends like tool_call bursts while completed runs are unchanged).
+      const compRunIds = new Set(compRuns.map((cr) => cr.run_id));
+      const compSig = `${compRuns.length}|${compRuns[0]?.run_id || ""}|${compRuns[0]?.completed_at || ""}`;
+      const prevAsst = asstResumeCache.get(resumeKey);
+      let asstCreated = "";
+      let asstMid = "";
+      let asstLim = 64;
+      let asstMsgs = [];
+      let asstDone = false;
+      let asstHasNonCompleted = false;
+      if (prevAsst && prevAsst.dbMinSeq === inc.dbMinSeq && prevAsst.fp === fp) {
+        asstCreated = prevAsst.cursorCreated;
+        asstMid = prevAsst.cursorMid;
+        asstLim = prevAsst.lim || 64;
+        asstMsgs = prevAsst.rows;
+        asstDone = Boolean(prevAsst.done);
+        asstHasNonCompleted = Boolean(prevAsst.hasNonCompleted);
+      } else if (prevAsst && prevAsst.dbMinSeq === inc.dbMinSeq && prevAsst.compSig === compSig && !prevAsst.hasNonCompleted) {
+        asstCreated = prevAsst.cursorCreated;
+        asstMid = prevAsst.cursorMid;
+        asstLim = prevAsst.lim || 64;
+        asstMsgs = prevAsst.rows;
+        asstDone = false;
+        asstHasNonCompleted = false;
+      } else if (prevAsst) {
+        asstResumeCache.delete(resumeKey);
+      }
+      const saveAsstCache = (doneFlag) => {
+        setBounded(asstResumeCache, resumeKey, {
+          fp,
+          dbMinSeq: inc.dbMinSeq,
+          compSig,
+          hasNonCompleted: asstHasNonCompleted,
+          cursorCreated: asstCreated,
+          cursorMid: asstMid,
+          lim: asstLim,
+          rows: asstMsgs,
+          done: doneFlag,
+        }, 8);
+      };
+      let asstYielded = false;
+      if (!asstDone) {
+        for (;;) {
+          if (Date.now() >= pollStopAt) {
+            saveAsstCache(false);
+            delete nextFingerprints[tid];
+            partial = true;
+            if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
+            asstYielded = true;
+            break;
+          }
+          const t0 = performance.now();
+          const chunk = stmtAsstMsgsChunk.all(tid, asstCreated, asstMid, asstLim);
+          for (const m of chunk) {
+            if (!compRunIds.has(m.run_id)) asstHasNonCompleted = true;
+            if (m.text) {
+              const p = parseNeedsFooter(m.text);
+              m._parsedKind = p.kind;
+              if (p.kind === "none") m.text = null;
+            } else {
+              m._parsedKind = "none";
+            }
+            asstMsgs.push(m);
+          }
+          const dt = performance.now() - t0;
+          if (chunk.length > 0) {
+            const last = chunk[chunk.length - 1];
+            asstCreated = last.created_at || "";
+            asstMid = last.message_id || "";
+          }
+          if (chunk.length < asstLim) {
+            asstDone = true;
+            break;
+          }
+          if (dt <= 4 && asstLim < 256) asstLim = Math.min(256, asstLim * 2);
+          else if (dt > 15 && asstLim > 16) asstLim = Math.max(16, Math.floor(asstLim / 2));
+        }
+      }
+      if (asstYielded) continue;
+
       if (!asstMsgs.length) {
+        asstResumeCache.delete(resumeKey);
+        if (!auditThreadCards(tid)) {
+          delete nextFingerprints[tid];
+          partial = true;
+          if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
+          continue;
+        }
         skippedClear++;
         updates[tid] = null;
         continue;
@@ -726,12 +932,20 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         const msgs = asstByRun.get(cr.run_id);
         if (!msgs || !msgs.length) continue;
         const lastMsg = msgs.length === 1 ? msgs[0] : pickLastAssistantMessage(msgs, tiByRun.get(cr.run_id) || []);
-        if (lastMsg && lastMsg.text && parseNeedsFooter(lastMsg.text).kind === "items") {
+        if (lastMsg && lastMsg._parsedKind === "items") {
           hasItemsReply = true;
           break;
         }
       }
       if (!hasItemsReply) {
+        if (!auditThreadCards(tid)) {
+          saveAsstCache(true);
+          delete nextFingerprints[tid];
+          partial = true;
+          if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
+          continue;
+        }
+        asstResumeCache.delete(resumeKey);
         skippedClear++;
         updates[tid] = null;
         continue;
@@ -741,6 +955,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       const remaining = pollStopAt - Date.now();
       if (deadlineMs < 120 || remaining < Math.min(80, Math.max(10, Math.floor(deadlineMs * 0.2)))) {
         // Not enough budget left in this tick to give a candidate thread a fair evaluation: defer cleanly
+        saveAsstCache(true);
         delete nextFingerprints[tid];
         partial = true;
         if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
@@ -749,21 +964,20 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       const receipts = stmtReceipts.all(tid);
       const requests = stmtReqs.all(tid);
       const reqCmdIds = receipts.filter((rc) => rc.command_type === "runtime-request.respond" && rc.command_id).map((rc) => rc.command_id);
-      const hasResolvedReq = requests.some((rq) => rq.status === "resolved");
+      const hasAnyReq = requests.length > 0;
 
-      // R6 S2 & R7 B3 fix: adaptive indexed chunked event-window read (starts 48 rows, shrinks to 32 on 256 KB blobs,
-      // ramps to 400 on tiny rows) so both huge payloads and deep streams stay strictly within deadlineMs.
-      const resumeKey = `${file}\0${tid}`;
+      // R6 S2, R7 B3 & R10 B4 fix: adaptive indexed chunked event-window read that keeps immutable prefix
+      // `sequence <= cursorSeq` even while new events append to the same thread stream (`touchedSet.has(tid)`).
       const prevResume = streamResumeCache.get(resumeKey);
       let cursorSeq = 0;
       let winEvents = [];
       let winLim = 48;
       let streamDone = false;
-      if (prevResume && prevResume.fp === fp && prevResume.dbMinSeq === inc.dbMinSeq && !touchedSet.has(tid)) {
+      if (prevResume && prevResume.dbMinSeq === inc.dbMinSeq && prevResume.cursorSeq <= inc.dbMaxSeq) {
         cursorSeq = prevResume.cursorSeq;
         winEvents = prevResume.rows;
         winLim = prevResume.winLim || 48;
-        streamDone = Boolean(prevResume.streamDone);
+        streamDone = Boolean(prevResume.streamDone && !touchedSet.has(tid) && prevResume.fp === fp);
       } else if (prevResume) {
         streamResumeCache.delete(resumeKey);
       }
@@ -776,14 +990,15 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
           for (const e of chunk) {
             if (e.payload_json !== null) winEvents.push(e);
           }
+          if (chunk.length > 0) cursorSeq = chunk[chunk.length - 1].sequence;
           if (chunk.length < winLim) {
             streamDone = true;
             break;
           }
           if (dt <= 5 && winLim < 128) winLim = Math.min(128, winLim * 2);
           else if (dt > 20 && winLim > 16) winLim = Math.max(16, Math.floor(winLim / 2));
-          cursorSeq = chunk[chunk.length - 1].sequence;
           if (Date.now() >= pollStopAt) {
+            saveAsstCache(true);
             setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: false }, 8);
             delete nextFingerprints[tid];
             partial = true;
@@ -795,6 +1010,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       }
       if (streamYielded) continue;
       if (pollStopAt - Date.now() < 20) {
+        saveAsstCache(true);
         setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: true }, 8);
         delete nextFingerprints[tid];
         partial = true;
@@ -804,9 +1020,10 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
 
       const evBySeq = new Map();
       for (const e of winEvents) evBySeq.set(e.sequence, e);
-      if (hasResolvedReq || reqCmdIds.length) {
+      if (hasAnyReq || reqCmdIds.length) {
         const cmdReqCache = advanceCmdReqCache(pollStopAt);
         if (!cmdReqCache) {
+          saveAsstCache(true);
           setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: true }, 8);
           delete nextFingerprints[tid];
           partial = true;
@@ -820,7 +1037,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
           if (byC) for (const e of byC) if (!evBySeq.has(e.sequence)) evBySeq.set(e.sequence, e);
         }
         for (const rq of requests) {
-          if (rq.status !== "resolved" || !rq.runtime_request_id) continue;
+          if (!rq.runtime_request_id) continue;
           const byR = cmdReqCache.byReqId.get(rq.runtime_request_id);
           if (byR) for (const e of byR) if (!evBySeq.has(e.sequence)) evBySeq.set(e.sequence, e);
         }
@@ -861,6 +1078,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
           nowMs: started,
         });
       } catch (err) {
+        asstResumeCache.delete(resumeKey);
         streamResumeCache.delete(resumeKey);
         if (err instanceof ThreadBudgetError) {
           // S-A fix: never cache a budget skip into cleanFps; report tid + fp so service can retry cleanly
@@ -872,7 +1090,12 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         }
         throw err;
       }
-      streamResumeCache.delete(resumeKey);
+      asstResumeCache.delete(resumeKey);
+      if (winEvents.length <= 2000) {
+        setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: true }, 8);
+      } else {
+        streamResumeCache.delete(resumeKey);
+      }
       evaluated++;
       // Persist any resolved card links (including foreign-aggregate conflicts) discovered on cold scans
       for (const e of keptEvents) {
@@ -912,6 +1135,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       ok: true,
       partial,
       eligibleIds: [...eligibleIds],
+      shelfMeta,
       updates,
       fingerprints: nextFingerprints,
       deferredTouched,
