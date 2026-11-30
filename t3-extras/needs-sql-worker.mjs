@@ -73,14 +73,24 @@ function scanIncrementalEvents(db, sinceSeq, prevThreadSv = null, maxRows = 4000
     };
   }
   const rows = db.prepare(`
-    SELECT sequence, stream_id, stream_version, event_type, occurred_at, command_id,
+    SELECT sequence, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id,
            CASE WHEN event_type IN ('runtime-request.updated', 'message.updated', 'turn-item.updated')
                 THEN payload_json ELSE NULL END AS payload_json
     FROM orchestration_events
-    WHERE sequence > ? AND +aggregate_kind = 'thread'
+    WHERE sequence > ?
+      AND (+aggregate_kind = 'thread' OR event_type = 'runtime-request.updated')
     ORDER BY sequence ASC
     LIMIT ?
   `).all(startSeq, maxRows);
+
+  // R2 B3 fix: PK lookups so a conflicting runtime-request.updated on another or missing stream
+  // immediately invalidates the cached fingerprint of the receipt's and request's owning thread.
+  const stmtReceiptOwner = db.prepare(`
+    SELECT aggregate_id FROM orchestration_command_receipts WHERE command_id = ?
+  `);
+  const stmtReqOwner = db.prepare(`
+    SELECT thread_id FROM orchestration_v2_projection_runtime_requests WHERE runtime_request_id = ?
+  `);
 
   const lastSv = { ...(prevThreadSv && typeof prevThreadSv === "object" ? prevThreadSv : {}) };
   const svGaps = [];
@@ -92,7 +102,8 @@ function scanIncrementalEvents(db, sinceSeq, prevThreadSv = null, maxRows = 4000
   let nextSeq = startSeq;
   for (const ev of rows) {
     nextSeq = ev.sequence;
-    if (ev.stream_id) {
+    const isThreadStream = ev.aggregate_kind === "thread" && typeof ev.stream_id === "string" && ev.stream_id.length > 0;
+    if (isThreadStream) {
       touched.add(ev.stream_id);
       if (Number.isInteger(ev.stream_version)) {
         const prev = lastSv[ev.stream_id];
@@ -109,13 +120,21 @@ function scanIncrementalEvents(db, sinceSeq, prevThreadSv = null, maxRows = 4000
     const msRaw = Date.parse(ev.occurred_at);
     const ms = Number.isFinite(msRaw) ? msRaw : null;
     if (ev.event_type === "runtime-request.updated") {
-      const p = safeJson(ev.payload_json);
-      if (p?.status === "resolved") {
-        const rrid = p.id || p.requestId || null;
-        if (rrid && ev.command_id) liveCardLinks.push([rrid, ev.command_id, ev.stream_id]);
-        if (rrid) actionObs.push({ tid: ev.stream_id, id: rrid, seq: ev.sequence, ms });
+      if (typeof ev.command_id === "string" && ev.command_id) {
+        const owner = stmtReceiptOwner.get(ev.command_id);
+        if (owner?.aggregate_id) touched.add(owner.aggregate_id);
       }
-    } else if (ev.event_type === "message.updated") {
+      const p = safeJson(ev.payload_json);
+      const rrid = p?.id || p?.requestId || null;
+      if (typeof rrid === "string" && rrid) {
+        const reqOwner = stmtReqOwner.get(rrid);
+        if (reqOwner?.thread_id) touched.add(reqOwner.thread_id);
+      }
+      if (p?.status === "resolved") {
+        if (ev.command_id) liveCardLinks.push([rrid || "", ev.command_id, ev.stream_id]);
+        if (rrid && isThreadStream) actionObs.push({ tid: ev.stream_id, id: rrid, seq: ev.sequence, ms });
+      }
+    } else if (isThreadStream && ev.event_type === "message.updated") {
       const p = safeJson(ev.payload_json);
       if (!p) continue;
       const mid = p.id || p.messageId || null;
@@ -125,7 +144,7 @@ function scanIncrementalEvents(db, sinceSeq, prevThreadSv = null, maxRows = 4000
       } else if (p.role === "assistant" && typeof p.text === "string") {
         msgObs.push({ tid: ev.stream_id, mid, seq: ev.sequence, sv: ev.stream_version, ms, hash: sha16(p.text) });
       }
-    } else if (ev.event_type === "turn-item.updated") {
+    } else if (isThreadStream && ev.event_type === "turn-item.updated") {
       const p = safeJson(ev.payload_json);
       if (!p || p.type !== "assistant_message" || typeof p.text !== "string") continue;
       const mid = p.messageId || (typeof p.nodeId === "string" && p.nodeId.startsWith("node:") ? `message:${p.nodeId.slice(5)}` : null);
@@ -255,27 +274,24 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       WHERE aggregate_kind = 'thread' AND aggregate_id = ? AND status = 'accepted'
         AND command_type IN ('runtime-request.respond', 'checkpoint.capture')
     `);
+    // R2 B1 fix: never cap thread events to 2,000 rows (tool_call bursts must never push retained
+    // run.updated, message.updated, runtime-request.updated, or assistant_message writes out of view).
     const stmtEventsWindow = db.prepare(`
       SELECT sequence, stream_id, stream_version, event_type, occurred_at, command_id, payload_json
-      FROM (
-        SELECT sequence, stream_id, stream_version, event_type, occurred_at, command_id,
-               CASE
-                 WHEN event_type = 'turn-item.updated' AND json_extract(payload_json, '$.type') != 'assistant_message' THEN NULL
-                 ELSE payload_json
-               END AS payload_json
-        FROM orchestration_events
-        WHERE aggregate_kind = 'thread' AND stream_id = ?
-          AND event_type IN ('run.updated', 'message.updated', 'turn-item.updated', 'runtime-request.updated')
-        ORDER BY sequence DESC
-        LIMIT 2000
-      )
-      WHERE payload_json IS NOT NULL
+      FROM orchestration_events
+      WHERE aggregate_kind = 'thread' AND stream_id = ?
+        AND (
+          event_type IN ('run.updated', 'message.updated', 'runtime-request.updated')
+          OR (event_type = 'turn-item.updated' AND json_valid(payload_json) AND json_extract(payload_json, '$.type') = 'assistant_message')
+        )
+      ORDER BY sequence ASC
     `);
+    // R2 B2 fix: do NOT filter by stream_id or aggregate_kind when fetching resolve events by command_id,
+    // so foreign, null, or empty stream_id conflicts sharing a receipt command_id are always quarantined.
     const stmtEventsByCmd = db.prepare(`
       SELECT sequence, stream_id, stream_version, event_type, occurred_at, command_id, payload_json
       FROM orchestration_events
       WHERE command_id IN (SELECT value FROM json_each(?))
-        AND +aggregate_kind = 'thread' AND +stream_id = ?
         AND event_type = 'runtime-request.updated'
       ORDER BY sequence ASC
     `);
@@ -291,6 +307,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
     const deferredTouched = [];
     const budgetSkippedIds = [];
     const brokenIds = [];
+    const discoveredCardLinks = [];
     let evaluated = 0;
     let skippedCached = 0;
     let skippedClear = 0;
@@ -386,11 +403,20 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       const receipts = stmtReceipts.all(tid);
       const winEvents = stmtEventsWindow.all(tid);
       const reqCmdIds = receipts.filter((rc) => rc.command_type === "runtime-request.respond" && rc.command_id).map((rc) => rc.command_id);
-      const cmdEvents = reqCmdIds.length ? stmtEventsByCmd.all(JSON.stringify(reqCmdIds), tid) : [];
+      const cmdEvents = reqCmdIds.length ? stmtEventsByCmd.all(JSON.stringify(reqCmdIds)) : [];
       const evBySeq = new Map();
       for (const e of winEvents) evBySeq.set(e.sequence, e);
       for (const e of cmdEvents) if (!evBySeq.has(e.sequence)) evBySeq.set(e.sequence, e);
       const keptEvents = [...evBySeq.values()].sort((a, b) => a.sequence - b.sequence);
+      // Persist any resolved card links (including conflicts) discovered on cold scans so they survive pruning & archive
+      for (const e of keptEvents) {
+        if (e.event_type === "runtime-request.updated" && e.command_id) {
+          const ep = safeJson(e.payload_json);
+          if (ep?.status === "resolved") {
+            discoveredCardLinks.push([ep.id || ep.requestId || "", e.command_id, e.stream_id]);
+          }
+        }
+      }
       const userMsgs = stmtUserMsgs.all(tid);
       const threadRec = {
         thread_id: tid,
@@ -462,7 +488,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       hadGap: inc.hadGap,
       svGaps: inc.svGaps,
       threadSvUpdates: inc.threadSvUpdates,
-      liveCardLinks: inc.liveCardLinks,
+      liveCardLinks: discoveredCardLinks.length ? [...inc.liveCardLinks, ...discoveredCardLinks] : inc.liveCardLinks,
       msgObs: inc.msgObs,
       actionObs: inc.actionObs,
       stats: {

@@ -1,11 +1,12 @@
 /**
  * "Needs you" sidebar pills: service I/O, bounded persistence, and read-only SQLite worker coordination.
- *  - Runs one read-only worker (`needs-sql-worker.mjs`) with a hard timeout (2.5 s) and single-flight polling.
+ *  - Runs one read-only worker (`needs-sql-worker.mjs`) with a hard timeout (4.5 s) and single-flight polling.
  *  - Persists ONLY non-sensitive metadata across restarts in `needs-state.json` (0600 atomic write):
  *      * `lastSeq` (last observed orchestration_events sequence),
- *      * `liveCardMap` (request_id -> { cid, tid }, bounded to 4,000 entries, evicted by eligible threads),
+ *      * `liveCardMap` (request_id -> { cid, tid } or quarantined conflict, bounded to 4,000 entries, never evicted on archive),
  *      * `finalWrites` (assistant message_id -> { tid, seq, ms, lastHash, ... }, bounded to 8,000 entries),
  *      * `actionSeqs` (user message / resolved card id -> { tid, seq, ms }, bounded to 8,000 entries),
+ *      * `threadSv` (thread_id -> latest observed stream_version, bounded to 8,000 entries),
  *      * `cleanFps` (unchanged OFF-thread fingerprints, bounded to 3,000 entries; never budget-skipped rows).
  *    NEVER stores raw message bodies, titles, prompts, or secrets.
  */
@@ -23,13 +24,31 @@ function trimMapObj(obj, maxEntries) {
   return out;
 }
 
+function trimLiveCardMap(obj, maxEntries) {
+  const keys = Object.keys(obj);
+  if (keys.length <= maxEntries) return obj;
+  const conflicts = [];
+  const normal = [];
+  for (const k of keys) {
+    if (obj[k] && typeof obj[k] === "object" && obj[k].conflict) conflicts.push(k);
+    else normal.push(k);
+  }
+  const keepConflicts = conflicts.length > maxEntries ? conflicts.slice(conflicts.length - maxEntries) : conflicts;
+  const rem = maxEntries - keepConflicts.length;
+  const keepNormal = rem > 0 ? normal.slice(Math.max(0, normal.length - rem)) : [];
+  const keepSet = new Set([...keepConflicts, ...keepNormal]);
+  const out = {};
+  for (const k of keys) if (keepSet.has(k)) out[k] = obj[k];
+  return out;
+}
+
 export function createNeeds(opts = {}) {
   const home = opts.home ?? os.homedir();
   const statev2 = opts.statev2 ?? path.join(home, ".t3/userdata/statev2.sqlite");
   const persistFile = opts.persistFile ?? null;
   const log = opts.log ?? (() => {});
   const now = opts.now ?? (() => Date.now());
-  const timeoutMs = Number(opts.timeoutMs) || 2500;
+  const timeoutMs = Number(opts.timeoutMs) || 4500;
   const deadlineMs = Number(opts.deadlineMs) || 1800;
   const cap = Math.max(1, Math.min(3000, Number(opts.cap) || 2000));
   const workerUrl = opts.workerUrl ?? new URL("./needs-sql-worker.mjs", import.meta.url);
@@ -63,7 +82,7 @@ export function createNeeds(opts = {}) {
       if (raw && typeof raw === "object") {
         persisted = {
           lastSeq: Number.isInteger(raw.lastSeq) ? raw.lastSeq : null,
-          liveCardMap: raw.liveCardMap && typeof raw.liveCardMap === "object" ? trimMapObj(raw.liveCardMap, 4000) : {},
+          liveCardMap: raw.liveCardMap && typeof raw.liveCardMap === "object" ? trimLiveCardMap(raw.liveCardMap, 4000) : {},
           finalWrites: raw.finalWrites && typeof raw.finalWrites === "object" ? trimMapObj(raw.finalWrites, 8000) : {},
           actionSeqs: raw.actionSeqs && typeof raw.actionSeqs === "object" ? trimMapObj(raw.actionSeqs, 8000) : {},
           threadSv: raw.threadSv && typeof raw.threadSv === "object" ? trimMapObj(raw.threadSv, 8000) : {},

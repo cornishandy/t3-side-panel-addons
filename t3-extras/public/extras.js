@@ -5568,11 +5568,21 @@
 
   function tryScrollToNeedsRow() {
     if (!pendingNeedsScroll) return;
-    if (Date.now() - pendingNeedsScroll.at > 4500) {
+    const onTarget = route?.kind === "thread" && route.threadId === pendingNeedsScroll.threadId;
+    if (onTarget) {
+      pendingNeedsScroll.seenRoute = true;
+    } else {
+      if (pendingNeedsScroll.seenRoute || Date.now() - pendingNeedsScroll.at > 15_000) {
+        pendingNeedsScroll = null;
+      }
+      return;
+    }
+    // R2 B5 fix: while still on the clicked thread waiting for a late-mounting replyId, wait up to 60 s
+    // (manual scroll, clicking another row, or navigating away cancels immediately).
+    if (Date.now() - pendingNeedsScroll.at > 60_000) {
       pendingNeedsScroll = null;
       return;
     }
-    if (route?.kind !== "thread" || route.threadId !== pendingNeedsScroll.threadId) return;
     const findHit = (card) => {
       const rows = [...card.querySelectorAll("tbody tr")];
       return rows.find((tr) => {
@@ -5782,7 +5792,14 @@
             hideNeedsTip();
             const cur = needsNodes.get(li);
             const curInfo = cur && needsData?.threads?.[cur.threadId];
-            if (cur) pendingNeedsScroll = { threadId: cur.threadId, replyId: curInfo?.replyId || null, at: Date.now() };
+            if (cur) {
+              pendingNeedsScroll = {
+                threadId: cur.threadId,
+                replyId: curInfo?.replyId || null,
+                at: Date.now(),
+                seenRoute: route?.kind === "thread" && route.threadId === cur.threadId,
+              };
+            }
             row.click();
             later(120, tryScrollToNeedsRow);
           }));
@@ -5992,6 +6009,11 @@
     }
   }, true);
   listen(D, "click", (e) => {
+    if (pendingNeedsScroll && e.target instanceof Element && e.target.closest("[data-sidebar-row]") && !e.target.closest('[data-t3x="needs"]')) {
+      const li = e.target.closest("li[data-thread-item]");
+      const item = li ? parseThreadItem(li.getAttribute("data-thread-item")) : null;
+      if (!item || item.threadId !== pendingNeedsScroll.threadId) pendingNeedsScroll = null;
+    }
     const btn = e.target?.closest?.("[data-t3x-needs-hdr]");
     if (btn?._t3xNeedsHdr?.targetIds?.size) {
       pendingHeaderReveal = { ...btn._t3xNeedsHdr, at: Date.now(), loadsLeft: 5, lastLoadAt: 0 };

@@ -634,7 +634,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
 
       const pill = document.querySelector('li[data-thread-item="${envId}:thr-card"] [data-t3x="needs"]');
       pill.click();
-      await new Promise(r => setTimeout(r, 150));
+      await new Promise(r => setTimeout(r, 5100));
       const oldBeforeMount = window.__oldScrolled;
 
       // Now mount msg-late-99 with its own Needs you footer

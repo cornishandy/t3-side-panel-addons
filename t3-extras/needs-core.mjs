@@ -65,16 +65,19 @@ export function foldObservationsInto(persisted, { liveCardLinks = [], msgObs = [
   }
 
   // Blocker 4 fix: NEVER overwrite a live card link with a different command_id or thread_id;
-  // quarantine conflicts permanently so Pass 1 keeps them quarantined across restarts & pruning.
+  // quarantine conflicts permanently (including missing requestId or thread_id) so Pass 1 keeps
+  // them quarantined across restarts, archiving, and event pruning.
   for (const item of liveCardLinks) {
-    const [rrid, cid, tid] = item;
-    if (typeof rrid !== "string" || !rrid || typeof cid !== "string" || !cid) continue;
+    const [rawRrid, cid, tid] = item;
+    if (typeof cid !== "string" || !cid) continue;
+    const hasRrid = typeof rawRrid === "string" && rawRrid.length > 0;
+    const rrid = hasRrid ? rawRrid : `__missing_req:${cid}`;
     const hasTid = typeof tid === "string" && tid.length > 0;
     const prev = persisted.liveCardMap[rrid];
-    if (!hasTid) {
+    if (!hasRrid || !hasTid) {
       const prevCids = prev?.conflict ? prev.cids : (typeof prev === "string" ? [prev] : prev?.cid ? [prev.cid] : []);
       const cids = [...new Set([...prevCids, cid])];
-      persisted.liveCardMap[rrid] = { conflict: true, cids, tid: prev?.tid || null };
+      persisted.liveCardMap[rrid] = { conflict: true, cids, tid: prev?.tid || (hasTid ? tid : null) };
       dirty = true;
       continue;
     }
@@ -206,7 +209,25 @@ export function foldObservationsInto(persisted, { liveCardLinks = [], msgObs = [
     }
   };
 
-  pruneObj(persisted.liveCardMap, MAX_LIVE_CARDS);
+  // R2 B4 fix: never evict liveCardMap on archive (eligibleIds); protect confirmed conflicts first when trimming.
+  const lcKeys = Object.keys(persisted.liveCardMap);
+  if (lcKeys.length > MAX_LIVE_CARDS) {
+    let over = lcKeys.length - MAX_LIVE_CARDS;
+    for (const k of lcKeys) {
+      if (over <= 0) break;
+      if (!persisted.liveCardMap[k]?.conflict) {
+        delete persisted.liveCardMap[k];
+        over--;
+        dirty = true;
+      }
+    }
+    if (over > 0) {
+      for (const k of Object.keys(persisted.liveCardMap).slice(0, over)) {
+        delete persisted.liveCardMap[k];
+        dirty = true;
+      }
+    }
+  }
   pruneObj(persisted.finalWrites, MAX_FINAL_WRITES);
   pruneObj(persisted.actionSeqs, MAX_ACTION_SEQS);
   pruneObj(persisted.threadSv, MAX_THREAD_SV, true);
@@ -1761,9 +1782,11 @@ export function evaluateThread({
     const sq = Number.isInteger(ev.sequence) ? ev.sequence : null;
     const sv = Number.isInteger(ev.stream_version) ? ev.stream_version : null;
     const ms = isoMs(ev.occurred_at);
-    if (sv !== null) keptSvs.add(sv);
+    const isOwnStream = ev.stream_id === undefined || ev.stream_id === tid;
+    if (sv !== null && isOwnStream) keptSvs.add(sv);
 
     if (ev.event_type === "run.updated") {
+      if (!isOwnStream) continue;
       const rid = p.id || p.runId;
       const st = p.status;
       if (!rid || sq === null) continue;
@@ -1785,6 +1808,7 @@ export function evaluateThread({
         if (!runCancelledSeq.has(rid) || sq < runCancelledSeq.get(rid).seq) runCancelledSeq.set(rid, { seq: sq, ms });
       }
     } else if (ev.event_type === "message.updated") {
+      if (!isOwnStream) continue;
       const mid = p.id || p.messageId;
       if (!mid || sq === null) continue;
       if (!msgCreatedSeq.has(mid) || sq < msgCreatedSeq.get(mid).seq) msgCreatedSeq.set(mid, { seq: sq, ms });
@@ -1794,6 +1818,7 @@ export function evaluateThread({
         arr.push({ seq: sq, sv, ms, text: p.text });
       }
     } else if (ev.event_type === "turn-item.updated") {
+      if (!isOwnStream) continue;
       if (p.type === "assistant_message" && sq !== null) {
         const mid = p.messageId || (typeof p.nodeId === "string" && p.nodeId.startsWith("node:") ? `message:${p.nodeId.slice(5)}` : null);
         if (mid && typeof p.text === "string") {
@@ -1813,7 +1838,7 @@ export function evaluateThread({
         requestId: rrid,
         status: st,
       });
-      if (rrid && sq !== null) {
+      if (isOwnStream && rrid && sq !== null) {
         if (st === "resolved") {
           if (!reqResolveSeq.has(rrid) || sq < reqResolveSeq.get(rrid).seq) reqResolveSeq.set(rrid, { seq: sq, ms });
         } else {
