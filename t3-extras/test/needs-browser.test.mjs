@@ -295,3 +295,330 @@ test("Needs you pills render cleanly in headless Chrome across dark/light, 5230 
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+
+test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, :focus-visible, all hidden headers, resize, open-and-reveal, and Settings toggle", { timeout: 60_000 }, async () => {
+  const chromePath = newestHeadlessChrome();
+  assert.ok(fs.existsSync(chromePath), `headless Chrome missing: ${chromePath}`);
+
+  const envId = "env-local";
+  let needsPayload = {
+    ok: true,
+    asOf: Date.now(),
+    threads: {
+      "thr-card": { n: 2, topics: ["1. Card one", "2. Card two"], more: 0, replyId: "msg-card-2", completedAt: "2026-11-30T10:00:00Z", shelf: "main", countsOnHidden: true, projectId: "proj-a" },
+      "thr-older": { n: 1, topics: ["1. Old topic"], more: 0, replyId: "m-old", completedAt: "2026-11-25T10:00:00Z", shelf: "main", countsOnHidden: true, projectId: "proj-a" },
+      "thr-capped": { n: 1, topics: ["1. Behind cap"], more: 0, replyId: "m-cap", completedAt: "2026-11-30T10:00:00Z", shelf: "settled", countsOnHidden: true, projectId: "proj-a" },
+      "thr-unloaded": { n: 1, topics: ["1. Behind settled:more"], more: 0, replyId: "m-unl", completedAt: "2026-11-30T10:00:00Z", shelf: "settled", countsOnHidden: true, projectId: "proj-a" },
+      "thr-folder-more": { n: 1, topics: ["1. Behind folder:more"], more: 0, replyId: "m-fm", completedAt: "2026-11-30T10:00:00Z", shelf: "main", countsOnHidden: true, projectId: "proj-exp" },
+    },
+  };
+
+  const server = http.createServer((req, res) => {
+    const p = new URL(req.url, "http://127.0.0.1").pathname;
+    const cors = { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" };
+    if (p === "/extras.css") { res.writeHead(200, { ...cors, "Content-Type": "text/css; charset=utf-8" }); return res.end(CSS); }
+    if (p === "/extras.js") {
+      const patched = JS.replace('const BASE = "http://127.0.0.1:8793/";', `const BASE = "http://127.0.0.1:${server.address().port}/";`);
+      res.writeHead(200, { ...cors, "Content-Type": "text/javascript; charset=utf-8" });
+      return res.end(patched);
+    }
+    if (p === "/state") {
+      res.writeHead(200, { ...cors, "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ now: Date.now(), localEnvironmentId: envId, usage: { fetchedAt: null, labs: [] }, tools: { labUsage: false, handover: false }, handover: { mode: null, chain: null } }));
+    }
+    if (p === "/needs") {
+      res.writeHead(200, { ...cors, "Content-Type": "application/json" });
+      return res.end(JSON.stringify(needsPayload));
+    }
+    if (p === "/burn") {
+      res.writeHead(200, { ...cors, "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ ok: true, threads: { "thr-card": { tier: "hot", rate: 18, minutes: 20, recent: false } } }));
+    }
+    if (p === "/version") { res.writeHead(200, { ...cors, "Content-Type": "text/plain" }); return res.end("testv2"); }
+    if (p === "/diag" || p === "/screen") { res.writeHead(204, cors); return res.end(); }
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(`<!doctype html><html class="dark"><head><meta charset="utf-8"><style>
+      @layer utilities {
+        :root { --font-sans: Arial, sans-serif; --sidebar: #18181b; --sidebar-foreground: #eee; --popover: #222; --popover-foreground: #eee; --border: #333; }
+        body { margin: 0; font: 14px var(--font-sans); background: #18181b; color: #eee; display: flex; }
+        ul { margin: 0; padding: 0; list-style: none; }
+        .flex { display: flex; } .flex-col { flex-direction: column; } .items-center { align-items: center; }
+        .relative { position: relative; } .w-full { width: 100%; } .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      }
+      #side { width: 256px; height: 220px; overflow-y: auto; flex: none; }
+      #chat { flex: 1; height: 220px; overflow-y: auto; }
+      .card-row { min-height: 64px; padding: 8px 10px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between; font: 12px/16px var(--font-sans); }
+      .card-row button { font: 11px/14px var(--font-sans); padding: 0 4px; border: 0; }
+      .h-9 { height: 36px; display: flex; align-items: center; padding: 0 10px 0 36px; box-sizing: border-box; }
+      button.hdr { display: flex; align-items: center; width: 100%; gap: 6px; padding: 6px 10px; background: transparent; color: #eee; border: 0; box-sizing: border-box; font: 13px var(--font-sans); }
+      [data-t3x-older], [data-t3x-shelf-folded] { display: none; }
+    </style><link rel="stylesheet" href="/extras.css"></head><body>
+      <div id="side" data-slot="sidebar-content">
+        <ul id="list">
+          <li data-thread-item="${envId}:thr-card" class="list-none">
+            <div id="card-row" role="button" tabindex="0" data-sidebar-row="${envId}:thr-card" data-testid="sidebar-row-card" class="card-row relative w-full">
+              <span class="min-w-0 flex-1 text-start truncate">Three line card thread</span>
+              <div><span>Line 2</span> <button id="inner-btn" type="button">Settle</button></div>
+              <div>Line 3</div>
+            </div>
+          </li>
+          <li class="list-none">
+            <button id="older-btn" type="button" class="t3x-older-btn hdr" aria-expanded="false">
+              <span class="t3x-older-label truncate">Older</span>
+              <span class="t3x-older-count">1</span>
+            </button>
+          </li>
+          <li id="older-li" data-thread-item="${envId}:thr-older" data-t3x-older="" class="list-none">
+            <div role="button" tabindex="0" data-sidebar-row="${envId}:thr-older" data-testid="sidebar-row-folder" class="h-9 w-full">
+              <span class="min-w-0 flex-1 text-start truncate">Old thread</span>
+            </div>
+          </li>
+          <li data-testid="sidebar-settled-header" class="list-none">
+            <button type="button" class="hdr" data-sidebar-row="shelf:settled" data-testid="sidebar-settled-shelf-toggle" aria-expanded="true">
+              <span class="truncate">Settled</span>
+            </button>
+          </li>
+          <li data-thread-item="${envId}:thr-s1" class="list-none"><div role="button" tabindex="0" data-sidebar-row="${envId}:thr-s1" data-sidebar-parent="shelf:settled" data-testid="sidebar-row-slim" class="h-9 w-full"><span>S1</span></div></li>
+          <li data-thread-item="${envId}:thr-s2" class="list-none"><div role="button" tabindex="0" data-sidebar-row="${envId}:thr-s2" data-sidebar-parent="shelf:settled" data-testid="sidebar-row-slim" class="h-9 w-full"><span>S2</span></div></li>
+          <li data-thread-item="${envId}:thr-s3" class="list-none"><div role="button" tabindex="0" data-sidebar-row="${envId}:thr-s3" data-sidebar-parent="shelf:settled" data-testid="sidebar-row-slim" class="h-9 w-full"><span>S3</span></div></li>
+          <li id="capped-li" data-thread-item="${envId}:thr-capped" class="list-none">
+            <div role="button" tabindex="0" data-sidebar-row="${envId}:thr-capped" data-sidebar-parent="shelf:settled" data-testid="sidebar-row-slim" class="h-9 w-full">
+              <span class="min-w-0 flex-1 text-start truncate">Capped settled</span>
+            </div>
+          </li>
+          <li class="list-none">
+            <button id="settled-more-btn" type="button" class="hdr" data-sidebar-row="settled:more" data-sidebar-parent="shelf:settled">
+              <span>›</span>Show 25 more
+            </button>
+          </li>
+          <li data-testid="sidebar-project-folder" class="list-none">
+            <button id="exp-folder-hdr" type="button" class="hdr" data-sidebar-row="folder:proj-exp" aria-expanded="true">
+              <span>F</span><span class="min-w-0 flex-1 truncate">Expanded project</span>
+            </button>
+          </li>
+          <li class="list-none">
+            <button id="exp-folder-more" type="button" class="hdr" data-sidebar-row="folder:proj-exp:more" data-sidebar-parent="folder:proj-exp">
+              <span>›</span>Show 1 more
+            </button>
+          </li>
+        </ul>
+      </div>
+      <div id="chat">
+        <div style="height: 600px">Top spacer</div>
+        <div data-message-id="msg-card-2" data-message-role="assistant">
+          <div class="chat-markdown">
+            <hr>
+            <div class="chat-markdown-table-container">
+              <table>
+                <thead><tr><th><span itemprop="settle-no">🔴 Don't settle yet</span></th><th>paused</th><th>0 of 1</th></tr></thead>
+                <tbody>
+                  <tr id="target-needs-tr"><td>Needs you</td><td><strong>1. Card one</strong></td><td></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        <div style="height: 600px">Bottom spacer</div>
+      </div>
+      <button id="panel-anchor" type="button">Panel</button>
+      <script>
+        window.__T3X_PICK_TEST__ = {};
+        window.__rowClicked = 0;
+        window.__scrolledToNeeds = false;
+        document.getElementById('card-row').addEventListener('click', () => {
+          window.__rowClicked++;
+          location.hash = '#/${envId}/thr-card';
+        });
+        document.getElementById('target-needs-tr').scrollIntoView = function() {
+          window.__scrolledToNeeds = true;
+        };
+        // Attach a mock React fiber on exp-folder-hdr with hiddenThreads for folder:*:more
+        document.getElementById('exp-folder-hdr').__reactFiber$mock = {
+          memoizedProps: { hiddenThreads: [{ environmentId: '${envId}', id: 'thr-folder-more' }] },
+          return: null,
+        };
+      </script>
+      <script src="/extras.js"></script>
+    </body></html>`);
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const tmp = path.join(SRC, "task-output/tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  const profile = fs.mkdtempSync(path.join(tmp, "needs-browser2-"));
+  const chrome = spawn(chromePath, ["--headless", "--disable-gpu", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], { stdio: "ignore" });
+  const timer = setTimeout(() => chrome.kill("SIGKILL"), 55_000);
+  let ws;
+  try {
+    let wsUrl;
+    for (let i = 0; i < 100 && !wsUrl; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      try {
+        const [p] = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n");
+        wsUrl = (await (await fetch(`http://127.0.0.1:${p}/json/list`)).json()).find((x) => x.type === "page")?.webSocketDebuggerUrl;
+      } catch {}
+    }
+    assert.ok(wsUrl, "no debugger page");
+    ws = new WebSocket(wsUrl);
+    await new Promise((res, rej) => { ws.addEventListener("open", res, { once: true }); ws.addEventListener("error", rej, { once: true }); });
+    let id = 0;
+    const pending = new Map();
+    ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } });
+    const send = (method, params = {}) => new Promise((res) => { const n = ++id; pending.set(n, res); ws.send(JSON.stringify({ id: n, method, params })); });
+    const ev = async (expression) => {
+      const m = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+      assert.ok(!m.result?.exceptionDetails, JSON.stringify(m.result?.exceptionDetails));
+      return m.result?.result?.value;
+    };
+    await send("Runtime.enable");
+    await send("Page.enable");
+    await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
+
+    const ready = await ev(`(async () => {
+      for (let i = 0; i < 80; i++) {
+        if (document.querySelector('[data-t3x="needs"]') && document.querySelector('#exp-folder-more [data-t3x="needs-hdr"]')) return true;
+        await new Promise(r => setTimeout(r, 50));
+      }
+      return false;
+    })()`);
+    assert.equal(ready, true, "Card pill and all hidden header pills should render");
+
+    // 1. Check 3-line card (+24 px lane, 10 px inset, burn center on 64 px main surface = 32 px) + all 4 header types
+    const geom = await ev(`(() => {
+      const cardLi = document.querySelector('li[data-thread-item="${envId}:thr-card"]');
+      const cardRow = document.getElementById('card-row');
+      const burn = cardLi.querySelector('.t3x-burn');
+      return {
+        isCard: cardLi.hasAttribute('data-t3x-needs-card'),
+        cardH: Math.round(cardRow.getBoundingClientRect().height),
+        cardX: parseInt(getComputedStyle(cardLi).getPropertyValue('--t3x-needs-x'), 10),
+        burnBottom: burn ? getComputedStyle(burn).bottom : null,
+        burnCy: burn ? burn.style.getPropertyValue('--cy') : null,
+        olderHdr: document.querySelector('#older-btn [data-t3x="needs-hdr"]')?.textContent || null,
+        shelfMoreHdr: document.querySelector('.t3x-shelf-more-btn [data-t3x="needs-hdr"]')?.textContent || null,
+        settledMoreHdr: document.querySelector('#settled-more-btn [data-t3x="needs-hdr"]')?.textContent || null,
+        folderMoreHdr: document.querySelector('#exp-folder-more [data-t3x="needs-hdr"]')?.textContent || null,
+      };
+    })()`);
+    assert.equal(geom.isCard, true, "3-line card (>48 px, non-folder) gets data-t3x-needs-card");
+    assert.equal(geom.cardH, 88, "3-line card grows 64 -> 88 px (+24 px)");
+    assert.equal(geom.cardX, 10, "3-line card pill aligns to 10 px content inset");
+    assert.equal(geom.burnBottom, "24px", "burn overlay stays above 24 px card lane");
+    assert.equal(geom.burnCy, "34px", "burn chip centers on 64 px main surface inside 92 px compact li ((92 - 24) / 2 = 34 px, not 35 px)");
+    assert.equal(geom.olderHdr, "1 needs you", "Older header pill counts folded older thread");
+    assert.equal(geom.shelfMoreHdr, "2 need you", "Show N more counts both folded and unloaded settled threads");
+    assert.equal(geom.folderMoreHdr, "1 needs you", "folder:*:more counts hiddenThreads from folder fiber");
+
+    // Expanding Show N more clears its pill and reveals settled:more with unloaded count ("1 needs you")
+    const afterShelfExpand = await ev(`(async () => {
+      document.querySelector('.t3x-shelf-more-btn').click();
+      await new Promise(r => setTimeout(r, 80));
+      return {
+        shelfMoreAfter: document.querySelector('.t3x-shelf-more-btn [data-t3x="needs-hdr"]')?.textContent || null,
+        settledMoreAfter: document.querySelector('#settled-more-btn [data-t3x="needs-hdr"]')?.textContent || null,
+      };
+    })()`);
+    assert.equal(afterShelfExpand.shelfMoreAfter, null, "expanded Show fewer clears its header pill");
+    assert.equal(afterShelfExpand.settledMoreAfter, "1 needs you", "settled:more shows unloaded settled thread count once uncapped");
+
+    // 2. Real keyboard Tab -> :focus-visible on row shows tooltip; Tab to inner button hides it (no tooltip on child button!)
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+    const tipOnRowFocus = await ev(`document.querySelector('.t3x-needs-tip')?.textContent || ''`);
+    assert.ok(tipOnRowFocus.includes("Needs you · 2") && tipOnRowFocus.includes("1. Card one"), `Tab :focus-visible shows tooltip: ${tipOnRowFocus}`);
+
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+    const tipOnChildFocus = await ev(`Boolean(document.querySelector('.t3x-needs-tip'))`);
+    assert.equal(tipOnChildFocus, false, "focusing child Settle button hides tooltip and does not reopen it");
+
+    // 3. Click forwarding on pill -> triggers row click and scrolls target reply's Needs you row into view
+    const clickRes = await ev(`(async () => {
+      document.querySelector('li[data-thread-item="${envId}:thr-card"] [data-t3x="needs"]').click();
+      await new Promise(r => setTimeout(r, 220));
+      return { clicks: window.__rowClicked, scrolled: window.__scrolledToNeeds };
+    })()`);
+    assert.equal(clickRes.clicks, 1, "pill click forwards to row");
+    assert.equal(clickRes.scrolled, true, "pill click scrolls target reply's first Needs you row into view");
+
+    // 4. N6: if T3 overwrites aria-describedby on the row, next render heals it cleanly
+    const healedDesc = await ev(`(async () => {
+      const row = document.getElementById('card-row');
+      const pill = document.querySelector('li[data-thread-item="${envId}:thr-card"] [data-t3x="needs"]');
+      row.setAttribute('aria-describedby', 't3-fresh-desc');
+      // Trigger a DOM mutation inside #side so render runs
+      const marker = document.createElement('span');
+      document.getElementById('side').append(marker);
+      await new Promise(r => setTimeout(r, 120));
+      marker.remove();
+      return { desc: row.getAttribute('aria-describedby'), pillId: pill.id };
+    })()`);
+    assert.ok(healedDesc.desc.includes("t3-fresh-desc") && healedDesc.desc.includes(healedDesc.pillId), `addDescribedBy healed: ${healedDesc.desc}`);
+
+    // 5. Width change re-measures unmarked layout cleanly
+    const afterResize = await ev(`(async () => {
+      const side = document.getElementById('side');
+      side.style.width = '180px';
+      const marker = document.createElement('span');
+      side.append(marker);
+      await new Promise(r => setTimeout(r, 120));
+      marker.remove();
+      return Math.round(document.getElementById('card-row').getBoundingClientRect().height);
+    })()`);
+    assert.equal(afterResize, 88, "card stays 88 px after width change (never double-counted)");
+
+    // 6. Settings toggle via the real ✦ panel: toggling sw-needsYou off removes all pills; toggling back on restores them
+    const toggleRes = await ev(`(async () => {
+      window.__T3X_PICK_TEST__.openPanel(document.getElementById('panel-anchor'));
+      await new Promise(r => setTimeout(r, 80));
+      const det = document.querySelector('details.t3x-more');
+      if (det && !det.open) det.open = true;
+      const btn = document.querySelector('button[role="switch"][data-focus="sw-needsYou"]');
+      if (!btn) return { missing: true };
+      const initialChecked = btn.getAttribute('aria-checked');
+      const labelText = btn.textContent.trim();
+      btn.click();
+      await new Promise(r => setTimeout(r, 120));
+      const offCount = document.querySelectorAll('[data-t3x="needs"],[data-t3x="needs-hdr"]').length;
+      const btn2 = document.querySelector('button[role="switch"][data-focus="sw-needsYou"]');
+      btn2.click();
+      await new Promise(r => setTimeout(r, 180));
+      const onCount = document.querySelectorAll('[data-t3x="needs"],[data-t3x="needs-hdr"]').length;
+      return { missing: false, initialChecked, labelText, offCount, onCount };
+    })()`);
+    assert.equal(toggleRes.missing, false, "Mark threads that need you switch exists in ✦ panel");
+    assert.equal(toggleRes.initialChecked, "true", "needsYou defaults to on");
+    assert.equal(toggleRes.labelText, "Mark threads that need you");
+    assert.equal(toggleRes.offCount, 0, "toggling needsYou off removes all row and header pills");
+    assert.ok(toggleRes.onCount >= 3, `toggling needsYou back on restores row and header pills (got ${toggleRes.onCount})`);
+
+    // 7. Open-and-reveal: clicking Older header opens fold and reveals hidden counted thread
+    const revealRes = await ev(`(async () => {
+      window.__olderRevealed = false;
+      const olderLi = document.getElementById('older-li');
+      const spacer = document.createElement('li');
+      spacer.style.height = '400px';
+      document.getElementById('list').insertBefore(spacer, olderLi);
+      olderLi.scrollIntoView = () => { window.__olderRevealed = true; };
+      const btn = document.getElementById('older-btn');
+      btn.addEventListener('click', () => {
+        localStorage.setItem('t3x:settings:v1', JSON.stringify({ needsYou: true, olderOpen: true }));
+        window.dispatchEvent(new StorageEvent('storage', { key: 't3x:settings:v1', newValue: JSON.stringify({ needsYou: true, olderOpen: true }) }));
+        olderLi.removeAttribute('data-t3x-older');
+      }, { once: true });
+      btn.click();
+      await new Promise(r => setTimeout(r, 260));
+      return window.__olderRevealed;
+    })()`);
+    assert.equal(revealRes, true, "opening header carrying pill reveals first counted hidden thread");
+  } finally {
+    clearTimeout(timer);
+    try { ws?.close(); } catch {}
+    const exited = chrome.exitCode !== null || chrome.signalCode !== null ? Promise.resolve() : new Promise((r) => chrome.once("exit", r));
+    chrome.kill("SIGKILL");
+    server.close();
+    await Promise.race([exited, new Promise((r) => setTimeout(r, 3000))]);
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

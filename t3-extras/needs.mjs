@@ -11,9 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
-
-const MAX_LIVE_CARDS = 2000;
-const MAX_FINAL_WRITES = 2000;
+import { foldObservationsInto } from "./needs-core.mjs";
 
 function trimMapObj(obj, maxEntries) {
   const keys = Object.keys(obj);
@@ -47,7 +45,7 @@ export function createNeeds(opts = {}) {
   let lastStats = null;
 
   // Persisted live observations & off-thread fingerprints (hashes & IDs only, never user text)
-  let persisted = { lastSeq: null, liveCardMap: {}, finalWrites: {}, cleanFps: {} };
+  let persisted = { lastSeq: null, liveCardMap: {}, finalWrites: {}, actionSeqs: {}, cleanFps: {} };
   let persistedDirty = false;
   let lastSaveAt = 0;
 
@@ -60,8 +58,9 @@ export function createNeeds(opts = {}) {
       if (raw && typeof raw === "object") {
         persisted = {
           lastSeq: Number.isInteger(raw.lastSeq) ? raw.lastSeq : null,
-          liveCardMap: raw.liveCardMap && typeof raw.liveCardMap === "object" ? trimMapObj(raw.liveCardMap, MAX_LIVE_CARDS) : {},
-          finalWrites: raw.finalWrites && typeof raw.finalWrites === "object" ? trimMapObj(raw.finalWrites, MAX_FINAL_WRITES) : {},
+          liveCardMap: raw.liveCardMap && typeof raw.liveCardMap === "object" ? trimMapObj(raw.liveCardMap, 4000) : {},
+          finalWrites: raw.finalWrites && typeof raw.finalWrites === "object" ? trimMapObj(raw.finalWrites, 8000) : {},
+          actionSeqs: raw.actionSeqs && typeof raw.actionSeqs === "object" ? trimMapObj(raw.actionSeqs, 8000) : {},
           cleanFps: raw.cleanFps && typeof raw.cleanFps === "object" ? trimMapObj(raw.cleanFps, 3000) : {},
         };
         // Seed in-memory fingerprints from known-OFF threads so cold restarts skip unchanged old threads
@@ -96,53 +95,15 @@ export function createNeeds(opts = {}) {
     }
   }
 
-  function foldObservations(liveCardLinks, msgObs, nextSeq) {
-    if (Number.isInteger(nextSeq) && nextSeq !== persisted.lastSeq) {
-      persisted.lastSeq = nextSeq;
-      persistedDirty = true;
-    }
-    if (Array.isArray(liveCardLinks) && liveCardLinks.length) {
-      for (const [rrid, cid] of liveCardLinks) {
-        if (typeof rrid === "string" && typeof cid === "string" && persisted.liveCardMap[rrid] !== cid) {
-          persisted.liveCardMap[rrid] = cid;
-          persistedDirty = true;
-        }
-      }
-      persisted.liveCardMap = trimMapObj(persisted.liveCardMap, MAX_LIVE_CARDS);
-    }
-    if (Array.isArray(msgObs) && msgObs.length) {
-      for (const o of msgObs) {
-        const cur = persisted.finalWrites[o.mid];
-        if (!cur) {
-          persisted.finalWrites[o.mid] = {
-            seq: null,
-            ms: null,
-            lastHash: o.hash,
-            lastSeq: o.seq,
-            lastMs: o.ms,
-            draftSeq: null,
-            draftMs: null,
-            unchangedThroughSeq: o.seq,
-          };
-          persistedDirty = true;
-        } else if (o.seq > (cur.lastSeq ?? -1)) {
-          if (o.hash !== cur.lastHash) {
-            // Positive evidence of text change: previous observation becomes a differing draft,
-            // and this observation is the latest known text-changing write.
-            cur.draftSeq = cur.lastSeq;
-            cur.draftMs = cur.lastMs;
-            cur.seq = o.seq;
-            cur.ms = o.ms;
-            cur.lastHash = o.hash;
-          }
-          cur.lastSeq = o.seq;
-          cur.lastMs = o.ms;
-          cur.unchangedThroughSeq = o.seq;
-          persistedDirty = true;
-        }
-      }
-      persisted.finalWrites = trimMapObj(persisted.finalWrites, MAX_FINAL_WRITES);
-    }
+  function foldObservations(liveCardLinks, msgObs, actionObs, nextSeq, eligibleSet) {
+    const changed = foldObservationsInto(persisted, {
+      liveCardLinks,
+      msgObs,
+      actionObs,
+      nextSeq,
+      eligibleIds: eligibleSet,
+    });
+    if (changed) persistedDirty = true;
   }
 
   function getWorker() {
@@ -212,9 +173,9 @@ export function createNeeds(opts = {}) {
         lastError = null;
         lastOkAt = now();
         lastStats = res.stats || null;
-        foldObservations(res.liveCardLinks, res.msgObs, res.nextSeq);
-
         const eligibleSet = new Set(res.eligibleIds || []);
+        foldObservations(res.liveCardLinks, res.msgObs, res.actionObs, res.nextSeq, eligibleSet);
+
         const nextThreads = {};
         for (const [tid, val] of Object.entries(threads)) {
           if (eligibleSet.has(tid)) nextThreads[tid] = val;
@@ -225,10 +186,12 @@ export function createNeeds(opts = {}) {
         }
         threads = nextThreads;
 
-        // Keep fingerprints only for eligible threads; preserve previous fingerprints on partial scans
+        // Keep fingerprints only for eligible threads; drop deferred touched threads so next poll re-evaluates them (S5 fix)
+        const deferredSet = new Set(res.deferredTouched || []);
         const nextFps = {};
         const nextClean = {};
         for (const tid of eligibleSet) {
+          if (deferredSet.has(tid)) continue;
           const fp = Object.hasOwn(res.fingerprints || {}, tid)
             ? res.fingerprints[tid]
             : (Object.hasOwn(fingerprints, tid) ? fingerprints[tid] : null);
@@ -243,6 +206,9 @@ export function createNeeds(opts = {}) {
 
         if (res.stats?.brokenCount > 0) {
           log(`needs: ${res.stats.brokenCount} thread(s) had contradictory event facts (kept off)`);
+        }
+        if (res.stats?.budgetSkipped > 0) {
+          log(`needs: ${res.stats.budgetSkipped} thread(s) exceeded per-thread budget (kept off)`);
         }
         savePersisted(false);
         return snapshot();

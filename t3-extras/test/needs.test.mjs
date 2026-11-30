@@ -12,8 +12,9 @@ import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import {
-  E, R, resolve, step, mark, order,
+  E, R, resolve, step, fold, mark, order, trimExactPrefix, ThreadBudgetError,
   parseNeedsFooter, resolveCardAuthorship, hasRealCardAnswer, evaluateThread,
+  sha16, pickLastAssistantMessage,
 } from "../needs-core.mjs";
 import { scanDatabase } from "../needs-sql-worker.mjs";
 import { createNeeds } from "../needs.mjs";
@@ -391,6 +392,329 @@ test("End-to-end SQLite worker + createNeeds persistence survives event pruning 
   } finally {
     try { svc1?.dispose(); } catch {}
     try { svc2?.dispose(); } catch {}
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+
+// ==================== Full 128-fixture + 17-step Rule 8 parity suite (Should 1) ====================
+
+function decodeFixtureEv(d) {
+  if (d.R) return R(d.id, d.cands, d.run ?? null);
+  return E(
+    d.id, d.kind, d.seq ?? null, d.t, d.n ?? 0,
+    d.lb ?? null, d.rec ?? null, d.ub ?? null, d.own ?? null,
+    d.after ?? [], d.comp ?? 0, d.ds ?? null, d.run ?? null,
+  );
+}
+
+function detShuffle(arr, seed) {
+  const out = [...arr];
+  let s = seed >>> 0;
+  for (let i = out.length - 1; i > 0; i--) {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    const j = s % (i + 1);
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+test("Rule 8 full parity: all 128 SCENARIOS-c31 fixtures and 17 lifecycle steps match across multiple scan orders", () => {
+  const fixPath = path.join(SRC, "test/fixtures/needs-rule8-128.json");
+  const data = JSON.parse(fs.readFileSync(fixPath, "utf8"));
+  assert.equal(data.rows.length, 128);
+  assert.equal(data.steps.length, 17);
+
+  const checkCase = (label, evsIn, kw, want, scanSeed) => {
+    const evs = scanSeed === 0 ? evsIn : scanSeed === 1 ? [...evsIn].reverse() : detShuffle(evsIn, scanSeed);
+    const p = step(resolve(evs));
+    const m = mark(p, Boolean(kw?.pending), Boolean(kw?.unfinished));
+    const got = {
+      order: fold(p).map((e) => e.own ?? e.id),
+      mark: m,
+      dropped: p.dropped.map(([u, v]) => [u.id, v.id]),
+      contra: p.contra.map(([u, v]) => [u.id, v.id]),
+      unkept: p.unkept.map(([u, v]) => [u.id, v.id]),
+      ties: p.ties.map(([u, v]) => [u.id, v.id]),
+      last: p.last.map((e) => e.id),
+      broken: Boolean(p.broken),
+    };
+    assert.deepEqual(got, want, `mismatch on ${label} (scan=${scanSeed})`);
+  };
+
+  for (const row of data.rows) {
+    const evs = row.evs.map(decodeFixtureEv);
+    for (const seed of [0, 1, row.idx * 97 + 13, row.idx * 193 + 7]) {
+      checkCase(`row #${row.idx} ${row.name}`, evs, row.kw, row.want, seed);
+    }
+  }
+  for (const st of data.steps) {
+    const evs = st.evs.map(decodeFixtureEv);
+    checkCase(`step ${st.name}`, evs, st.kw, st.want, 0);
+    checkCase(`step ${st.name}`, evs, st.kw, st.want, 1);
+  }
+});
+
+test("B1 regression: reply streaming across two polls with mid-reply steer stays ON across polls and restart", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-needs-b1-"));
+  const dbPath = path.join(tmp, "statev2.sqlite");
+  const persistFile = path.join(tmp, "needs-state.json");
+  let svc1 = null;
+  let svc2 = null;
+  try {
+    const db = new DatabaseSync(dbPath);
+    db.exec(BASE_SCHEMA);
+    // Poll 1: run is still running and emits two drafts at seq 10 and 11
+    db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)")
+      .run("tb1", "p1", "Streaming reply", "2026-11-30T10:00:00Z", "2026-11-30T10:00:11Z", null, null, JSON.stringify({}));
+    db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)")
+      .run("tb1:r1", "tb1", 1, "running", "2026-11-30T10:00:00Z", null, JSON.stringify({}));
+    db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)")
+      .run("tb1:r1:attempt:1", "tb1", "tb1:r1", 1, JSON.stringify({ startedAt: "2026-11-30T10:00:01Z" }));
+    db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+      .run("tb1:m1", "tb1", "tb1:r1", "n1", "assistant", "2026-11-30T10:00:10Z", "2026-11-30T10:00:11Z", JSON.stringify({ text: "Draft 2" }));
+    db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(10, "thread", "tb1", 1, "message.updated", "2026-11-30T10:00:10Z", "cmd1", JSON.stringify({ id: "tb1:m1", role: "assistant", text: "Draft 1" }));
+    db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(11, "thread", "tb1", 2, "message.updated", "2026-11-30T10:00:11Z", "cmd2", JSON.stringify({ id: "tb1:m1", role: "assistant", text: "Draft 2" }));
+    db.close();
+
+    svc1 = createNeeds({ statev2: dbPath, persistFile });
+    const p1 = await svc1.tick();
+    assert.equal(p1.ok, true);
+    assert.equal(p1.threads.tb1, undefined, "poll 1 while running is OFF");
+
+    // Between poll 1 and poll 2: Andy steers at seq 12, final Needs you · 2 written at seq 13, run completes at seq 15
+    const finalText = FOOTER_ITEMS(2);
+    const db2 = new DatabaseSync(dbPath);
+    db2.prepare("UPDATE orchestration_v2_projection_threads SET updated_at = ? WHERE thread_id = ?")
+      .run("2026-11-30T10:00:15Z", "tb1");
+    db2.prepare("UPDATE orchestration_v2_projection_runs SET status = 'completed', completed_at = ? WHERE run_id = ?")
+      .run("2026-11-30T10:00:15Z", "tb1:r1");
+    db2.prepare("UPDATE orchestration_v2_projection_messages SET updated_at = ?, payload_json = ? WHERE message_id = ?")
+      .run("2026-11-30T10:00:13Z", JSON.stringify({ text: finalText }), "tb1:m1");
+    db2.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+      .run("tb1:u1", "tb1", "tb1:r1", "n2", "user", "2026-11-30T10:00:12Z", "2026-11-30T10:00:12Z", JSON.stringify({ createdBy: "user", creationSource: "web", text: "steer" }));
+    db2.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(12, "thread", "tb1", 3, "message.updated", "2026-11-30T10:00:12Z", "cmd3", JSON.stringify({ id: "tb1:u1", role: "user", text: "steer" }));
+    db2.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(13, "thread", "tb1", 4, "message.updated", "2026-11-30T10:00:13Z", "cmd4", JSON.stringify({ id: "tb1:m1", role: "assistant", text: finalText }));
+    db2.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(15, "thread", "tb1", 5, "run.updated", "2026-11-30T10:00:15Z", "cmd5", JSON.stringify({ id: "tb1:r1", status: "completed" }));
+    db2.close();
+
+    const p2 = await svc1.tick();
+    assert.equal(p2.threads.tb1?.n, 2, "poll 2 MUST see final write at seq 13 > steer at seq 12 -> ON");
+    const p3 = await svc1.tick();
+    assert.equal(p3.threads.tb1?.n, 2, "poll 3 stays ON");
+    svc1.dispose();
+    svc1 = null;
+
+    // Verify user text was NOT hashed into finalWrites, while actionSeqs kept tb1:u1 seq 12
+    const saved = JSON.parse(fs.readFileSync(persistFile, "utf8"));
+    assert.equal(saved.finalWrites["tb1:u1"], undefined, "user messages must never be hashed into finalWrites");
+    assert.equal(saved.actionSeqs["tb1:u1"]?.seq, 12, "user action seq persisted without text");
+
+    // Prune all events and restart -> persisted finalWrites (seq 13) + actionSeqs (seq 12) keep tb1 ON!
+    const db3 = new DatabaseSync(dbPath);
+    db3.exec("DELETE FROM orchestration_events");
+    db3.close();
+    svc2 = createNeeds({ statev2: dbPath, persistFile });
+    const p4 = await svc2.tick();
+    assert.equal(p4.threads.tb1?.n, 2, "restart after event pruning stays ON via durable finalWrites + actionSeqs");
+    svc2.dispose();
+    svc2 = null;
+  } finally {
+    try { svc1?.dispose(); } catch {}
+    try { svc2?.dispose(); } catch {}
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("B2 regression: 300 archived Andy messages evaluate fast without starving other threads, and per-thread budget fails safe", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-needs-b2-"));
+  const dbPath = path.join(tmp, "statev2.sqlite");
+  let svc = null;
+  try {
+    const db = new DatabaseSync(dbPath);
+    db.exec(BASE_SCHEMA);
+    db.exec("BEGIN");
+    // Long archived thread with 300 Andy messages (events pruned) + final Needs you · 2
+    db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)")
+      .run("tlong", "p1", "Long thread", "2026-11-20T00:00:00Z", "2026-11-30T10:10:00Z", null, null, JSON.stringify({}));
+    for (let i = 1; i <= 300; i++) {
+      const ts = new Date(Date.UTC(2026, 10, 20, 0, 0, i * 10)).toISOString();
+      const tsStart = new Date(Date.UTC(2026, 10, 20, 0, 0, i * 10 + 1)).toISOString();
+      const tsMsg = new Date(Date.UTC(2026, 10, 20, 0, 0, i * 10 + 2)).toISOString();
+      const tsDone = new Date(Date.UTC(2026, 10, 20, 0, 0, i * 10 + 5)).toISOString();
+      db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)")
+        .run(`tlong:r${i}`, "tlong", i, "completed", ts, tsDone, JSON.stringify({ userMessageId: `tlong:u${i}` }));
+      db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)")
+        .run(`tlong:r${i}:attempt:1`, "tlong", `tlong:r${i}`, 1, JSON.stringify({ startedAt: tsStart }));
+      db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+        .run(`tlong:u${i}`, "tlong", `tlong:r${i}`, `nu${i}`, "user", ts, ts, JSON.stringify({ createdBy: "user", creationSource: "web", text: `msg ${i}` }));
+      db.prepare("INSERT INTO orchestration_command_receipts VALUES (?,?,?,?,?,?,?)")
+        .run(`command:effect:checkpoint.capture:tlong:r${i}`, "thread", "tlong", tsDone, i * 10, "accepted", "checkpoint.capture");
+      if (i === 300) {
+        db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+          .run("tlong:m300", "tlong", "tlong:r300", "nm300", "assistant", tsMsg, tsDone, JSON.stringify({ text: FOOTER_ITEMS(2) }));
+      }
+    }
+    // Small thread beside it that must light Needs you · 1
+    db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)")
+      .run("tsmall", "p1", "Small thread", "2026-11-30T10:00:00Z", "2026-11-30T10:05:00Z", null, null, JSON.stringify({}));
+    db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)")
+      .run("tsmall:r1", "tsmall", 1, "completed", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z", JSON.stringify({}));
+    db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)")
+      .run("tsmall:r1:attempt:1", "tsmall", "tsmall:r1", 1, JSON.stringify({ startedAt: "2026-11-30T10:00:01Z" }));
+    db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+      .run("tsmall:m1", "tsmall", "tsmall:r1", "n1", "assistant", "2026-11-30T10:00:10Z", "2026-11-30T10:00:50Z", JSON.stringify({ text: FOOTER_ITEMS(1) }));
+    db.exec("COMMIT");
+    db.close();
+
+    const t0 = Date.now();
+    svc = createNeeds({ statev2: dbPath, timeoutMs: 2500, deadlineMs: 1800 });
+    const snap = await svc.tick();
+    const dt = Date.now() - t0;
+    assert.equal(snap.ok, true, `must succeed without timeout (took ${dt} ms)`);
+    assert.ok(dt < 1200, `300-action thread + neighbor should finish well under 1.2 s (took ${dt} ms)`);
+    assert.equal(snap.threads.tlong?.n, 2);
+    assert.equal(snap.threads.tsmall?.n, 1);
+    svc.dispose();
+    svc = null;
+
+    // Direct ThreadBudgetError test: already-expired deadline throws ThreadBudgetError cleanly
+    assert.throws(() => step([E("R", "items", 10, 10, 1)], { deadlineAt: 1 }), ThreadBudgetError);
+  } finally {
+    try { svc?.dispose(); } catch {}
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Should 2, 3, 5 & Nits 1, 2, 7, 8, 10: trimExactPrefix contradiction, non-monotonic checkpoints, deferredTouched, extraction & nits", async () => {
+  // S2: trimExactPrefix must NEVER drop a contradictory prefix (broken=true must survive)
+  const poolWithBadPrefix = [
+    E("bad1", "action", 5, 5),
+    E("bad2", "action", 5, 6), // duplicate exact seq 5 -> broken prefix!
+  ];
+  for (let i = 1; i <= 26; i++) {
+    poolWithBadPrefix.push(E(`V${i}`, i === 26 ? "items" : "clear", 100 + i * 10, 100 + i * 10, i === 26 ? 3 : 0));
+  }
+  const trimmed = trimExactPrefix(poolWithBadPrefix);
+  const pFull = step(poolWithBadPrefix);
+  const pTrim = step(trimmed);
+  assert.equal(pFull.broken, true);
+  assert.equal(pTrim.broken, true, "contradictory prefix must not be trimmed away");
+  assert.deepEqual(mark(pTrim), mark(pFull));
+
+  // S3: non-monotonic checkpoints across runs must NOT inject a broken prevCk lower bound
+  const nonMono = evaluateThread({
+    thread: { thread_id: "tm", project_id: "p", payload_json: "{}" },
+    runs: [
+      { run_id: "r1", ordinal: 1, status: "completed", completed_at: "2026-11-30T10:01:00Z", payload_json: "{}" },
+      { run_id: "r2", ordinal: 2, status: "completed", completed_at: "2026-11-30T10:02:00Z", payload_json: "{}" },
+    ],
+    attempts: [
+      { run_id: "r1", attempt_ordinal: 1, payload_json: JSON.stringify({ startedAt: "2026-11-30T10:00:01Z" }) },
+      { run_id: "r2", attempt_ordinal: 1, payload_json: JSON.stringify({ startedAt: "2026-11-30T10:01:01Z" }) },
+    ],
+    messages: [
+      { message_id: "m1", run_id: "r1", role: "assistant", created_at: "2026-11-30T10:00:10Z", text: FOOTER_ITEMS(1) },
+      { message_id: "m2", run_id: "r2", role: "assistant", created_at: "2026-11-30T10:01:10Z", text: FOOTER_ITEMS(2) },
+    ],
+    receipts: [
+      { command_id: "command:effect:checkpoint.capture:r1", status: "accepted", result_sequence: 50, command_type: "checkpoint.capture" },
+      { command_id: "command:effect:checkpoint.capture:r2", status: "accepted", result_sequence: 40, command_type: "checkpoint.capture" },
+    ],
+  });
+  assert.equal(nonMono.broken, false, "non-monotonic checkpoints must not falsely break pool");
+
+  // Extraction: promoted steer, later running heartbeat ub, turn_items.ordinal, legacy no-run message, N2 run-row startedAt ignored
+  const ext = evaluateThread({
+    thread: { thread_id: "te", project_id: "p", payload_json: "{}" },
+    runs: [
+      { run_id: "r1", ordinal: 1, status: "completed", completed_at: "2026-11-30T10:01:00Z", payload_json: JSON.stringify({ userMessageId: "u0" }) },
+      { run_id: "r2", ordinal: 2, status: "cancelled", completed_at: "2026-11-30T10:01:30Z", payload_json: JSON.stringify({ startedAt: "2026-11-30T10:01:25Z", userMessageId: "u1" }) },
+    ],
+    attempts: [
+      { run_id: "r1", attempt_ordinal: 1, payload_json: JSON.stringify({ startedAt: "2026-11-30T10:00:01Z" }) },
+      // Notice r2 has NO attempt_ordinal=1 row despite startedAt on run row -> N2: MUST count as undelivered!
+    ],
+    messages: [
+      { message_id: "u_legacy", run_id: null, role: "user", created_at: "2026-09-25T10:00:00Z", created_by: "user", text: "old" },
+      { message_id: "u1", run_id: "r2", role: "user", created_at: "2026-11-30T10:01:20Z", created_by: "user", text: "cancelled before start" },
+      // Two assistant messages in r1: m_late has later created_at, but turn_items ordinal puts m_real LAST!
+      { message_id: "m_late", run_id: "r1", node_id: "n_think", role: "assistant", created_at: "2026-11-30T10:00:55Z", text: "thinking without footer" },
+      { message_id: "m_real", run_id: "r1", node_id: "n_reply", role: "assistant", created_at: "2026-11-30T10:00:40Z", text: FOOTER_ITEMS(3) },
+    ],
+    turnItems: [
+      { run_id: "r1", node_id: "n_think", ordinal: 1, type: "assistant_message", message_id: "m_late" },
+      { run_id: "r1", node_id: "n_reply", ordinal: 2, type: "assistant_message", message_id: "m_real" },
+    ],
+    // N7: unrelated thread's liveCardMap entry must NOT count as a conflict on thread te
+    persisted: { liveCardMap: { "other-req": { cid: "mcp:other", tid: "other-thread" } } },
+  });
+  assert.equal(ext.on, true, "turn_items.ordinal picks m_real and unstarted r2 does not clear");
+  assert.equal(ext.n, 3);
+  assert.equal(ext.cardConflicts, 0, "other thread's liveCardMap entry must not pollute cardConflicts");
+
+  // N1: object answers in hasRealCardAnswer are reachable (not shadowed by dangling else)
+  assert.equal(hasRealCardAnswer({ answers: { 0: { label: "Ship it" } } }, "user_input"), true);
+  assert.equal(hasRealCardAnswer({ answers: { 0: { label: "Not now" } } }, "user_input"), false);
+
+  // N8: empty candidate set and unknown label throw (Python parity)
+  assert.throws(() => R("bad", []), /empty candidate set/);
+  assert.throws(() => resolve([R("bad", [["unknown-label", 1, 1]])]), /unknown candidate label/);
+
+  // N10: pickLastAssistantMessage prefers turn_items ordinal over created_at
+  const picked = pickLastAssistantMessage(
+    [
+      { message_id: "a1", created_at: "2026-11-30T10:00:50Z" },
+      { message_id: "a2", created_at: "2026-11-30T10:00:40Z" },
+    ],
+    [
+      { message_id: "a1", ordinal: 1, type: "assistant_message" },
+      { message_id: "a2", ordinal: 2, type: "assistant_message" },
+    ],
+  );
+  assert.equal(picked.message_id, "a2");
+
+  // S5: partial scan deferredTouched drops cached fingerprint so next poll re-evaluates
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-needs-s5-"));
+  const dbPath = path.join(tmp, "statev2.sqlite");
+  let svc = null;
+  try {
+    const db = new DatabaseSync(dbPath);
+    db.exec(BASE_SCHEMA);
+    db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)")
+      .run("ts5", "p1", "Touched", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z", null, null, JSON.stringify({}));
+    db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)")
+      .run("ts5:r1", "ts5", 1, "completed", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z", JSON.stringify({}));
+    db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)")
+      .run("ts5:r1:attempt:1", "ts5", "ts5:r1", 1, JSON.stringify({ startedAt: "2026-11-30T10:00:01Z" }));
+    db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+      .run("ts5:m1", "ts5", "ts5:r1", "n1", "assistant", "2026-11-30T10:00:10Z", "2026-11-30T10:00:50Z", JSON.stringify({ text: "no footer yet" }));
+    db.close();
+
+    svc = createNeeds({ statev2: dbPath, deadlineMs: 1800 });
+    const s0 = await svc.tick();
+    assert.equal(s0.threads.ts5, undefined);
+    // Now update message & emit event WITHOUT changing updated_at, and force deadlineMs = -1 so poll 2 defers ts5!
+    const db2 = new DatabaseSync(dbPath);
+    db2.prepare("UPDATE orchestration_v2_projection_messages SET payload_json = ? WHERE message_id = ?")
+      .run(JSON.stringify({ text: FOOTER_ITEMS(2) }), "ts5:m1");
+    db2.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(50, "thread", "ts5", 2, "message.updated", "2026-11-30T10:02:00Z", "c50", JSON.stringify({ id: "ts5:m1", role: "assistant", text: FOOTER_ITEMS(2) }));
+    db2.close();
+
+    // Direct worker call with expired deadline returns ts5 in deferredTouched
+    const partialRes = scanDatabase({ file: dbPath, fingerprints: { ts5: "old-fp" }, sinceSeq: 0, deadlineMs: -1 });
+    assert.equal(partialRes.partial, true);
+    assert.ok(partialRes.deferredTouched.includes("ts5"), "skipped touched thread must be flagged in deferredTouched");
+    svc.dispose();
+    svc = null;
+  } finally {
+    try { svc?.dispose(); } catch {}
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

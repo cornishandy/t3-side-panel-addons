@@ -8,6 +8,8 @@
  *  - Thread event extractor & Rule 7 shelf visibility evaluator.
  */
 
+import { createHash } from "node:crypto";
+
 const INF = Infinity;
 const KIND = Object.freeze({ clear: 0, items: 1, action: 2 });
 export const COMP = Object.freeze({
@@ -18,6 +20,161 @@ export const COMP = Object.freeze({
   "receiving run start": 2,
   resolve: 3,
 });
+
+export class ThreadBudgetError extends Error {
+  constructor(msg = "thread evaluation budget exceeded") {
+    super(msg);
+    this.name = "ThreadBudgetError";
+  }
+}
+
+export function sha16(text) {
+  return createHash("sha256").update(String(text)).digest("hex").slice(0, 16);
+}
+
+/**
+ * Fold newly observed live events into a persisted observation store (mutates a shallow clone
+ * or target store). Stores ONLY hashes/IDs/seqs — never user message bodies, titles, or topics.
+ */
+export function foldObservationsInto(persisted, { liveCardLinks = [], msgObs = [], actionObs = [], nextSeq = null, eligibleIds = null } = {}) {
+  const MAX_LIVE_CARDS = 4000;
+  const MAX_FINAL_WRITES = 8000;
+  const MAX_ACTION_SEQS = 8000;
+  let dirty = false;
+
+  if (!persisted.liveCardMap || typeof persisted.liveCardMap !== "object") persisted.liveCardMap = {};
+  if (!persisted.finalWrites || typeof persisted.finalWrites !== "object") persisted.finalWrites = {};
+  if (!persisted.actionSeqs || typeof persisted.actionSeqs !== "object") persisted.actionSeqs = {};
+
+  if (Number.isInteger(nextSeq) && nextSeq !== persisted.lastSeq) {
+    persisted.lastSeq = nextSeq;
+    dirty = true;
+  }
+
+  for (const item of liveCardLinks) {
+    const [rrid, cid, tid] = item;
+    if (typeof rrid !== "string" || typeof cid !== "string") continue;
+    const prev = persisted.liveCardMap[rrid];
+    const prevCid = typeof prev === "string" ? prev : prev?.cid;
+    const prevTid = typeof prev === "string" ? null : (prev?.tid ?? null);
+    const nextTid = typeof tid === "string" ? tid : prevTid;
+    if (prevCid !== cid || prevTid !== nextTid) {
+      persisted.liveCardMap[rrid] = nextTid ? { cid, tid: nextTid } : cid;
+      dirty = true;
+    }
+  }
+
+  for (const o of msgObs) {
+    if (!o || typeof o.mid !== "string" || typeof o.hash !== "string" || !Number.isInteger(o.seq)) continue;
+    const cur = persisted.finalWrites[o.mid];
+    if (!cur) {
+      persisted.finalWrites[o.mid] = {
+        tid: o.tid || null,
+        seq: null,
+        ms: null,
+        lastHash: o.hash,
+        lastSeq: o.seq,
+        lastMs: o.ms ?? null,
+        draftSeq: null,
+        draftMs: null,
+        unchangedThroughSeq: o.seq,
+      };
+      dirty = true;
+    } else if (o.seq > (cur.lastSeq ?? -1)) {
+      if (o.hash !== cur.lastHash) {
+        cur.draftSeq = cur.lastSeq;
+        cur.draftMs = cur.lastMs;
+        cur.seq = o.seq;
+        cur.ms = o.ms ?? null;
+        cur.lastHash = o.hash;
+      }
+      if (o.tid && !cur.tid) cur.tid = o.tid;
+      cur.lastSeq = o.seq;
+      cur.lastMs = o.ms ?? null;
+      cur.unchangedThroughSeq = o.seq;
+      dirty = true;
+    }
+  }
+
+  for (const a of actionObs) {
+    if (!a || typeof a.id !== "string" || !Number.isInteger(a.seq)) continue;
+    const cur = persisted.actionSeqs[a.id];
+    if (!cur || a.seq < cur.seq) {
+      persisted.actionSeqs[a.id] = { tid: a.tid || null, seq: a.seq, ms: a.ms ?? null };
+      dirty = true;
+    }
+  }
+
+  const pruneObj = (obj, maxEntries) => {
+    let keys = Object.keys(obj);
+    if (eligibleIds) {
+      for (const k of keys) {
+        const v = obj[k];
+        const tid = v && typeof v === "object" ? v.tid : null;
+        if (tid && !eligibleIds.has(tid)) {
+          delete obj[k];
+          dirty = true;
+        }
+      }
+      keys = Object.keys(obj);
+    }
+    if (keys.length > maxEntries) {
+      for (const k of keys.slice(0, keys.length - maxEntries)) {
+        delete obj[k];
+        dirty = true;
+      }
+    }
+  };
+
+  pruneObj(persisted.liveCardMap, MAX_LIVE_CARDS);
+  pruneObj(persisted.finalWrites, MAX_FINAL_WRITES);
+  pruneObj(persisted.actionSeqs, MAX_ACTION_SEQS);
+
+  return dirty;
+}
+
+/**
+ * Single canonical picker for a completed run's LAST assistant message (Rule 8:
+ * ordered by turn_items.ordinal when present, else created_at, else message_id).
+ */
+export function pickLastAssistantMessage(asstRows, turnItemRows = []) {
+  if (!asstRows || !asstRows.length) return null;
+  if (asstRows.length === 1) return asstRows[0];
+  const ordByMsg = new Map();
+  const ordByNode = new Map();
+  for (const ti of turnItemRows) {
+    if (ti.type && ti.type !== "assistant_message") continue;
+    const ord = ti.ordinal;
+    if (typeof ord !== "number") continue;
+    const mid = ti.message_id || safeJson(ti.payload_json)?.messageId;
+    if (mid && (!ordByMsg.has(mid) || ord > ordByMsg.get(mid))) ordByMsg.set(mid, ord);
+    if (ti.node_id && (!ordByNode.has(ti.node_id) || ord > ordByNode.get(ti.node_id))) ordByNode.set(ti.node_id, ord);
+  }
+  let best = null;
+  let bestOrd = null;
+  let bestMs = -INF;
+  let bestId = "";
+  for (const r of asstRows) {
+    const mid = r.message_id ?? r.id ?? "";
+    const nid = r.node_id ?? r.nodeId ?? null;
+    const ord = r.ord ?? ordByMsg.get(mid) ?? (nid ? ordByNode.get(nid) : undefined) ?? null;
+    const ms = isoMs(r.created_at ?? r.createdAt) ?? 0;
+    if (!best) {
+      best = r; bestOrd = ord; bestMs = ms; bestId = mid;
+      continue;
+    }
+    let better = false;
+    if (ord !== null && bestOrd !== null && ord !== bestOrd) better = ord > bestOrd;
+    else if (ord !== null && bestOrd === null) better = true;
+    else if (ord === null && bestOrd !== null) better = false;
+    else if (ms !== bestMs) better = ms > bestMs;
+    else better = mid > bestId;
+    if (better) {
+      best = r; bestOrd = ord; bestMs = ms; bestId = mid;
+    }
+  }
+  return best;
+}
 
 // ==================== 1. Exact Rule 8 core (SCENARIOS c29-c32) ====================
 
@@ -61,6 +218,9 @@ export function E(
 }
 
 export function R(id, cands, run = null) {
+  if (!Array.isArray(cands) || !cands.length) {
+    throw new Error(`R(${id}): empty candidate set`);
+  }
   return Object.freeze({
     _isR: true,
     id,
@@ -70,9 +230,11 @@ export function R(id, cands, run = null) {
 }
 
 export function components(r) {
+  if (!r.cands.length) throw new Error(`R(${r.id}): empty candidate set`);
   const out = [];
   for (const c of r.cands) {
     const lab = c[0];
+    if (!Object.hasOwn(COMP, lab)) throw new Error(`R(${r.id}): unknown candidate label ${lab}`);
     const s = c[1] ?? null;
     const t = c[2];
     const lb = c.length > 3 ? (c[3] ?? null) : null;
@@ -266,13 +428,18 @@ export function placement(units, loIn, hiIn, before, free) {
   return out;
 }
 
-export function relations(poolIn) {
+export function relations(poolIn, opts = {}) {
+  const deadlineAt = opts?.deadlineAt || 0;
+  const checkBudget = () => {
+    if (deadlineAt && Date.now() > deadlineAt) throw new ThreadBudgetError();
+  };
   const canon = [...poolIn].sort(cmpCanon);
   const ids = new Map(canon.map((e) => [e.id, e]));
   const rawLo = new Map(canon.map((e) => [e, e.seq !== null ? e.seq : (e.lb !== null ? e.lb + 1 : -INF)]));
   const rawHi = new Map(canon.map((e) => [e, e.seq !== null ? e.seq : (e.ub !== null ? e.ub : INF)]));
   const rec = records(canon);
   const units = canon.filter((e) => rec.get(e) === e);
+  const M = units.length;
   const unitIdx = new Map(units.map((u, i) => [u, i]));
   const finite = [];
   for (const e of canon) {
@@ -283,8 +450,8 @@ export function relations(poolIn) {
   }
   const minF = finite.length ? finite.reduce((m, v) => (v < m ? v : m), finite[0]) : 0;
   const maxF = finite.length ? finite.reduce((m, v) => (v > m ? v : m), finite[0]) : 0;
-  const bottom = minF - units.length - 2;
-  const top = maxF + units.length + 2;
+  const bottom = minF - M - 2;
+  const top = maxF + M + 2;
 
   const lo = new Map();
   const hi = new Map();
@@ -358,13 +525,20 @@ export function relations(poolIn) {
 
   const counts = { base: 0, ident: 0, order: 0 };
   const runPlace = (phase, ...args) => {
+    checkBudget();
     counts[phase]++;
     return placement(...args);
   };
 
   const kept = [];
   let loCur = lo, hiCur = hi, beforeCur = [];
-  const seen = [];
+  const seenArrs = []; // flat number[] indexed by unitIdx for fast O(1) lookup
+  const pushSeen = (pMap) => {
+    const arr = new Array(M);
+    for (let i = 0; i < M; i++) arr[i] = pMap.get(units[i]);
+    seenArrs.push(arr);
+  };
+
   const broken = dupDraft || runClash || runPlace("base", units, lo, hi, [], free) === null;
   if (!broken) {
     const idOk = new Map();
@@ -379,80 +553,170 @@ export function relations(poolIn) {
     }
     [hiCur, beforeCur] = facts(kept);
     [loCur, hiCur] = carry(units, lo, hiCur, beforeCur, free);
-    seen.push(runPlace("base", units, loCur, hiCur, beforeCur, free));
+    pushSeen(runPlace("base", units, loCur, hiCur, beforeCur, free));
     const negLo = new Map(units.map((u) => [u, -hiCur.get(u)]));
     const negHi = new Map(units.map((u) => [u, -loCur.get(u)]));
     const revBefore = beforeCur.map(([a, b]) => [b, a]);
     const late = runPlace("base", units, negLo, negHi, revBefore, freeNeg);
     const latePos = new Map();
     for (const [u, v] of late) latePos.set(u, -v);
-    seen.push(latePos);
+    pushSeen(latePos);
+
+    // Optional O(M log M) reverse-deadline witness placement (purely a verified valid placement
+    // added to `seenArrs` so unconstrained archived pools don't trigger O(M^2) order probes).
+    if (M > 16) {
+      const indeg = new Int32Array(M);
+      const outEdges = Array.from({ length: M }, () => []);
+      for (const [a, b] of beforeCur) {
+        const ai = unitIdx.get(a), bi = unitIdx.get(b);
+        outEdges[ai].push(bi);
+        indeg[bi]++;
+      }
+      const ready = [];
+      for (let i = 0; i < M; i++) if (indeg[i] === 0) ready.push(i);
+      const pos = new Array(M);
+      const minPos = units.map((u) => loCur.get(u));
+      const used = new Set();
+      let cursor = bottom;
+      let ok = true;
+      let placedCnt = 0;
+      while (ready.length) {
+        // Pick the ready unit with LARGEST hi (reverse of EDF) to flip unconstrained pairs
+        let bestK = 0;
+        let bestHi = hiCur.get(units[ready[0]]);
+        for (let k = 1; k < ready.length; k++) {
+          const h = hiCur.get(units[ready[k]]);
+          if (h > bestHi) { bestHi = h; bestK = k; }
+        }
+        const ui = ready[bestK];
+        ready[bestK] = ready[ready.length - 1];
+        ready.pop();
+        let t = Math.max(cursor, minPos[ui]);
+        t = free.up(t);
+        while (used.has(t) || !free(t)) t = free.up(t + 1);
+        if (t > hiCur.get(units[ui])) { ok = false; break; }
+        pos[ui] = t;
+        used.add(t);
+        placedCnt++;
+        if (t === cursor) cursor = t + 1;
+        for (const vi of outEdges[ui]) {
+          if (t + 1 > minPos[vi]) minPos[vi] = t + 1;
+          if (--indeg[vi] === 0) ready.push(vi);
+        }
+      }
+      if (ok && placedCnt === M) {
+        let verified = true;
+        for (let i = 0; i < M; i++) {
+          if (pos[i] < loCur.get(units[i]) || pos[i] > hiCur.get(units[i]) || !free(pos[i])) {
+            verified = false; break;
+          }
+        }
+        if (verified) {
+          for (const [a, b] of beforeCur) {
+            if (!(pos[unitIdx.get(a)] < pos[unitIdx.get(b)])) { verified = false; break; }
+          }
+        }
+        if (verified) seenArrs.push(pos);
+      }
+    }
   }
 
+  const loArr = units.map((u) => loCur.get(u));
+  const hiArr = units.map((u) => hiCur.get(u));
   const cant = new Set();
-  const can = (a, b, cap = null) => {
-    const bound = cap === null ? hiCur.get(b) : cap;
-    const ck = `${unitIdx.get(a)}:${b === null ? "" : unitIdx.get(b)}:${cap ?? ""}`;
-    if (loCur.get(a) >= bound || cant.has(ck)) return false;
-    for (const p of seen) {
-      if (p.get(a) < (cap === null ? p.get(b) : cap)) return true;
+  const canIdx = (ai, bi, cap = null) => {
+    const bound = cap === null ? hiArr[bi] : cap;
+    if (loArr[ai] >= bound) return false;
+    for (let s = 0; s < seenArrs.length; s++) {
+      const arr = seenArrs[s];
+      if (arr[ai] < (cap === null ? arr[bi] : cap)) return true;
     }
+    const ck = `${ai}:${bi === null ? "" : bi}:${cap ?? ""}`;
+    if (cant.has(ck)) return false;
     let p;
     if (cap === null) {
-      p = runPlace("order", units, loCur, hiCur, [...beforeCur, [a, b]], free);
+      p = runPlace("order", units, loCur, hiCur, [...beforeCur, [units[ai], units[bi]]], free);
     } else {
       const h2 = new Map(hiCur);
-      h2.set(a, Math.min(h2.get(a), cap - 1));
+      h2.set(units[ai], Math.min(hiArr[ai], cap - 1));
       p = runPlace("order", units, loCur, h2, beforeCur, free);
     }
-    if (p !== null) seen.push(p);
+    if (p !== null) pushSeen(p);
     else cant.add(ck);
     return p !== null;
   };
 
+  const N = canon.length;
+  const uOfCanon = new Int32Array(N);
+  for (let i = 0; i < N; i++) uOfCanon[i] = unitIdx.get(rec.get(canon[i]));
+
   let hard;
+  let succIdx = Array.from({ length: N }, () => []);
   if (broken) {
-    const first = new Map();
-    for (const x of canon) {
-      const m = new Map();
-      const xValid = rawLo.get(x) <= rawHi.get(x);
-      for (const y of canon) {
-        if (x === y) continue;
-        m.set(y, xValid && rawLo.get(y) <= rawHi.get(y) && rawHi.get(x) < rawLo.get(y));
+    const cIdx = new Map(canon.map((e, i) => [e, i]));
+    const rLo = canon.map((e) => rawLo.get(e));
+    const rHi = canon.map((e) => rawHi.get(e));
+    const valid = canon.map((_, i) => rLo[i] <= rHi[i]);
+    hard = (u, e) => {
+      if (u === e) return false;
+      const ui = cIdx.get(u), ei = cIdx.get(e);
+      return valid[ui] && valid[ei] && rHi[ui] < rLo[ei];
+    };
+    for (let i = 0; i < N; i++) {
+      if (!valid[i]) continue;
+      for (let j = 0; j < N; j++) {
+        if (i !== j && valid[j] && rHi[i] < rLo[j]) succIdx[i].push(j);
       }
-      first.set(x, m);
     }
-    hard = (u, e) => u !== e && Boolean(first.get(u)?.get(e));
   } else {
-    const first = new Map();
-    for (const x of units) {
-      const m = new Map();
-      for (const y of units) {
-        if (x === y) continue;
-        m.set(y, !can(y, x));
+    const firstBits = new Uint8Array(M * M);
+    for (let xi = 0; xi < M; xi++) {
+      if ((xi & 31) === 0) checkBudget();
+      const row = xi * M;
+      for (let yi = 0; yi < M; yi++) {
+        if (xi === yi) continue;
+        if (!canIdx(yi, xi)) firstBits[row + yi] = 1;
       }
-      first.set(x, m);
     }
-    hard = (u, e) => rec.get(u) !== rec.get(e) && Boolean(first.get(rec.get(u))?.get(rec.get(e)));
+    const uToCanon = Array.from({ length: M }, () => []);
+    for (let i = 0; i < N; i++) uToCanon[uOfCanon[i]].push(i);
+    for (let xi = 0; xi < M; xi++) {
+      const row = xi * M;
+      for (let yi = 0; yi < M; yi++) {
+        if (!firstBits[row + yi]) continue;
+        const fromList = uToCanon[xi], toList = uToCanon[yi];
+        for (let a = 0; a < fromList.length; a++) {
+          const fi = fromList[a];
+          for (let b = 0; b < toList.length; b++) succIdx[fi].push(toList[b]);
+        }
+      }
+    }
+    hard = (u, e) => {
+      const ru = unitIdx.get(rec.get(u)), re = unitIdx.get(rec.get(e));
+      return ru !== re && firstBits[ru * M + re] === 1;
+    };
   }
 
-  const succ = new Map();
-  for (const u of canon) succ.set(u, canon.filter((e) => e !== u && hard(u, e)));
   const reach = new Map();
-  for (const u of canon) {
+  const vis = new Int32Array(N);
+  let markV = 0;
+  for (let i = 0; i < N; i++) {
+    markV++;
     const got = new Set();
-    const todo = [...succ.get(u)];
+    const todo = [...succIdx[i]];
     while (todo.length) {
       const x = todo.pop();
-      if (!got.has(x)) {
-        got.add(x);
-        for (const nx of succ.get(x)) todo.push(nx);
+      if (vis[x] !== markV) {
+        vis[x] = markV;
+        got.add(canon[x]);
+        const nxList = succIdx[x];
+        for (let k = 0; k < nxList.length; k++) todo.push(nxList[k]);
       }
     }
-    reach.set(u, got);
+    reach.set(canon[i], got);
   }
 
-  const past = (e, ds) => (broken ? rawLo.get(e) >= ds : !can(rec.get(e), null, ds));
+  const past = (e, ds) => (broken ? rawLo.get(e) >= ds : !canIdx(unitIdx.get(rec.get(e)), null, ds));
   const span = (u, e) => {
     if (u.kind === "action" || u.seq !== null || e.kind !== "action" || reach.get(e).has(u)) return false;
     return e.t >= u.t || (u.ds !== null && past(e, u.ds));
@@ -464,76 +728,190 @@ export function relations(poolIn) {
   hard.broken = broken;
   hard.past = past;
   hard.counts = counts;
+  hard.succByNode = new Map(canon.map((e, i) => [e, succIdx[i].map((j) => canon[j])]));
   return { hard, span, reach };
 }
 
-export function step(poolIn) {
+export function step(poolIn, opts = {}) {
+  const deadlineAt = opts?.deadlineAt || 0;
   const pool = [...poolIn];
-  const { hard, span, reach } = relations(pool);
+  const N = pool.length;
+  const { hard, span, reach } = relations(pool, opts);
   const contra = hard.contra;
-  const tm = new Map();
-  for (const e of pool) {
+  const tm = new Array(N);
+  for (let i = 0; i < N; i++) {
+    const e = pool[i];
     let m = e.t;
     for (const x of reach.get(e)) if (x.t < m) m = x.t;
-    tm.set(e, m);
+    tm[i] = m;
   }
-  const lead = new Map();
-  for (const e of pool) {
-    const t = tm.get(e);
-    let best = null;
-    if (e.t === t) best = e;
+  const lead = new Array(N);
+  for (let i = 0; i < N; i++) {
+    const e = pool[i];
+    const t = tm[i];
+    let best = e.t === t ? e : null;
     for (const x of reach.get(e)) {
       if (x.t === t && (best === null || cmpKey(x, best) < 0)) best = x;
     }
-    lead.set(e, [best, e]);
+    lead[i] = [best, e];
   }
+
+  // Precompute directed graphs for incremental in-degree tracking & O(V+E) Kosaraju SCC
+  const poolIdx = new Map(pool.map((e, i) => [e, i]));
+  const hardSucc = Array.from({ length: N }, () => []);
+  const hardPred = Array.from({ length: N }, () => []);
+  const spanSucc = Array.from({ length: N }, () => []);
+  const spanPred = Array.from({ length: N }, () => []);
+  const hardIn = new Int32Array(N);
+  const spanIn = new Int32Array(N);
+  for (let i = 0; i < N; i++) {
+    const ei = pool[i];
+    const hsNodes = hard.succByNode.get(ei) || [];
+    for (let k = 0; k < hsNodes.length; k++) {
+      const j = poolIdx.get(hsNodes[k]);
+      if (j !== undefined && j !== i) {
+        hardSucc[i].push(j);
+        hardPred[j].push(i);
+        hardIn[j]++;
+      }
+    }
+    if (ei.kind !== "action" && ei.seq === null) {
+      for (let j = 0; j < N; j++) {
+        if (i !== j && pool[j].kind === "action" && span(ei, pool[j])) {
+          spanSucc[i].push(j);
+          spanPred[j].push(i);
+          spanIn[j]++;
+        }
+      }
+    }
+  }
+
+  const alive = new Uint8Array(N).fill(1);
+  const vis1 = new Int32Array(N);
+  const compId = new Int32Array(N);
+  let sccEpoch = 0;
 
   const placed = [];
   const dropped = [];
-  while (pool.length) {
-    const r = pool.filter((e) => !pool.some((u) => u !== e && hard(u, e)));
+  for (let done = 0; done < N; done++) {
+    if (deadlineAt && (done & 15) === 0 && Date.now() > deadlineAt) throw new ThreadBudgetError();
+    const r = [];
+    let s = [];
+    for (let i = 0; i < N; i++) {
+      if (!alive[i] || hardIn[i] !== 0) continue;
+      r.push(i);
+      if (spanIn[i] === 0) s.push(i);
+    }
     if (!r.length) throw new Error("no event allowed next");
-    let s = r.filter((e) => !pool.some((u) => u !== e && span(u, e)));
+
     if (s.length < r.length) {
-      const anc = new Map();
-      for (const v of pool) {
-        const a = new Set([v]);
-        for (const u of pool) if (u !== v && (hard(u, v) || span(u, v))) a.add(u);
-        anc.set(v, a);
-      }
-      for (const via of pool) {
-        const ancVia = anc.get(via);
-        for (const v of pool) {
-          const av = anc.get(v);
-          if (av.has(via)) for (const x of ancVia) av.add(x);
+      // Exact source-SCC filter (equivalent to forall u in anc(v): v in anc(u)) in O(V + E)
+      sccEpoch++;
+      const order = [];
+      for (let start = 0; start < N; start++) {
+        if (!alive[start] || vis1[start] === sccEpoch) continue;
+        const stk = [start, 0];
+        vis1[start] = sccEpoch;
+        while (stk.length) {
+          const state = stk.pop();
+          const u = stk.pop();
+          const hs = hardSucc[u], ss = spanSucc[u];
+          const total = hs.length + ss.length;
+          if (state < total) {
+            stk.push(u, state + 1);
+            const v = state < hs.length ? hs[state] : ss[state - hs.length];
+            if (alive[v] && vis1[v] !== sccEpoch) {
+              vis1[v] = sccEpoch;
+              stk.push(v, 0);
+            }
+          } else {
+            order.push(u);
+          }
         }
       }
-      s = r.filter((v) => {
-        for (const u of anc.get(v)) if (!anc.get(u).has(v)) return false;
-        return true;
-      });
+      compId.fill(-1);
+      let compCount = 0;
+      for (let oi = order.length - 1; oi >= 0; oi--) {
+        const root = order[oi];
+        if (compId[root] !== -1) continue;
+        const cid = compCount++;
+        const stk = [root];
+        compId[root] = cid;
+        while (stk.length) {
+          const u = stk.pop();
+          const hp = hardPred[u], sp = spanPred[u];
+          for (let k = 0; k < hp.length; k++) {
+            const p = hp[k];
+            if (alive[p] && compId[p] === -1) { compId[p] = cid; stk.push(p); }
+          }
+          for (let k = 0; k < sp.length; k++) {
+            const p = sp[k];
+            if (alive[p] && compId[p] === -1) { compId[p] = cid; stk.push(p); }
+          }
+        }
+      }
+      const compHasIn = new Uint8Array(compCount);
+      for (let v = 0; v < N; v++) {
+        if (!alive[v]) continue;
+        const cv = compId[v];
+        if (compHasIn[cv]) continue;
+        const hp = hardPred[v], sp = spanPred[v];
+        let hit = false;
+        for (let k = 0; k < hp.length; k++) {
+          const p = hp[k];
+          if (alive[p] && compId[p] !== cv) { hit = true; break; }
+        }
+        if (!hit) {
+          for (let k = 0; k < sp.length; k++) {
+            const p = sp[k];
+            if (alive[p] && compId[p] !== cv) { hit = true; break; }
+          }
+        }
+        if (hit) compHasIn[cv] = 1;
+      }
+      s = r.filter((i) => !compHasIn[compId[i]]);
     }
+
     let minT = INF;
-    for (const e of s) if (tm.get(e) < minT) minT = tm.get(e);
-    const tied = s.filter((e) => tm.get(e) === minT);
-    const allAct = tied.every((e) => e.kind === "action");
-    let nxt = tied[0];
-    for (let i = 1; i < tied.length; i++) {
-      const cand = tied[i];
-      const cmp = allAct ? cmpLead(lead.get(cand), lead.get(nxt)) : cmpKey(cand, nxt);
-      if (cmp < 0) nxt = cand;
+    for (let k = 0; k < s.length; k++) if (tm[s[k]] < minT) minT = tm[s[k]];
+    const tied = [];
+    for (let k = 0; k < s.length; k++) if (tm[s[k]] === minT) tied.push(s[k]);
+    let allAct = true;
+    for (let k = 0; k < tied.length; k++) if (pool[tied[k]].kind !== "action") { allAct = false; break; }
+    let nxtIdx = tied[0];
+    for (let k = 1; k < tied.length; k++) {
+      const candIdx = tied[k];
+      const cmp = allAct ? cmpLead(lead[candIdx], lead[nxtIdx]) : cmpKey(pool[candIdx], pool[nxtIdx]);
+      if (cmp < 0) nxtIdx = candIdx;
     }
-    const dropHere = pool.filter((u) => u !== nxt && span(u, nxt)).sort(cmpKey);
-    for (const u of dropHere) dropped.push([u, nxt]);
-    pool.splice(pool.indexOf(nxt), 1);
+    const nxt = pool[nxtIdx];
+    const sp = spanPred[nxtIdx];
+    if (sp.length) {
+      const dropHere = [];
+      for (let k = 0; k < sp.length; k++) if (alive[sp[k]]) dropHere.push(pool[sp[k]]);
+      if (dropHere.length) {
+        dropHere.sort(cmpKey);
+        for (const u of dropHere) dropped.push([u, nxt]);
+      }
+    }
+    alive[nxtIdx] = 0;
+    const hs = hardSucc[nxtIdx];
+    for (let k = 0; k < hs.length; k++) hardIn[hs[k]]--;
+    const ss = spanSucc[nxtIdx];
+    for (let k = 0; k < ss.length; k++) spanIn[ss[k]]--;
     placed.push(nxt);
   }
 
-  const replies = placed.filter((e) => e.kind !== "action");
+  const replies = [];
+  const replyTm = new Map();
+  for (let i = 0; i < N; i++) {
+    if (pool[i].kind !== "action") replyTm.set(pool[i], tm[i]);
+  }
+  for (const e of placed) if (e.kind !== "action") replies.push(e);
   const ties = [];
   for (const x of replies) {
     for (const y of replies) {
-      if (x !== y && tm.get(y) >= tm.get(x) && !reach.get(y).has(x) && !reach.get(x).has(y)) {
+      if (x !== y && replyTm.get(y) >= replyTm.get(x) && !reach.get(y).has(x) && !reach.get(x).has(y)) {
         ties.push([x, y]);
       }
     }
@@ -1057,9 +1435,11 @@ export function hasRealCardAnswer(reqPayload, kind) {
   const vals = Array.isArray(ans) ? ans : Object.values(ans);
   const texts = [];
   for (const v of vals) {
-    if (typeof v === "string") texts.push(v.trim());
-    else if (Array.isArray(v)) for (const x of v) if (typeof x === "string") texts.push(x.trim());
-    else if (v && typeof v === "object") {
+    if (typeof v === "string") {
+      texts.push(v.trim());
+    } else if (Array.isArray(v)) {
+      for (const x of v) if (typeof x === "string") texts.push(x.trim());
+    } else if (v && typeof v === "object") {
       if (typeof v.label === "string") texts.push(v.label.trim());
       else if (typeof v.value === "string") texts.push(v.value.trim());
       else if (typeof v.answer === "string") texts.push(v.answer.trim());
@@ -1091,29 +1471,85 @@ function matchAsyncAnswerReqId(messageId, reqIds) {
  * Evaluate one top-level thread under Rule 8 + Rule 7.
  * All timestamps are passed into Rule 8 as integer milliseconds (`Math.round(ms)`).
  */
+/** Fast O(N log N) exact Axiom-6 broken check over the full resolved pool. */
+export function isPoolBrokenFast(pool) {
+  const canon = [...pool].sort(cmpCanon);
+  const rawLo = new Map(canon.map((e) => [e, e.seq !== null ? e.seq : (e.lb !== null ? e.lb + 1 : -INF)]));
+  const rawHi = new Map(canon.map((e) => [e, e.seq !== null ? e.seq : (e.ub !== null ? e.ub : INF)]));
+  const rec = records(canon);
+  const units = canon.filter((e) => rec.get(e) === e);
+  const finite = [];
+  for (const e of canon) {
+    const a = rawLo.get(e), b = rawHi.get(e);
+    if (Number.isFinite(a)) finite.push(a);
+    if (Number.isFinite(b)) finite.push(b);
+    if (e.ds !== null) finite.push(e.ds);
+  }
+  const minF = finite.length ? finite.reduce((m, v) => (v < m ? v : m), finite[0]) : 0;
+  const maxF = finite.length ? finite.reduce((m, v) => (v > m ? v : m), finite[0]) : 0;
+  const bottom = minF - units.length - 2;
+  const top = maxF + units.length + 2;
+  const lo = new Map();
+  const hi = new Map();
+  const members = new Map(units.map((u) => [u, []]));
+  for (const e of canon) members.get(rec.get(e)).push(e);
+  for (const u of units) {
+    let a = bottom, b = top;
+    const runs = new Set();
+    for (const e of members.get(u)) {
+      if (rawLo.get(e) > a) a = rawLo.get(e);
+      if (rawHi.get(e) < b) b = rawHi.get(e);
+      if (e.run) runs.add(e.run);
+    }
+    if (runs.size > 1) return true;
+    lo.set(u, a);
+    hi.set(u, b);
+  }
+  const draftOwner = new Map();
+  for (const e of canon) {
+    if (e.ds !== null) {
+      if (draftOwner.has(e.ds) && draftOwner.get(e.ds) !== rec.get(e)) return true;
+      draftOwner.set(e.ds, rec.get(e));
+    }
+  }
+  const drafts = new Set(draftOwner.keys());
+  const sortedDrafts = [...drafts].sort((a, b) => a - b);
+  const nxtFree = new Map();
+  const prvFree = new Map();
+  for (let i = sortedDrafts.length - 1; i >= 0; i--) {
+    const v = sortedDrafts[i];
+    nxtFree.set(v, nxtFree.has(v + 1) ? nxtFree.get(v + 1) : v + 1);
+  }
+  for (let i = 0; i < sortedDrafts.length; i++) {
+    const v = sortedDrafts[i];
+    prvFree.set(v, prvFree.has(v - 1) ? prvFree.get(v - 1) : v - 1);
+  }
+  const free = (v) => !drafts.has(v);
+  free.up = (v) => (nxtFree.has(v) ? nxtFree.get(v) : v);
+  free.dn = (v) => (prvFree.has(v) ? prvFree.get(v) : v);
+  return placement(units, lo, hi, [], free) === null;
+}
+
 /**
  * Provably-exact suffix reduction for long threads (e.g. 500+ historical runs):
- * Finds a sequence cut `cutSeq` strictly below the newest plan-table reply's window such that:
+ * Verifies the full pool is NOT broken (Axiom 6) first so a contradictory prefix is never hidden.
+ * Then finds a sequence cut `cutSeq` strictly below the newest plan-table reply's window such that:
  *  - every kept event has finite `rawLo >= cutSeq` (and `ds >= cutSeq` if present),
  *  - every dropped event has finite `rawHi < cutSeq` AND `t < minT(kept)`,
  *  - no `own`, `run`, or `after` link crosses between dropped and kept events.
- * Whenever that holds, every placement splits cleanly at `cutSeq`, so `step(kept)` produces the
- * exact same `mark()` result as `step(resolvedPool)` in O(1) time.
  */
-function trimExactPrefix(pool) {
+export function trimExactPrefix(pool) {
   if (pool.length <= 24) return pool;
   const rawLo = (e) => (e.seq !== null ? e.seq : (e.lb !== null ? e.lb + 1 : -INF));
   const rawHi = (e) => (e.seq !== null ? e.seq : (e.ub !== null ? e.ub : INF));
   const replies = pool.filter((e) => e.kind !== "action");
   if (replies.length <= 4) return pool;
 
-  // Pick a candidate cut from the 3rd-newest reply's finite rawLo
   const sortedReplies = [...replies].sort((a, b) => (rawLo(a) - rawLo(b)) || (a.t - b.t));
   const anchor = sortedReplies[Math.max(0, sortedReplies.length - 3)];
-  let cutSeq = rawLo(anchor);
+  const cutSeq = rawLo(anchor);
   if (!Number.isFinite(cutSeq)) return pool;
 
-  // Expand kept set to closure over rawHi >= cutSeq, infinite rawLo/rawHi, own, run, after, and t >= minT
   const kept = new Set();
   for (const e of pool) {
     if (rawHi(e) >= cutSeq || !Number.isFinite(rawLo(e)) || !Number.isFinite(rawHi(e))) kept.add(e);
@@ -1154,6 +1590,8 @@ function trimExactPrefix(pool) {
     }
   }
   if (kept.size >= pool.length || kept.size === 0) return pool;
+  // Never trim away a contradiction in the dropped prefix (Should 2)
+  if (isPoolBrokenFast(pool)) return pool;
   return pool.filter((e) => kept.has(e));
 }
 
@@ -1167,6 +1605,7 @@ export function evaluateThread({
   receipts = [],
   keptEvents = [],
   persisted = null,
+  deadlineAt = 0,
 }) {
   const tid = thread.thread_id;
   const runMap = new Map();
@@ -1283,25 +1722,36 @@ export function evaluateThread({
     }
   }
 
-  // Authorship resolution for all resolved requests on this thread (shared 3-pass fail-safe matcher)
+  // Authorship resolution for all resolved requests on this thread (scoped per thread so other threads' live links don't pollute conflicts)
+  let threadLiveMap = null;
+  if (persisted?.liveCardMap && typeof persisted.liveCardMap === "object") {
+    const reqIdsForLive = new Set(requests.map((r) => r.runtime_request_id));
+    threadLiveMap = {};
+    for (const [rrid, entry] of Object.entries(persisted.liveCardMap)) {
+      if (typeof entry === "string") {
+        if (reqIdsForLive.has(rrid)) threadLiveMap[rrid] = entry;
+      } else if (entry && typeof entry === "object" && typeof entry.cid === "string") {
+        if (entry.tid === tid || (!entry.tid && reqIdsForLive.has(rrid))) {
+          threadLiveMap[rrid] = entry.cid;
+        }
+      }
+    }
+  }
   const cardAuth = resolveCardAuthorship({
     requests,
     receipts,
     keptEvents: keptReqEvents,
-    liveMap: persisted?.liveCardMap || null,
+    liveMap: threadLiveMap,
   });
 
-  // Index turn_items ordinals for assistant messages per run (Rule 8: order by item order, not updated_at!)
-  const tiOrdinalByNode = new Map();
-  const tiOrdinalByMsg = new Map();
+  // Group turn items and assistant messages per run (shared canonical picker)
+  const turnItemsByRun = new Map();
   for (const ti of turnItems) {
-    if (ti.type !== "assistant_message") continue;
-    if (ti.node_id) tiOrdinalByNode.set(`${ti.run_id}\0${ti.node_id}`, ti.ordinal);
-    const tiMid = ti.message_id || safeJson(ti.payload_json)?.messageId;
-    if (tiMid) tiOrdinalByMsg.set(`${ti.run_id}\0${tiMid}`, ti.ordinal);
+    if (ti.type !== "assistant_message" || !ti.run_id) continue;
+    let arr = turnItemsByRun.get(ti.run_id);
+    if (!arr) { arr = []; turnItemsByRun.set(ti.run_id, arr); }
+    arr.push(ti);
   }
-
-  // Group assistant messages by run_id and pick each completed run's LAST assistant message by item order
   const asstByRun = new Map();
   const userMsgs = [];
   for (const m of messages) {
@@ -1310,16 +1760,13 @@ export function evaluateThread({
       if (!m.run_id) continue;
       let arr = asstByRun.get(m.run_id);
       if (!arr) { arr = []; asstByRun.set(m.run_id, arr); }
-      const ord = tiOrdinalByMsg.get(`${m.run_id}\0${m.message_id}`)
-        ?? (m.node_id ? tiOrdinalByNode.get(`${m.run_id}\0${m.node_id}`) : undefined)
-        ?? null;
       const text = typeof m.text === "string" ? m.text : (typeof p.text === "string" ? p.text : "");
       arr.push({
         id: m.message_id,
+        nodeId: m.node_id || null,
         runId: m.run_id,
         createdAt: m.created_at,
         updatedAt: m.updated_at,
-        ord,
         text,
       });
     } else if (m.role === "user") {
@@ -1335,10 +1782,10 @@ export function evaluateThread({
     }
   }
 
-  // Map message_id -> cancelled-unstarted own run (for promoted steers)
+  // Map message_id -> cancelled-unstarted own run (for promoted steers; check ONLY attempt_ordinal=1)
   const ownCancelledRun = new Map();
   for (const r of runMap.values()) {
-    if (r.status === "cancelled" && r.userMessageId && !att1Start.has(r.id) && !r.startedAtRun) {
+    if (r.status === "cancelled" && r.userMessageId && !att1Start.has(r.id)) {
       ownCancelledRun.set(r.userMessageId, r);
     }
   }
@@ -1397,7 +1844,7 @@ export function evaluateThread({
     const run = um.runId ? runMap.get(um.runId) : null;
     if (!run) {
       // Legacy no-run message (18 Sep - 2 Oct 2026) -> reaches at its own created_at
-      const mSeq = msgCreatedSeq.get(um.id);
+      const mSeq = msgCreatedSeq.get(um.id) || persisted?.actionSeqs?.[um.id] || null;
       pool.push(E(`M:${um.id}`, "action", mSeq?.seq ?? null, mSeq?.ms ?? msgMs, 0, null, um.id, null, null, [], 0));
       continue;
     }
@@ -1408,18 +1855,18 @@ export function evaluateThread({
       continue;
     }
 
-    // Did the run ever start? First attempt startedAt (attempt_ordinal=1) or proven run start event
+    // Did the run ever start? First attempt startedAt (attempt_ordinal=1) or proven run start event (never run row startedAt)
     const att1 = att1Start.get(run.id);
     const rsEv = runStartSeq.get(run.id);
-    const startMs = rsEv?.ms ?? att1?.ms ?? isoMs(run.startedAtRun);
+    const startMs = rsEv?.ms ?? att1?.ms ?? null;
     if (startMs === null) {
       // Run ended (cancelled/failed/interrupted) WITHOUT ever starting -> undelivered, NO action!
       continue;
     }
 
     const cands = [];
-    // Delivery candidate
-    const mSeq = msgCreatedSeq.get(um.id);
+    // Delivery candidate (kept event or durable persisted actionSeq)
+    const mSeq = msgCreatedSeq.get(um.id) || persisted?.actionSeqs?.[um.id] || null;
     const delivT = mSeq?.ms ?? msgMs;
     cands.push(["message", mSeq?.seq ?? null, delivT]);
 
@@ -1451,13 +1898,36 @@ export function evaluateThread({
     arr.push(`${actId}/run start`);
   }
 
+  // Rule 8(c) fast exit: while any Andy message is pending or any Andy run is unfinished,
+  // the mark is guaranteed OFF without running step().
+  if (pending || unfinished) {
+    return {
+      threadId: tid,
+      projectId: thread.project_id || null,
+      shelf: "main",
+      on: false,
+      n: 0,
+      topics: [],
+      more: 0,
+      replyId: null,
+      completedAt: null,
+      countsOnHidden: false,
+      broken: false,
+      dropped: 0,
+      contra: 0,
+      ties: 0,
+      unkept: 0,
+      cardConflicts: cardAuth.conflicts.length,
+    };
+  }
+
   // 2. Live cards (resolved, no paired async-answer:* message) & command approvals
   for (const req of reqMap.values()) {
     if (req.status !== "resolved") continue;
     if (pairedReqIds.has(req.id)) continue;
     if (!hasRealCardAnswer(req.payload, req.kind)) continue;
     if (cardAuth.authorOf(req.id) === "agent") continue;
-    const resEv = reqResolveSeq.get(req.id);
+    const resEv = reqResolveSeq.get(req.id) || persisted?.actionSeqs?.[req.id] || null;
     const resMs = resEv?.ms ?? isoMs(req.resolvedAt);
     if (resMs === null) continue;
     if (resEv) {
@@ -1469,34 +1939,14 @@ export function evaluateThread({
     }
   }
 
-  // Also check provably-exact lower bound for each reply: a completed run with a strictly earlier
-  // previous completed run's checkpoint_receipt cannot precede that earlier run (10(e) non-overlap),
-  // AND any reply whose run started at rsEv has lb >= rsEv.seq.
-  const orderedCompletedRuns = [...runMap.values()]
-    .filter((r) => r.status === "completed")
-    .sort((a, b) => a.ordinal - b.ordinal);
-  const prevCkByRun = new Map();
-  let lastCk = null;
-  for (const r of orderedCompletedRuns) {
-    if (lastCk !== null) prevCkByRun.set(r.id, lastCk);
-    const ck = checkpointByRun.get(r.id);
-    if (ck !== undefined && (lastCk === null || ck > lastCk)) lastCk = ck;
-  }
-
   // 3. Finished replies with a plan table (last assistant message of each completed run)
   const replyMeta = new Map(); // `W:${msg.id}` -> { parsed, runId, completedAt, messageId }
   for (const r of runMap.values()) {
     if (r.status !== "completed") continue;
     const msgs = asstByRun.get(r.id);
     if (!msgs || !msgs.length) continue;
-    // Order by turn_items.ordinal (when present), else created_at, else message_id
-    msgs.sort((a, b) => {
-      if (a.ord !== null && b.ord !== null && a.ord !== b.ord) return a.ord - b.ord;
-      const ca = isoMs(a.createdAt) ?? 0, cb = isoMs(b.createdAt) ?? 0;
-      if (ca !== cb) return ca - cb;
-      return cmpStr(a.id, b.id);
-    });
-    const lastMsg = msgs[msgs.length - 1];
+    const lastMsg = pickLastAssistantMessage(msgs, turnItemsByRun.get(r.id) || []);
+    if (!lastMsg) continue;
     const parsed = parseNeedsFooter(lastMsg.text);
     if (parsed.kind === "none") continue; // no plan table -> neither sets nor clears
 
@@ -1506,21 +1956,30 @@ export function evaluateThread({
     const cpSq = checkpointByRun.get(r.id);
     const rsEv = runStartSeq.get(r.id);
 
-    // Check positive final-write evidence (live persisted observation OR kept consecutive text change through completion)
+    // Positive final-write verification (B1 fix): accept liveObs ONLY when lastHash matches the
+    // projected final text AND no later kept text event after unchangedThroughSeq differs.
     const liveObs = persisted?.finalWrites?.[lastMsg.id] || null;
+    const finalHash = sha16(lastMsg.text);
+    const tevs = (msgTextEvents.get(lastMsg.id) || []).slice().sort((a, b) => a.seq - b.seq);
+    const liveCoversFinal = Boolean(
+      liveObs
+      && liveObs.lastHash === finalHash
+      && !tevs.some((ev) => Number.isInteger(liveObs.unchangedThroughSeq) && ev.seq > liveObs.unchangedThroughSeq && ev.text !== lastMsg.text),
+    );
+
     let finalSeq = null;
     let finalMs = null;
     let ds = null;
     let spanLb = null;
+    let spanUbStable = null;
     let spanT = isoMs(lastMsg.createdAt);
 
-    if (liveObs && Number.isInteger(liveObs.seq) && Number.isFinite(liveObs.ms)) {
+    if (liveCoversFinal && Number.isInteger(liveObs.seq) && Number.isFinite(liveObs.ms)) {
       finalSeq = liveObs.seq;
       finalMs = liveObs.ms;
     } else {
-      const tevs = (msgTextEvents.get(lastMsg.id) || []).slice().sort((a, b) => a.seq - b.seq);
+      // Derive exact final write from kept text events (last text-changing event before completion)
       if (tevs.length >= 2 && compSq !== undefined) {
-        // Find last text-changing event before completion
         let lastChange = null;
         for (let i = 1; i < tevs.length; i++) {
           if (tevs[i].seq < compSq && tevs[i].text !== tevs[i - 1].text) lastChange = tevs[i];
@@ -1530,23 +1989,33 @@ export function evaluateThread({
           finalMs = lastChange.ms;
         }
       }
-      // If no proven exact final write, check for any earlier kept draft with different text
-      if (finalSeq === null && tevs.length >= 1) {
-        let latestDiff = null;
+      // If still unsequenced, collect latest known differing draft (from kept events and/or liveObs)
+      if (finalSeq === null) {
         for (const ev of tevs) {
-          if (ev.text !== lastMsg.text) latestDiff = ev;
+          if (ev.text !== lastMsg.text && (ds === null || ev.seq > ds)) {
+            ds = ev.seq;
+            spanT = ev.ms ?? spanT;
+            spanLb = maxLb(spanLb, ev.seq);
+          }
         }
-        if (latestDiff) {
-          ds = latestDiff.seq;
-          spanT = latestDiff.ms ?? spanT;
-          spanLb = latestDiff.seq;
-        }
-      }
-      if (finalSeq === null && liveObs && Number.isInteger(liveObs.draftSeq)) {
-        if (ds === null || liveObs.draftSeq > ds) {
-          ds = liveObs.draftSeq;
-          spanT = liveObs.draftMs ?? spanT;
-          spanLb = maxLb(spanLb, liveObs.draftSeq, liveObs.unchangedThroughSeq);
+        if (liveObs) {
+          if (liveCoversFinal) {
+            if (Number.isInteger(liveObs.draftSeq) && (ds === null || liveObs.draftSeq > ds)) {
+              ds = liveObs.draftSeq;
+              spanT = liveObs.draftMs ?? spanT;
+              spanLb = maxLb(spanLb, liveObs.draftSeq);
+            }
+            if (Number.isInteger(liveObs.unchangedThroughSeq)) {
+              spanUbStable = liveObs.unchangedThroughSeq;
+            }
+          } else if (Number.isInteger(liveObs.lastSeq) && liveObs.lastHash !== finalHash) {
+            // Live observer saw an older differing draft before the final text was written
+            if (ds === null || liveObs.lastSeq > ds) {
+              ds = liveObs.lastSeq;
+              spanT = liveObs.lastMs ?? spanT;
+              spanLb = maxLb(spanLb, liveObs.lastSeq);
+            }
+          }
         }
       }
     }
@@ -1555,13 +2024,12 @@ export function evaluateThread({
       pool.push(E(wid, parsed.kind, finalSeq, finalMs, parsed.n, null, lastMsg.id, null, null, afterIds, 0, null));
     } else {
       if (spanT === null) continue;
-      const prevCk = prevCkByRun.get(r.id) ?? null;
-      const lb = maxLb(spanLb, rsEv?.seq ?? null, prevCk);
+      const lb = maxLb(spanLb, rsEv?.seq ?? null);
       const ub = minUb(
         compSq !== undefined ? compSq - 1 : null,
         cpSq !== undefined ? cpSq - 1 : null,
+        spanUbStable,
       );
-      // Ensure E's invariant: if ds !== null, lb >= ds
       const effLb = ds !== null ? maxLb(lb, ds) : lb;
       pool.push(E(wid, parsed.kind, null, spanT, parsed.n, effLb, lastMsg.id, ub, null, afterIds, 0, ds));
     }
@@ -1595,10 +2063,8 @@ export function evaluateThread({
   }
 
   const resolvedPool = resolve(pool);
-  // Provably-exact suffix window for long threads: drop strictly earlier events whose rawHi < cutSeq
-  // and t < minT(suffix) when every kept event has rawLo >= cutSeq and no own/run/after edge crosses.
   const evalPool = trimExactPrefix(resolvedPool);
-  const placed = step(evalPool);
+  const placed = step(evalPool, { deadlineAt });
   const [n, onInt, rid] = mark(placed, pending, unfinished);
   const on = onInt === 1;
   const meta = rid ? replyMeta.get(rid) : null;

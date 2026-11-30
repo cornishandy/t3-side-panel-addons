@@ -4603,6 +4603,7 @@
         shelfTogglePressed = false;
         shelfExpandedAll[shelf] = !shelfExpandedAll[shelf];
         syncShelfLimits({ user: true });
+        decorateNeeds();
       },
     }, label, chev);
     return h("li", { [OWN]: `shelf-more-${shelf}`, class: "t3x-shelf-more list-none", hidden: true }, btn);
@@ -5382,7 +5383,8 @@
       node.style.setProperty("--cr", px(S && S.width ? L.right - S.left + 4 : 10));
       let mainH = L.height;
       if (li.hasAttribute("data-t3x-needs")) {
-        const lane = parseFloat(getComputedStyle(li).getPropertyValue("--t3x-needs-add")) || 22;
+        const baseLane = parseFloat(getComputedStyle(li).getPropertyValue("--t3x-needs-lane")) || 22;
+        const lane = baseLane + (li.hasAttribute("data-t3x-needs-card") ? 2 : 0);
         mainH = Math.max(0, L.height - lane);
       }
       node.style.setProperty("--cy", px(S && S.height ? S.top - L.top + S.height / 2 : mainH / 2));
@@ -5442,10 +5444,11 @@
   let needsData = null;
   let needsInflight = null;
   let needsSeq = 0;
-  let pendingNeedsScroll = null; // { threadId, at }
-  let pendingHeaderReveal = null; // { headerEl, shelf, targetIds: Set, at, loadsLeft }
+  let pendingNeedsScroll = null; // { threadId, replyId, at }
+  let pendingHeaderReveal = null; // { btn, shelf, targetIds: Set, at, loadsLeft, lastLoadAt }
   const needsBaseCache = new WeakMap(); // li -> { key, base, pb, card }
-  const needsCounts = { rows: 0, hdrs: 0 };
+  const needsCounts = { rows: 0, hdrs: 0, err: "none" };
+  const NEEDS_ERR_TOKENS = new Set(["none", "timeout", "read", "schema", "exit", "worker", "fetch", "err"]);
 
   function fetchNeeds() {
     if (disposed || !settings.needsYou || needsInflight) return needsInflight;
@@ -5456,12 +5459,21 @@
       .then((r) => (r.ok ? r.json() : null))
       .then(guarded("needs", (j) => {
         if (disposed) return;
-        needsData = j && typeof j === "object" && j.threads && typeof j.threads === "object"
-          ? { at: Date.now(), threads: j.threads, ok: j.ok !== false }
-          : null;
+        if (j && typeof j === "object" && j.ok !== false && j.threads && typeof j.threads === "object") {
+          needsData = { at: Date.now(), threads: j.threads, ok: true };
+          needsCounts.err = "none";
+        } else {
+          const code = typeof j?.error === "string" && NEEDS_ERR_TOKENS.has(j.error) ? j.error : "err";
+          needsCounts.err = code;
+          if (!j || j.ok === false) needsData = null;
+        }
         render();
       }), () => {
-        if (!disposed) needsData = null;
+        if (!disposed) {
+          needsData = null;
+          needsCounts.err = "fetch";
+          render();
+        }
       })
       .finally(() => {
         clearTimeout(kill);
@@ -5505,9 +5517,9 @@
   function addDescribedBy(row, id) {
     if (!row || !id) return;
     const prevAdded = row.dataset.t3xNeedsDesc;
-    if (prevAdded === id) return;
     let tokens = (row.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean);
-    if (prevAdded) tokens = tokens.filter((t) => t !== prevAdded);
+    if (prevAdded === id && tokens.includes(id)) return;
+    if (prevAdded && prevAdded !== id) tokens = tokens.filter((t) => t !== prevAdded);
     if (!tokens.includes(id)) tokens.push(id);
     row.setAttribute("aria-describedby", tokens.join(" "));
     row.dataset.t3xNeedsDesc = id;
@@ -5668,9 +5680,8 @@
           if (scroller && sr && btn?.isConnected) {
             const hr = btn.getBoundingClientRect();
             const needDown = r.bottom > sr.bottom ? (r.bottom - sr.bottom + 8) : 0;
-            const maxKeepHdr = Math.max(0, hr.top - sr.top);
             if (needDown > 0 && r.bottom - hr.top <= sr.height - 8) {
-              scroller.scrollBy({ top: Math.min(needDown, maxKeepHdr > 0 ? Math.max(needDown, 0) : needDown), behavior: "smooth" });
+              scroller.scrollBy({ top: needDown, behavior: "smooth" });
             } else {
               li.scrollIntoView({ block: "nearest", behavior: "smooth" });
             }
@@ -5732,7 +5743,8 @@
         }
       }
 
-      // Phase 2: apply marks, pills, accessible descriptions, and fit-based x inset
+      // Phase 2a (writes only): apply marks, pills, accessible descriptions
+      const placedRows = [];
       for (const { li, threadId } of targets) {
         const info = threads[threadId];
         if (!info || !info.n) continue;
@@ -5778,16 +5790,29 @@
         const aria = needsAriaLabel(info.n);
         if (entry.pill.getAttribute("aria-label") !== aria) entry.pill.setAttribute("aria-label", aria);
         addDescribedBy(row, entry.pill.id);
+        placedRows.push({ li, row, entry, base });
+        keep.add(li);
+      }
 
-        // Position x aligned with title's first letter, falling back to 10 px inset when it wouldn't fit
+      // Phase 2b (reads only): measure row, title, and pill geometry in one batched read pass (Should 8)
+      const xWrites = [];
+      for (const { li, row, entry, base } of placedRows) {
+        if (base.card) {
+          xWrites.push([li, 10]);
+          continue;
+        }
         const L = li.getBoundingClientRect();
         const title = row.querySelector(NEEDS_TITLE_SEL);
         const tr = title ? title.getBoundingClientRect() : null;
         const tx = tr && tr.width > 0 ? Math.round(tr.left - L.left) : 36;
         const pw = Math.ceil(entry.pill.getBoundingClientRect().width);
-        const x = base.card ? 10 : (tx + pw + 8 <= L.width ? tx : 10);
-        li.style.setProperty("--t3x-needs-x", `${x}px`);
-        keep.add(li);
+        xWrites.push([li, tx + pw + 8 <= L.width ? tx : 10]);
+      }
+
+      // Phase 2c (writes only): apply computed horizontal offsets
+      for (const [li, x] of xWrites) {
+        const px = `${x}px`;
+        if (li.style.getPropertyValue("--t3x-needs-x") !== px) li.style.setProperty("--t3x-needs-x", px);
       }
     }
 
@@ -9444,6 +9469,7 @@
     p.set("needsN", String(Object.keys(needsData?.threads ?? {}).length));
     p.set("needsRows", String(needsCounts.rows));
     p.set("needsHdrs", String(needsCounts.hdrs));
+    p.set("needsErr", needsCounts.err);
     p.set("fh", String(D.documentElement.hasAttribute("data-t3x-fh")));
     p.set("fb", String(D.documentElement.hasAttribute("data-t3x-fb")));
     p.set("fm", String(D.documentElement.hasAttribute("data-t3x-fm")));
