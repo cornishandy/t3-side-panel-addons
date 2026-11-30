@@ -710,13 +710,21 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       cardRow.setAttribute('data-sidebar-row', origSrow);
       cardRow.setAttribute('data-testid', origTid);
 
-      // R5 B6a: reusing the same <li> for a remote row with the same threadId cancels armed scroll on click, Enter, and Space
+      // R5 B6a & R8 B5: reusing the same <li> for a remote row with the same threadId cancels armed scroll on click, Enter, and Space
+      const waitPill = async (li) => {
+        for (let i = 0; i < 40; i++) {
+          const p = li.querySelector('[data-t3x="needs"]');
+          if (p) return p;
+          await new Promise(r => setTimeout(r, 25));
+        }
+        return li.querySelector('[data-t3x="needs"]');
+      };
       const reusedRemoteRes = [];
       for (const act of ['click', 'Enter', ' ']) {
-        const lateMsg = document.querySelector('[data-message-id="msg-card-2"]');
+        const lateMsg = document.querySelector('[data-message-id="msg-late-99"]');
         lateMsg?.remove();
         window.__lateScrolled = false;
-        cardLi.querySelector('[data-t3x="needs"]').click();
+        (await waitPill(cardLi)).click();
         await new Promise(r => setTimeout(r, 40));
         cardLi.setAttribute('data-thread-item', 'env-remote:thr-card');
         const remBtn = document.createElement('button');
@@ -732,7 +740,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
         remBtn.replaceWith(cardRow);
         const poke = document.createElement('span');
         document.getElementById('side').append(poke);
-        await new Promise(r => setTimeout(r, 150));
+        await waitPill(cardLi);
         poke.remove();
       }
 

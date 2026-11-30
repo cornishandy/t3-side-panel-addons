@@ -1611,12 +1611,20 @@ export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents
       candRecs.set(rrid, s);
     }
   }
+  const ambiguousMcpReqs = new Set();
+  const ambiguousUbReqs = new Set();
   for (const [cid, reqs] of [...candReqs.entries()].sort(([a], [b]) => cmpStr(a, b))) {
     if (reqs.size === 1) {
       const rrid = [...reqs][0];
       if (candRecs.get(rrid)?.size === 1) {
         bindings.set(rrid, [cid, "unique_time"]);
         recOwner.set(cid, rrid);
+      }
+    } else if (reqs.size > 1) {
+      for (const rrid of reqs) {
+        if (candRecs.get(rrid)?.size !== 1) continue;
+        if (cid.startsWith("mcp:")) ambiguousMcpReqs.add(rrid);
+        else if ((recInfo.get(cid)?.rs ?? null) !== null) ambiguousUbReqs.add(rrid);
       }
     }
   }
@@ -1638,6 +1646,8 @@ export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents
     conflictedReqs: [...conflictedReqs],
     conflictedRecs: [...conflictedRecs],
     conflictedPairs,
+    ambiguousMcpReqs,
+    ambiguousUbReqs,
     recInfo,
     reqOpenSeqs,
     authorOf(rrid) {
@@ -1947,8 +1957,8 @@ export function evaluateThread({
         }
       }
     } else if (ev.event_type === "runtime-request.updated") {
-      const rrid = p.id || p.requestId || null;
-      const st = p.status || null;
+      const rrid = (typeof p.id === "string" && p.id) ? p.id : ((typeof p.requestId === "string" && p.requestId) ? p.requestId : null);
+      const st = typeof p.status === "string" ? p.status : null;
       keptReqEvents.push({
         event_type: ev.event_type,
         aggregate_kind: aggKind,
@@ -2075,6 +2085,9 @@ export function evaluateThread({
   const pairedReqIds = new Set();
   let pending = false;
   let unfinished = false;
+  let hasAmbiguousMcpPass3 = false;
+  let hasUsedReceiptUb = false;
+  let hasAmbiguousUbPass3 = false;
 
   const minUb = (...vals) => {
     const nums = vals.filter((v) => Number.isInteger(v));
@@ -2105,6 +2118,9 @@ export function evaluateThread({
     if (pairedRid) {
       pairedReqIds.add(pairedRid);
       const req = reqMap.get(pairedRid);
+      if (req && hasRealCardAnswer(req.payload, req.kind) && cardAuth.ambiguousMcpReqs.has(pairedRid)) {
+        hasAmbiguousMcpPass3 = true;
+      }
       if (req && (!hasRealCardAnswer(req.payload, req.kind) || cardAuth.authorOf(pairedRid) === "agent")) {
         continue;
       }
@@ -2194,6 +2210,9 @@ export function evaluateThread({
       quarantinedCardReqs: cardAuth.conflictedReqs,
       quarantinedCardRecs: cardAuth.conflictedRecs,
       quarantinedCardPairs: cardAuth.conflictedPairs,
+      hasAmbiguousMcpPass3,
+      hasUsedReceiptUb: false,
+      hasAmbiguousUbPass3: false,
     };
   }
 
@@ -2202,6 +2221,7 @@ export function evaluateThread({
     if (req.status !== "resolved") continue;
     if (pairedReqIds.has(req.id)) continue;
     if (!hasRealCardAnswer(req.payload, req.kind)) continue;
+    if (cardAuth.ambiguousMcpReqs.has(req.id)) hasAmbiguousMcpPass3 = true;
     if (cardAuth.authorOf(req.id) === "agent") continue;
     const resEv = reqResolveSeq.get(req.id) || ownActionSeq(req.id);
     const resMs = resEv?.ms ?? isoMs(req.resolvedAt);
@@ -2211,6 +2231,8 @@ export function evaluateThread({
     } else {
       const lb = reqOpenSeq.get(req.id) ?? null;
       const ub = cardAuth.receiptSeqOf(req.id);
+      if (ub !== null) hasUsedReceiptUb = true;
+      if (cardAuth.ambiguousUbReqs.has(req.id)) hasAmbiguousUbPass3 = true;
       pool.push(E(`C:${req.id}`, "action", null, resMs, 0, lb, req.id, ub, null, [], 3));
     }
   }
@@ -2360,6 +2382,9 @@ export function evaluateThread({
       quarantinedCardReqs: cardAuth.conflictedReqs,
       quarantinedCardRecs: cardAuth.conflictedRecs,
       quarantinedCardPairs: cardAuth.conflictedPairs,
+      hasAmbiguousMcpPass3: false,
+      hasUsedReceiptUb: false,
+      hasAmbiguousUbPass3: false,
     };
   }
 
@@ -2407,5 +2432,8 @@ export function evaluateThread({
     quarantinedCardReqs: cardAuth.conflictedReqs,
     quarantinedCardRecs: cardAuth.conflictedRecs,
     quarantinedCardPairs: cardAuth.conflictedPairs,
+    hasAmbiguousMcpPass3,
+    hasUsedReceiptUb,
+    hasAmbiguousUbPass3,
   };
 }

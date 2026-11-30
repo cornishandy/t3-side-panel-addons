@@ -1634,6 +1634,109 @@ test("Astra R5 gate regressions (B1 cross-stream foreign resolve, B2 deferred st
         svc.dispose();
       }
     }
+
+    // ---- R8 B1: Pass-3 receipt ambiguity runs cross-thread audit on cold start (unrelated & null cid) ----
+    for (const cid of ["unrelated", null]) {
+      const { dbPath, db } = mkBase(`r8b1-${String(cid)}`);
+      db.prepare("INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?,?,?,?,?,?,?)").run(
+        "Q2", "A", "user_input", "resolved", ts(4), ts(30), JSON.stringify({ decision: "cancel" }),
+      );
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(
+        31, "thread", "B", 0, "runtime-request.updated", ts(30), cid, JSON.stringify({ id: "Q2", status: "resolved" }),
+      );
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(
+        4050, "thread", "pad", 0, "other", ts(40), null, "{}",
+      );
+      db.close();
+      const cold = scanDatabase({ file: dbPath });
+      const warm = scanDatabase({ file: dbPath, sinceSeq: 0 });
+      assert.equal(cold.ok, true);
+      assert.equal(warm.ok, true);
+      assert.equal(cold.updates.A?.n, 1, `R8 B1 cold (${String(cid)}): quarantining Q2 binds Q -> mcp:ans`);
+      assert.equal(warm.updates.A?.n, 1, `R8 B1 warm (${String(cid)}): matches cold`);
+    }
+
+    // ---- R8 B2: Empty-string id falls back to requestId in SQL projections (unrelated & null cid) ----
+    for (const cid of ["unrelated", null]) {
+      const { dbPath, db } = mkBase(`r8b2-${String(cid)}`);
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(
+        31, "thread", "B", 0, "runtime-request.updated", ts(30), cid, JSON.stringify({ id: "", requestId: "Q", status: "resolved" }),
+      );
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(
+        4050, "thread", "pad", 0, "other", ts(40), null, "{}",
+      );
+      db.close();
+      const cold = scanDatabase({ file: dbPath });
+      const warm = scanDatabase({ file: dbPath, sinceSeq: 0 });
+      assert.equal(cold.ok, true);
+      assert.equal(warm.ok, true);
+      assert.equal(cold.updates.A, null, `R8 B2 cold (${String(cid)}): empty id falls back to requestId Q`);
+      assert.equal(warm.updates.A, null, `R8 B2 warm (${String(cid)}): matches cold`);
+    }
+
+    // ---- R8 B3: Incremental startup burst of 1,200 x 256 KB rows stays within 160 ms per poll ----
+    {
+      const { dbPath, db } = mkBase("r8b3-startup");
+      db.exec("CREATE INDEX idx_win ON orchestration_events(aggregate_kind, stream_id, sequence); DELETE FROM orchestration_command_receipts; DELETE FROM orchestration_v2_projection_runtime_requests; BEGIN");
+      const ins = db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)");
+      const blob = JSON.stringify({ type: "tool_call", out: "x".repeat(256 * 1024) });
+      let seq = 100;
+      for (let i = 0; i < 1200; i++, seq++) {
+        ins.run(seq, "thread", "A", i + 3, "turn-item.updated", ts(30), null, blob);
+      }
+      ins.run(seq + 9999, "thread", "pad", 0, "noop", ts(30), null, "{}");
+      db.exec("COMMIT");
+      db.close();
+      let since = 0, fps = {}, done = false, finalCount = null;
+      for (let i = 0; i < 18; i++) {
+        const t0 = performance.now();
+        const r = scanDatabase({ file: dbPath, sinceSeq: since, fingerprints: fps, deadlineMs: 160 });
+        const wall = performance.now() - t0;
+        assert.equal(r.ok, true);
+        assert.ok(r.stats.ms <= 160 && wall <= 220, `R8 B3 poll ${i + 1} exceeded budget: worker=${r.stats.ms}ms wall=${Math.round(wall)}ms`);
+        since = r.nextSeq;
+        fps = r.fingerprints;
+        if (r.stats.evaluated > 0 && Object.hasOwn(r.updates, "A")) {
+          done = true;
+          finalCount = r.updates.A?.n ?? 0;
+          break;
+        }
+      }
+      assert.equal(done, true, "R8 B3: converged within 18 polls");
+      assert.equal(finalCount, 1, "R8 B3: preserved Needs you count");
+    }
+
+    // ---- R8 B4: Foreign-aggregate 1,100 x 180 KB burst uses resumable cache & converges in <= 5 polls ----
+    {
+      const { dbPath, db } = mkBase("r8b4-foreign");
+      db.exec("CREATE INDEX idx_win ON orchestration_events(aggregate_kind, stream_id, sequence); CREATE INDEX idx_cid ON orchestration_events(command_id, sequence); BEGIN");
+      const ins = db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)");
+      const blob = JSON.stringify({ id: "foreign", status: "pending", body: "x".repeat(180 * 1024) });
+      let seq = 100;
+      for (let i = 0; i < 1100; i++, seq++) {
+        ins.run(seq, "project", "B", i + 3, "runtime-request.updated", ts(30), `x${String(i).padStart(5, "0")}`, blob);
+      }
+      ins.run(seq + 9999, "thread", "pad", 0, "noop", ts(30), null, "{}");
+      db.exec("COMMIT");
+      db.close();
+      let since = seq + 9999, fps = {}, done = false, finalCount = null;
+      for (let i = 0; i < 5; i++) {
+        const t0 = performance.now();
+        const r = scanDatabase({ file: dbPath, sinceSeq: since, fingerprints: fps, deadlineMs: 160 });
+        const wall = performance.now() - t0;
+        assert.equal(r.ok, true);
+        assert.ok(r.stats.ms <= 160 && wall <= 220, `R8 B4 poll ${i + 1} exceeded budget: worker=${r.stats.ms}ms wall=${Math.round(wall)}ms`);
+        since = r.nextSeq;
+        fps = r.fingerprints;
+        if (r.stats.evaluated > 0 && Object.hasOwn(r.updates, "A")) {
+          done = true;
+          finalCount = r.updates.A?.n ?? 0;
+          break;
+        }
+      }
+      assert.equal(done, true, "R8 B4: converged within 5 polls");
+      assert.equal(finalCount, 1, "R8 B4: preserved Needs you count");
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
