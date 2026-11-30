@@ -5447,8 +5447,9 @@
   let pendingNeedsScroll = null; // { threadId, replyId, at }
   let pendingHeaderReveal = null; // { btn, shelf, targetIds: Set, at, loadsLeft, lastLoadAt }
   const needsBaseCache = new WeakMap(); // li -> { key, base, pb, card }
-  const needsCounts = { rows: 0, hdrs: 0, err: "none" };
+  const needsCounts = { rows: 0, hdrs: 0, err: "none", budget: 0 };
   const NEEDS_ERR_TOKENS = new Set(["none", "timeout", "read", "schema", "exit", "worker", "fetch", "err"]);
+  const NEEDS_STALE_HOLD_MS = 60e3; // keep last good snapshot through a single transient busy-DB poll, then clear
 
   function fetchNeeds() {
     if (disposed || !settings.needsYou || needsInflight) return needsInflight;
@@ -5459,19 +5460,23 @@
       .then((r) => (r.ok ? r.json() : null))
       .then(guarded("needs", (j) => {
         if (disposed) return;
+        const now = Date.now();
         if (j && typeof j === "object" && j.ok !== false && j.threads && typeof j.threads === "object") {
-          needsData = { at: Date.now(), threads: j.threads, ok: true };
+          needsData = { at: Number.isFinite(j.asOf) ? j.asOf : now, threads: j.threads, ok: true };
           needsCounts.err = "none";
+          needsCounts.budget = Number(j.stats?.budgetSkipped) || 0;
         } else {
           const code = typeof j?.error === "string" && NEEDS_ERR_TOKENS.has(j.error) ? j.error : "err";
           needsCounts.err = code;
-          if (!j || j.ok === false) needsData = null;
+          const asOf = Number.isFinite(j?.asOf) ? j.asOf : (needsData?.at ?? 0);
+          const freshEnough = Boolean(j && j.threads && typeof j.threads === "object" && asOf > 0 && now - asOf <= NEEDS_STALE_HOLD_MS);
+          needsData = freshEnough ? { at: asOf, threads: j.threads, ok: false } : null;
         }
         render();
       }), () => {
         if (!disposed) {
-          needsData = null;
           needsCounts.err = "fetch";
+          if (!needsData || Date.now() - needsData.at > NEEDS_STALE_HOLD_MS) needsData = null;
           render();
         }
       })
@@ -9470,6 +9475,7 @@
     p.set("needsRows", String(needsCounts.rows));
     p.set("needsHdrs", String(needsCounts.hdrs));
     p.set("needsErr", needsCounts.err);
+    p.set("needsBudget", String(needsCounts.budget));
     p.set("fh", String(D.documentElement.hasAttribute("data-t3x-fh")));
     p.set("fb", String(D.documentElement.hasAttribute("data-t3x-fb")));
     p.set("fm", String(D.documentElement.hasAttribute("data-t3x-fm")));

@@ -612,6 +612,27 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       return window.__olderRevealed;
     })()`);
     assert.equal(revealRes, true, "opening header carrying pill reveals first counted hidden thread");
+
+    // 8. S-C: transient ok:false with fresh asOf (<60s) holds pills steady (no flash); stale asOf (>60s) clears pills
+    needsPayload = { ...needsPayload, ok: false, error: "timeout", asOf: Date.now() - 5000 };
+    const transientHold = await ev(`(async () => {
+      document.querySelector('button[role="switch"][data-focus="sw-needsYou"]').click(); // off
+      await new Promise(r => setTimeout(r, 60));
+      document.querySelector('button[role="switch"][data-focus="sw-needsYou"]').click(); // triggers fresh /needs fetch
+      await new Promise(r => setTimeout(r, 150));
+      return document.querySelectorAll('[data-t3x="needs"]').length;
+    })()`);
+    assert.ok(transientHold >= 1, `fresh transient ok:false holds last good pills steady (got ${transientHold})`);
+
+    needsPayload = { ...needsPayload, ok: false, error: "timeout", asOf: Date.now() - 90_000 };
+    const staleClear = await ev(`(async () => {
+      document.querySelector('button[role="switch"][data-focus="sw-needsYou"]').click(); // off
+      await new Promise(r => setTimeout(r, 60));
+      document.querySelector('button[role="switch"][data-focus="sw-needsYou"]').click(); // triggers stale /needs fetch
+      await new Promise(r => setTimeout(r, 150));
+      return document.querySelectorAll('[data-t3x="needs"]').length;
+    })()`);
+    assert.equal(staleClear, 0, "stale ok:false (>60s) clears pills cleanly");
   } finally {
     clearTimeout(timer);
     try { ws?.close(); } catch {}

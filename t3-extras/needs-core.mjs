@@ -36,7 +36,7 @@ export function sha16(text) {
  * Fold newly observed live events into a persisted observation store (mutates a shallow clone
  * or target store). Stores ONLY hashes/IDs/seqs — never user message bodies, titles, or topics.
  */
-export function foldObservationsInto(persisted, { liveCardLinks = [], msgObs = [], actionObs = [], nextSeq = null, eligibleIds = null } = {}) {
+export function foldObservationsInto(persisted, { liveCardLinks = [], msgObs = [], actionObs = [], nextSeq = null, hadGap = false, eligibleIds = null } = {}) {
   const MAX_LIVE_CARDS = 4000;
   const MAX_FINAL_WRITES = 8000;
   const MAX_ACTION_SEQS = 8000;
@@ -45,6 +45,15 @@ export function foldObservationsInto(persisted, { liveCardLinks = [], msgObs = [
   if (!persisted.liveCardMap || typeof persisted.liveCardMap !== "object") persisted.liveCardMap = {};
   if (!persisted.finalWrites || typeof persisted.finalWrites !== "object") persisted.finalWrites = {};
   if (!persisted.actionSeqs || typeof persisted.actionSeqs !== "object") persisted.actionSeqs = {};
+
+  if (hadGap) {
+    for (const cur of Object.values(persisted.finalWrites)) {
+      if (cur && typeof cur === "object" && !cur.gap) {
+        cur.gap = true;
+        dirty = true;
+      }
+    }
+  }
 
   if (Number.isInteger(nextSeq) && nextSeq !== persisted.lastSeq) {
     persisted.lastSeq = nextSeq;
@@ -78,10 +87,22 @@ export function foldObservationsInto(persisted, { liveCardLinks = [], msgObs = [
         draftSeq: null,
         draftMs: null,
         unchangedThroughSeq: o.seq,
+        gap: false,
       };
       dirty = true;
     } else if (o.seq > (cur.lastSeq ?? -1)) {
-      if (o.hash !== cur.lastHash) {
+      if (cur.gap) {
+        // An event-pruning gap occurred between cur.lastSeq and o.seq: cannot claim o.seq as the
+        // first write of o.hash, so clear exact seq and start a fresh post-gap baseline.
+        if (o.hash !== cur.lastHash) {
+          cur.draftSeq = cur.lastSeq;
+          cur.draftMs = cur.lastMs;
+        }
+        cur.seq = null;
+        cur.ms = null;
+        cur.lastHash = o.hash;
+        cur.gap = false;
+      } else if (o.hash !== cur.lastHash) {
         cur.draftSeq = cur.lastSeq;
         cur.draftMs = cur.lastMs;
         cur.seq = o.seq;
@@ -355,12 +376,13 @@ class MinHeap {
   }
 }
 
-export function carry(units, loIn, hiIn, before, free) {
+export function carry(units, loIn, hiIn, before, free, checkBudget = null) {
   const lo = new Map(loIn);
   const hi = new Map(hiIn);
   const up = free.up || null;
   const dn = free.dn || null;
   for (let iter = 0; iter < units.length + 2; iter++) {
+    if (checkBudget) checkBudget();
     let moved = false;
     for (const u of units) {
       let a = lo.get(u), b = hi.get(u);
@@ -391,8 +413,8 @@ export function carry(units, loIn, hiIn, before, free) {
   return null;
 }
 
-export function placement(units, loIn, hiIn, before, free) {
-  const got = carry(units, loIn, hiIn, before, free);
+export function placement(units, loIn, hiIn, before, free, checkBudget = null) {
+  const got = carry(units, loIn, hiIn, before, free, checkBudget);
   if (got === null) return null;
   const [lo, hi] = got;
   const up = free.up || null;
@@ -402,7 +424,9 @@ export function placement(units, loIn, hiIn, before, free) {
   const out = new Map();
   let i = 0;
   let t = null;
+  let steps = 0;
   while (i < todo.length || heap.size > 0) {
+    if (checkBudget && (++steps & 511) === 0) checkBudget();
     if (heap.size === 0) {
       t = t === null ? lo.get(todo[i]) : Math.max(t, lo.get(todo[i]));
     }
@@ -527,7 +551,7 @@ export function relations(poolIn, opts = {}) {
   const runPlace = (phase, ...args) => {
     checkBudget();
     counts[phase]++;
-    return placement(...args);
+    return placement(...args, checkBudget);
   };
 
   const kept = [];
@@ -562,9 +586,10 @@ export function relations(poolIn, opts = {}) {
     for (const [u, v] of late) latePos.set(u, -v);
     pushSeen(latePos);
 
-    // Optional O(M log M) reverse-deadline witness placement (purely a verified valid placement
+    // Optional true O(M log M) reverse-deadline witness placement (purely a verified valid placement
     // added to `seenArrs` so unconstrained archived pools don't trigger O(M^2) order probes).
     if (M > 16) {
+      const hiPre = units.map((u) => hiCur.get(u));
       const indeg = new Int32Array(M);
       const outEdges = Array.from({ length: M }, () => []);
       for (const [a, b] of beforeCur) {
@@ -572,42 +597,36 @@ export function relations(poolIn, opts = {}) {
         outEdges[ai].push(bi);
         indeg[bi]++;
       }
-      const ready = [];
-      for (let i = 0; i < M; i++) if (indeg[i] === 0) ready.push(i);
+      const ready = new MinHeap();
+      for (let i = 0; i < M; i++) if (indeg[i] === 0) ready.push([-hiPre[i], i, i]);
       const pos = new Array(M);
       const minPos = units.map((u) => loCur.get(u));
       const used = new Set();
       let cursor = bottom;
       let ok = true;
       let placedCnt = 0;
-      while (ready.length) {
-        // Pick the ready unit with LARGEST hi (reverse of EDF) to flip unconstrained pairs
-        let bestK = 0;
-        let bestHi = hiCur.get(units[ready[0]]);
-        for (let k = 1; k < ready.length; k++) {
-          const h = hiCur.get(units[ready[k]]);
-          if (h > bestHi) { bestHi = h; bestK = k; }
-        }
-        const ui = ready[bestK];
-        ready[bestK] = ready[ready.length - 1];
-        ready.pop();
+      while (ready.size) {
+        if ((placedCnt & 63) === 0) checkBudget();
+        const [, , ui] = ready.pop();
         let t = Math.max(cursor, minPos[ui]);
         t = free.up(t);
         while (used.has(t) || !free(t)) t = free.up(t + 1);
-        if (t > hiCur.get(units[ui])) { ok = false; break; }
+        if (t > hiPre[ui]) { ok = false; break; }
         pos[ui] = t;
         used.add(t);
         placedCnt++;
         if (t === cursor) cursor = t + 1;
-        for (const vi of outEdges[ui]) {
+        const oe = outEdges[ui];
+        for (let k = 0; k < oe.length; k++) {
+          const vi = oe[k];
           if (t + 1 > minPos[vi]) minPos[vi] = t + 1;
-          if (--indeg[vi] === 0) ready.push(vi);
+          if (--indeg[vi] === 0) ready.push([-hiPre[vi], vi, vi]);
         }
       }
       if (ok && placedCnt === M) {
         let verified = true;
         for (let i = 0; i < M; i++) {
-          if (pos[i] < loCur.get(units[i]) || pos[i] > hiCur.get(units[i]) || !free(pos[i])) {
+          if (pos[i] < loCur.get(units[i]) || pos[i] > hiPre[i] || !free(pos[i])) {
             verified = false; break;
           }
         }
@@ -663,6 +682,7 @@ export function relations(poolIn, opts = {}) {
       return valid[ui] && valid[ei] && rHi[ui] < rLo[ei];
     };
     for (let i = 0; i < N; i++) {
+      if ((i & 31) === 0) checkBudget();
       if (!valid[i]) continue;
       for (let j = 0; j < N; j++) {
         if (i !== j && valid[j] && rHi[i] < rLo[j]) succIdx[i].push(j);
@@ -671,9 +691,10 @@ export function relations(poolIn, opts = {}) {
   } else {
     const firstBits = new Uint8Array(M * M);
     for (let xi = 0; xi < M; xi++) {
-      if ((xi & 31) === 0) checkBudget();
+      checkBudget();
       const row = xi * M;
       for (let yi = 0; yi < M; yi++) {
+        if ((yi & 511) === 0) checkBudget();
         if (xi === yi) continue;
         if (!canIdx(yi, xi)) firstBits[row + yi] = 1;
       }
@@ -681,6 +702,7 @@ export function relations(poolIn, opts = {}) {
     const uToCanon = Array.from({ length: M }, () => []);
     for (let i = 0; i < N; i++) uToCanon[uOfCanon[i]].push(i);
     for (let xi = 0; xi < M; xi++) {
+      checkBudget();
       const row = xi * M;
       for (let yi = 0; yi < M; yi++) {
         if (!firstBits[row + yi]) continue;
@@ -701,10 +723,13 @@ export function relations(poolIn, opts = {}) {
   const vis = new Int32Array(N);
   let markV = 0;
   for (let i = 0; i < N; i++) {
+    if ((i & 15) === 0) checkBudget();
     markV++;
     const got = new Set();
     const todo = [...succIdx[i]];
+    let hops = 0;
     while (todo.length) {
+      if ((++hops & 1023) === 0) checkBudget();
       const x = todo.pop();
       if (vis[x] !== markV) {
         vis[x] = markV;
@@ -765,6 +790,7 @@ export function step(poolIn, opts = {}) {
   const hardIn = new Int32Array(N);
   const spanIn = new Int32Array(N);
   for (let i = 0; i < N; i++) {
+    if (deadlineAt && (i & 15) === 0 && Date.now() > deadlineAt) throw new ThreadBudgetError();
     const ei = pool[i];
     const hsNodes = hard.succByNode.get(ei) || [];
     for (let k = 0; k < hsNodes.length; k++) {
@@ -777,6 +803,7 @@ export function step(poolIn, opts = {}) {
     }
     if (ei.kind !== "action" && ei.seq === null) {
       for (let j = 0; j < N; j++) {
+        if (deadlineAt && (j & 63) === 0 && Date.now() > deadlineAt) throw new ThreadBudgetError();
         if (i !== j && pool[j].kind === "action" && span(ei, pool[j])) {
           spanSucc[i].push(j);
           spanPred[j].push(i);
@@ -794,7 +821,7 @@ export function step(poolIn, opts = {}) {
   const placed = [];
   const dropped = [];
   for (let done = 0; done < N; done++) {
-    if (deadlineAt && (done & 15) === 0 && Date.now() > deadlineAt) throw new ThreadBudgetError();
+    if (deadlineAt && Date.now() > deadlineAt) throw new ThreadBudgetError();
     const r = [];
     let s = [];
     for (let i = 0; i < N; i++) {
@@ -1467,10 +1494,6 @@ function matchAsyncAnswerReqId(messageId, reqIds) {
   return null;
 }
 
-/**
- * Evaluate one top-level thread under Rule 8 + Rule 7.
- * All timestamps are passed into Rule 8 as integer milliseconds (`Math.round(ms)`).
- */
 /** Fast O(N log N) exact Axiom-6 broken check over the full resolved pool. */
 export function isPoolBrokenFast(pool) {
   const canon = [...pool].sort(cmpCanon);
@@ -1532,11 +1555,12 @@ export function isPoolBrokenFast(pool) {
 
 /**
  * Provably-exact suffix reduction for long threads (e.g. 500+ historical runs):
- * Verifies the full pool is NOT broken (Axiom 6) first so a contradictory prefix is never hidden.
- * Then finds a sequence cut `cutSeq` strictly below the newest plan-table reply's window such that:
+ * Finds a sequence cut `cutSeq` strictly below the newest plan-table reply's window such that:
  *  - every kept event has finite `rawLo >= cutSeq` (and `ds >= cutSeq` if present),
  *  - every dropped event has finite `rawHi < cutSeq` AND `t < minT(kept)`,
  *  - no `own`, `run`, or `after` link crosses between dropped and kept events.
+ * Before returning the trimmed pool, verifies the full pool is NOT broken (Axiom 6) via
+ * `isPoolBrokenFast(pool)` so a contradictory dropped prefix is never hidden.
  */
 export function trimExactPrefix(pool) {
   if (pool.length <= 24) return pool;
@@ -1595,6 +1619,10 @@ export function trimExactPrefix(pool) {
   return pool.filter((e) => kept.has(e));
 }
 
+/**
+ * Evaluate one top-level thread under Rule 8 + Rule 7.
+ * All timestamps are passed into Rule 8 as integer milliseconds (`Math.round(ms)`).
+ */
 export function evaluateThread({
   thread,
   runs = [],
@@ -1617,7 +1645,6 @@ export function evaluateThread({
       status: r.status,
       requestedAt: r.requested_at || p.requestedAt || null,
       completedAt: r.completed_at || p.completedAt || null,
-      startedAtRun: p.startedAt || null,
       userMessageId: p.userMessageId || null,
       checkpointId: p.checkpointId || null,
       activeAttemptId: p.activeAttemptId || null,
@@ -1644,13 +1671,11 @@ export function evaluateThread({
   const reqOpenSeq = new Map(); // rrid -> max opening/pending seq
   const reqResolveSeq = new Map(); // rrid -> { seq, ms }
   const keptReqEvents = [];
-  const keptStreamVersions = [];
 
   for (const ev of keptEvents) {
     const p = safeJson(ev.payload_json) || {};
     const sq = Number.isInteger(ev.sequence) ? ev.sequence : null;
     const ms = isoMs(ev.occurred_at);
-    if (Number.isInteger(ev.stream_version)) keptStreamVersions.push({ sq, sv: ev.stream_version, ms });
 
     if (ev.event_type === "run.updated") {
       const rid = p.id || p.runId;
@@ -1963,6 +1988,7 @@ export function evaluateThread({
     const tevs = (msgTextEvents.get(lastMsg.id) || []).slice().sort((a, b) => a.seq - b.seq);
     const liveCoversFinal = Boolean(
       liveObs
+      && !liveObs.gap
       && liveObs.lastHash === finalHash
       && !tevs.some((ev) => Number.isInteger(liveObs.unchangedThroughSeq) && ev.seq > liveObs.unchangedThroughSeq && ev.text !== lastMsg.text),
     );
@@ -2046,6 +2072,8 @@ export function evaluateThread({
   if (replyMeta.size === 0) {
     return {
       threadId: tid,
+      projectId: thread.project_id || null,
+      shelf: "main",
       on: false,
       n: 0,
       topics: [],

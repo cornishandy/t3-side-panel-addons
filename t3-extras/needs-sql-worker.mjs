@@ -54,11 +54,13 @@ function safeJson(raw) {
  * sequences without storing any message body.
  */
 function scanIncrementalEvents(db, sinceSeq, maxRows = 4000) {
-  const maxRow = db.prepare("SELECT COALESCE(MAX(sequence), 0) AS mx FROM orchestration_events").get();
-  const dbMaxSeq = Number(maxRow?.mx) || 0;
+  const bounds = db.prepare("SELECT COALESCE(MIN(sequence), 0) AS mn, COALESCE(MAX(sequence), 0) AS mx FROM orchestration_events").get();
+  const dbMinSeq = Number(bounds?.mn) || 0;
+  const dbMaxSeq = Number(bounds?.mx) || 0;
+  const hadGap = Number.isInteger(sinceSeq) && sinceSeq > 0 && dbMinSeq > sinceSeq + 1;
   const startSeq = Number.isInteger(sinceSeq) && sinceSeq >= 0 ? sinceSeq : Math.max(0, dbMaxSeq - 1000);
   if (dbMaxSeq <= startSeq) {
-    return { nextSeq: dbMaxSeq, liveCardLinks: [], msgObs: [], actionObs: [], touchedThreads: [] };
+    return { nextSeq: dbMaxSeq, hadGap, liveCardLinks: [], msgObs: [], actionObs: [], touchedThreads: [] };
   }
   const rows = db.prepare(`
     SELECT sequence, stream_id, stream_version, event_type, occurred_at, command_id,
@@ -105,7 +107,7 @@ function scanIncrementalEvents(db, sinceSeq, maxRows = 4000) {
       msgObs.push({ tid: ev.stream_id, mid, seq: ev.sequence, sv: ev.stream_version, ms, hash: sha16(p.text) });
     }
   }
-  return { nextSeq, liveCardLinks, msgObs, actionObs, touchedThreads: [...touched] };
+  return { nextSeq, hadGap, liveCardLinks, msgObs, actionObs, touchedThreads: [...touched] };
 }
 
 export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = {}, sinceSeq = null, deadlineMs = 1700 }) {
@@ -270,6 +272,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
     const updates = {};
     const nextFingerprints = {};
     const deferredTouched = [];
+    const budgetSkippedIds = [];
     let evaluated = 0;
     let skippedCached = 0;
     let skippedClear = 0;
@@ -387,7 +390,14 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
           snoozedUntil: thread.snoozed_until,
         }),
       };
-      const remaining = Math.max(80, deadlineMs - (Date.now() - started));
+      const remaining = deadlineMs - (Date.now() - started);
+      if (remaining < 120) {
+        // Not enough budget left in this tick to give a candidate thread a fair evaluation: defer cleanly
+        delete nextFingerprints[tid];
+        partial = true;
+        if (touchedSet.has(tid)) deferredTouched.push(tid);
+        continue;
+      }
       const threadDeadlineAt = Date.now() + Math.min(450, remaining);
       let res;
       try {
@@ -405,7 +415,10 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         });
       } catch (err) {
         if (err instanceof ThreadBudgetError) {
+          // S-A fix: never cache a budget skip into cleanFps; report tid + fp so service can retry cleanly
+          delete nextFingerprints[tid];
           budgetSkipped++;
+          budgetSkippedIds.push([tid, fp]);
           updates[tid] = null;
           continue;
         }
@@ -434,7 +447,9 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       updates,
       fingerprints: nextFingerprints,
       deferredTouched,
+      budgetSkippedIds,
       nextSeq: inc.nextSeq,
+      hadGap: inc.hadGap,
       liveCardLinks: inc.liveCardLinks,
       msgObs: inc.msgObs,
       actionObs: inc.actionObs,

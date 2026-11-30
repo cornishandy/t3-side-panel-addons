@@ -3,8 +3,10 @@
  *  - Runs one read-only worker (`needs-sql-worker.mjs`) with a hard timeout (2.5 s) and single-flight polling.
  *  - Persists ONLY non-sensitive metadata across restarts in `needs-state.json` (0600 atomic write):
  *      * `lastSeq` (last observed orchestration_events sequence),
- *      * `liveCardMap` (request_id -> command_id, bounded to 2,000 newest entries),
- *      * `finalWrites` (message_id -> { seq, ms, hash, draftSeq, draftMs, unchangedThroughSeq }, bounded to 2,000 entries).
+ *      * `liveCardMap` (request_id -> { cid, tid }, bounded to 4,000 entries, evicted by eligible threads),
+ *      * `finalWrites` (assistant message_id -> { tid, seq, ms, lastHash, ... }, bounded to 8,000 entries),
+ *      * `actionSeqs` (user message / resolved card id -> { tid, seq, ms }, bounded to 8,000 entries),
+ *      * `cleanFps` (unchanged OFF-thread fingerprints, bounded to 3,000 entries; never budget-skipped rows).
  *    NEVER stores raw message bodies, titles, prompts, or secrets.
  */
 import fs from "node:fs";
@@ -40,6 +42,7 @@ export function createNeeds(opts = {}) {
   // In-memory snapshot & incremental cache
   let threads = {}; // threadId -> { n, topics, more, replyId, completedAt, shelf, countsOnHidden, projectId }
   let fingerprints = {};
+  const budgetAttempts = new Map(); // tid -> { fp, count } (allows 3 retries before in-memory cooldown; never persisted)
   let lastOkAt = 0;
   let lastError = null;
   let lastStats = null;
@@ -95,12 +98,13 @@ export function createNeeds(opts = {}) {
     }
   }
 
-  function foldObservations(liveCardLinks, msgObs, actionObs, nextSeq, eligibleSet) {
+  function foldObservations(liveCardLinks, msgObs, actionObs, nextSeq, hadGap, eligibleSet) {
     const changed = foldObservationsInto(persisted, {
       liveCardLinks,
       msgObs,
       actionObs,
       nextSeq,
+      hadGap,
       eligibleIds: eligibleSet,
     });
     if (changed) persistedDirty = true;
@@ -174,7 +178,7 @@ export function createNeeds(opts = {}) {
         lastOkAt = now();
         lastStats = res.stats || null;
         const eligibleSet = new Set(res.eligibleIds || []);
-        foldObservations(res.liveCardLinks, res.msgObs, res.actionObs, res.nextSeq, eligibleSet);
+        foldObservations(res.liveCardLinks, res.msgObs, res.actionObs, res.nextSeq, Boolean(res.hadGap), eligibleSet);
 
         const nextThreads = {};
         for (const [tid, val] of Object.entries(threads)) {
@@ -186,12 +190,31 @@ export function createNeeds(opts = {}) {
         }
         threads = nextThreads;
 
+        // S-A fix: allow up to 3 retries on budget skips before cooling down in memory; NEVER persist in cleanFps
+        const budgetSet = new Set();
+        const budgetCooldownFp = new Map();
+        for (const item of res.budgetSkippedIds || []) {
+          const [tid, fp] = item;
+          budgetSet.add(tid);
+          const prev = budgetAttempts.get(tid);
+          const count = prev && prev.fp === fp ? prev.count + 1 : 1;
+          budgetAttempts.set(tid, { fp, count });
+          if (count >= 3) budgetCooldownFp.set(tid, fp);
+        }
+        for (const tid of Object.keys(res.fingerprints || {})) budgetAttempts.delete(tid);
+        for (const tid of [...budgetAttempts.keys()]) if (!eligibleSet.has(tid)) budgetAttempts.delete(tid);
+
         // Keep fingerprints only for eligible threads; drop deferred touched threads so next poll re-evaluates them (S5 fix)
         const deferredSet = new Set(res.deferredTouched || []);
         const nextFps = {};
         const nextClean = {};
         for (const tid of eligibleSet) {
           if (deferredSet.has(tid)) continue;
+          if (budgetSet.has(tid)) {
+            const cool = budgetCooldownFp.get(tid);
+            if (cool) nextFps[tid] = cool; // in-memory cooldown only, never cleanFps
+            continue;
+          }
           const fp = Object.hasOwn(res.fingerprints || {}, tid)
             ? res.fingerprints[tid]
             : (Object.hasOwn(fingerprints, tid) ? fingerprints[tid] : null);

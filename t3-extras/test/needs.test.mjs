@@ -718,3 +718,91 @@ test("Should 2, 3, 5 & Nits 1, 2, 7, 8, 10: trimExactPrefix contradiction, non-m
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+
+test("R2 Shoulds S-A, S-B, S-D: budget skips never persist in cleanFps, hard budget caps large pools, and pruning gap invalidates exact finalWrite", async () => {
+  // S-B: hard deadline caps a 1,500-node pool promptly (never blowing past worker timeout)
+  const huge = [];
+  for (let i = 1; i <= 1500; i++) huge.push(E(`a${i}`, "action", i * 2, i * 2));
+  huge.push(E("W", "items", null, 3001, 1, 2999, "m", 3005));
+  const t0 = Date.now();
+  assert.throws(() => step(huge, { deadlineAt: t0 + 120 }), ThreadBudgetError);
+  const elapsed = Date.now() - t0;
+  assert.ok(elapsed < 450, `hard budget must abort promptly (took ${elapsed} ms)`);
+
+  // S-A: scanDatabase with tight deadline never caches a budget-skipped thread into fingerprints
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-needs-r2s-"));
+  const dbPath = path.join(tmp, "statev2.sqlite");
+  try {
+    const db = new DatabaseSync(dbPath);
+    db.exec(BASE_SCHEMA);
+    db.exec("BEGIN");
+    db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)")
+      .run("tbig", "p1", "Big", "2026-11-20T00:00:00Z", "2026-11-30T10:10:00Z", null, null, "{}");
+    for (let i = 1; i <= 150; i++) {
+      const ts = new Date(Date.UTC(2026, 10, 20, 0, 0, i * 10)).toISOString();
+      const tsStart = new Date(Date.UTC(2026, 10, 20, 0, 0, i * 10 + 1)).toISOString();
+      const tsMsg = new Date(Date.UTC(2026, 10, 20, 0, 0, i * 10 + 2)).toISOString();
+      const tsDone = new Date(Date.UTC(2026, 10, 20, 0, 0, i * 10 + 5)).toISOString();
+      db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)")
+        .run(`tbig:r${i}`, "tbig", i, "completed", ts, tsDone, JSON.stringify({ userMessageId: `tbig:u${i}` }));
+      db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)")
+        .run(`tbig:r${i}:attempt:1`, "tbig", `tbig:r${i}`, 1, JSON.stringify({ startedAt: tsStart }));
+      db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+        .run(`tbig:u${i}`, "tbig", `tbig:r${i}`, `nu${i}`, "user", ts, ts, JSON.stringify({ createdBy: "user", creationSource: "web", text: "hi" }));
+      if (i === 150) {
+        db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+          .run("tbig:m150", "tbig", "tbig:r150", "nm150", "assistant", tsMsg, tsDone, JSON.stringify({ text: FOOTER_ITEMS(2) }));
+      }
+    }
+    db.exec("COMMIT");
+    db.close();
+
+    // Very short scan deadline (<120 ms remaining) defers tbig without caching its fingerprint
+    const tight = scanDatabase({ file: dbPath, deadlineMs: 50 });
+    assert.equal(tight.ok, true);
+    assert.equal(tight.fingerprints.tbig, undefined, "deferred/budget-skipped thread must NOT have its fingerprint cached");
+    // Next scan with normal deadline evaluates and lights tbig cleanly
+    const full = scanDatabase({ file: dbPath, deadlineMs: 1800 });
+    assert.equal(full.ok, true);
+    assert.equal(full.updates.tbig?.n, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  // S-D: pruning gap (minDbSeq > sinceSeq + 1) marks pre-gap finalWrites as gap=true so exact seq isn't trusted across outage
+  const gapTmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-needs-sd-"));
+  const gapDb = path.join(gapTmp, "statev2.sqlite");
+  try {
+    const db = new DatabaseSync(gapDb);
+    db.exec(BASE_SCHEMA);
+    const ft = FOOTER_ITEMS(1);
+    db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)")
+      .run("tgap", "p1", "Gap", "2026-11-30T10:00:00Z", "2026-11-30T10:05:00Z", null, null, "{}");
+    db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)")
+      .run("tgap:r1", "tgap", 1, "completed", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z", "{}");
+    db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)")
+      .run("tgap:r1:attempt:1", "tgap", "tgap:r1", 1, JSON.stringify({ startedAt: "2026-11-30T10:00:01Z" }));
+    db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+      .run("tgap:m1", "tgap", "tgap:r1", "n1", "assistant", "2026-11-30T10:00:10Z", "2026-11-30T10:00:50Z", JSON.stringify({ text: ft }));
+    // Only event sequence 500 exists (> sinceSeq=10 + 1 -> pruning gap!)
+    db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(500, "thread", "tgap", 9, "run.updated", "2026-11-30T10:01:00Z", "c500", JSON.stringify({ id: "tgap:r1", status: "completed" }));
+    db.close();
+
+    const r = scanDatabase({
+      file: gapDb,
+      sinceSeq: 10,
+      persisted: {
+        lastSeq: 10,
+        finalWrites: {
+          "tgap:m1": { tid: "tgap", seq: 8, ms: Date.parse("2026-11-30T10:00:10Z"), lastHash: sha16(ft), lastSeq: 8, lastMs: Date.parse("2026-11-30T10:00:10Z"), unchangedThroughSeq: 8 },
+        },
+      },
+    });
+    assert.equal(r.ok, true);
+    assert.equal(r.hadGap, true, "minDbSeq=500 > sinceSeq+1=11 must report hadGap=true");
+  } finally {
+    fs.rmSync(gapTmp, { recursive: true, force: true });
+  }
+});

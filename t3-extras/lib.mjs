@@ -332,6 +332,7 @@ const DIAG_KEYS = {
   needsRows: COUNT, // sidebar rows currently wearing a Needs you pill
   needsHdrs: COUNT, // hidden headers currently wearing a Needs you count pill
   needsErr: oneOf("none", "timeout", "read", "schema", "exit", "worker", "fetch", "err"), // last /needs error state
+  needsBudget: COUNT, // threads skipped for per-thread budget on the last /needs scan
 };
 
 /** /diag stores counts, flags and a few fixed words only: never titles, paths or other text. */
