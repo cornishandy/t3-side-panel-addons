@@ -36,46 +36,93 @@ export function sha16(text) {
  * Fold newly observed live events into a persisted observation store (mutates a shallow clone
  * or target store). Stores ONLY hashes/IDs/seqs — never user message bodies, titles, or topics.
  */
-export function foldObservationsInto(persisted, { liveCardLinks = [], msgObs = [], actionObs = [], nextSeq = null, hadGap = false, eligibleIds = null } = {}) {
+export function foldObservationsInto(persisted, { liveCardLinks = [], msgObs = [], actionObs = [], svGaps = [], threadSvUpdates = null, nextSeq = null, hadGap = false, eligibleIds = null } = {}) {
   const MAX_LIVE_CARDS = 4000;
   const MAX_FINAL_WRITES = 8000;
   const MAX_ACTION_SEQS = 8000;
+  const MAX_THREAD_SV = 8000;
   let dirty = false;
 
   if (!persisted.liveCardMap || typeof persisted.liveCardMap !== "object") persisted.liveCardMap = {};
   if (!persisted.finalWrites || typeof persisted.finalWrites !== "object") persisted.finalWrites = {};
   if (!persisted.actionSeqs || typeof persisted.actionSeqs !== "object") persisted.actionSeqs = {};
+  if (!persisted.threadSv || typeof persisted.threadSv !== "object") persisted.threadSv = {};
 
-  if (hadGap) {
+  const markThreadGap = (tid, beforeSeq = INF) => {
     for (const cur of Object.values(persisted.finalWrites)) {
-      if (cur && typeof cur === "object" && !cur.gap) {
+      if (cur && typeof cur === "object" && !cur.gap && (tid === null || cur.tid === tid) && (cur.lastSeq ?? -1) < beforeSeq) {
         cur.gap = true;
         dirty = true;
       }
     }
-  }
+  };
+
+  if (hadGap) markThreadGap(null, INF);
 
   if (Number.isInteger(nextSeq) && nextSeq !== persisted.lastSeq) {
     persisted.lastSeq = nextSeq;
     dirty = true;
   }
 
+  // Blocker 4 fix: NEVER overwrite a live card link with a different command_id or thread_id;
+  // quarantine conflicts permanently so Pass 1 keeps them quarantined across restarts & pruning.
   for (const item of liveCardLinks) {
     const [rrid, cid, tid] = item;
-    if (typeof rrid !== "string" || typeof cid !== "string") continue;
+    if (typeof rrid !== "string" || !rrid || typeof cid !== "string" || !cid) continue;
+    const hasTid = typeof tid === "string" && tid.length > 0;
     const prev = persisted.liveCardMap[rrid];
-    const prevCid = typeof prev === "string" ? prev : prev?.cid;
-    const prevTid = typeof prev === "string" ? null : (prev?.tid ?? null);
-    const nextTid = typeof tid === "string" ? tid : prevTid;
-    if (prevCid !== cid || prevTid !== nextTid) {
-      persisted.liveCardMap[rrid] = nextTid ? { cid, tid: nextTid } : cid;
+    if (!hasTid) {
+      const prevCids = prev?.conflict ? prev.cids : (typeof prev === "string" ? [prev] : prev?.cid ? [prev.cid] : []);
+      const cids = [...new Set([...prevCids, cid])];
+      persisted.liveCardMap[rrid] = { conflict: true, cids, tid: prev?.tid || null };
       dirty = true;
+      continue;
+    }
+    if (!prev) {
+      persisted.liveCardMap[rrid] = { cid, tid };
+      dirty = true;
+    } else if (prev.conflict) {
+      if (!prev.cids.includes(cid)) {
+        prev.cids.push(cid);
+        dirty = true;
+      }
+      if (!prev.tid && hasTid) { prev.tid = tid; dirty = true; }
+    } else {
+      const prevCid = typeof prev === "string" ? prev : prev.cid;
+      const prevTid = typeof prev === "string" ? null : (prev.tid ?? null);
+      if (prevCid !== cid || (prevTid && prevTid !== tid)) {
+        persisted.liveCardMap[rrid] = {
+          conflict: true,
+          cids: [...new Set([prevCid, cid].filter(Boolean))],
+          tid: prevTid || tid,
+        };
+        dirty = true;
+      } else if (!prevTid && hasTid) {
+        persisted.liveCardMap[rrid] = { cid, tid };
+        dirty = true;
+      }
     }
   }
 
+  // Blocker 1 fix: process per-thread stream_version gaps and assistant message observations
+  // strictly in sequence order so an internal missing stream_version prevents false exact finalWrites.
+  const timeline = [];
+  for (const g of svGaps) {
+    if (g && typeof g.tid === "string" && Number.isInteger(g.seq)) timeline.push({ _k: 0, seq: g.seq, tid: g.tid });
+  }
   for (const o of msgObs) {
-    if (!o || typeof o.mid !== "string" || typeof o.hash !== "string" || !Number.isInteger(o.seq)) continue;
+    if (o && typeof o.mid === "string" && typeof o.hash === "string" && Number.isInteger(o.seq)) timeline.push({ _k: 1, seq: o.seq, o });
+  }
+  timeline.sort((a, b) => a.seq - b.seq || a._k - b._k);
+
+  for (const ev of timeline) {
+    if (ev._k === 0) {
+      markThreadGap(ev.tid, ev.seq);
+      continue;
+    }
+    const o = ev.o;
     const cur = persisted.finalWrites[o.mid];
+    const hasSv = Number.isInteger(o.sv);
     if (!cur) {
       persisted.finalWrites[o.mid] = {
         tid: o.tid || null,
@@ -83,6 +130,7 @@ export function foldObservationsInto(persisted, { liveCardLinks = [], msgObs = [
         ms: null,
         lastHash: o.hash,
         lastSeq: o.seq,
+        lastSv: hasSv ? o.sv : null,
         lastMs: o.ms ?? null,
         draftSeq: null,
         draftMs: null,
@@ -91,9 +139,10 @@ export function foldObservationsInto(persisted, { liveCardLinks = [], msgObs = [
       };
       dirty = true;
     } else if (o.seq > (cur.lastSeq ?? -1)) {
-      if (cur.gap) {
-        // An event-pruning gap occurred between cur.lastSeq and o.seq: cannot claim o.seq as the
-        // first write of o.hash, so clear exact seq and start a fresh post-gap baseline.
+      const svBroken = Boolean(cur.gap) || !hasSv || !Number.isInteger(cur.lastSv) || o.sv <= cur.lastSv;
+      if (svBroken) {
+        // Missing stream_version or pruning gap between cur.lastSeq and o.seq: cannot claim o.seq
+        // as the exact write of o.hash. Record differing draft if hashes differ and reset exact seq.
         if (o.hash !== cur.lastHash) {
           cur.draftSeq = cur.lastSeq;
           cur.draftMs = cur.lastMs;
@@ -111,9 +160,19 @@ export function foldObservationsInto(persisted, { liveCardLinks = [], msgObs = [
       }
       if (o.tid && !cur.tid) cur.tid = o.tid;
       cur.lastSeq = o.seq;
+      cur.lastSv = hasSv ? o.sv : null;
       cur.lastMs = o.ms ?? null;
       cur.unchangedThroughSeq = o.seq;
       dirty = true;
+    }
+  }
+
+  if (threadSvUpdates && typeof threadSvUpdates === "object") {
+    for (const [tid, sv] of Object.entries(threadSvUpdates)) {
+      if (Number.isInteger(sv) && persisted.threadSv[tid] !== sv) {
+        persisted.threadSv[tid] = sv;
+        dirty = true;
+      }
     }
   }
 
@@ -126,12 +185,12 @@ export function foldObservationsInto(persisted, { liveCardLinks = [], msgObs = [
     }
   }
 
-  const pruneObj = (obj, maxEntries) => {
+  const pruneObj = (obj, maxEntries, keyIsTid = false) => {
     let keys = Object.keys(obj);
     if (eligibleIds) {
       for (const k of keys) {
         const v = obj[k];
-        const tid = v && typeof v === "object" ? v.tid : null;
+        const tid = keyIsTid ? k : (v && typeof v === "object" ? v.tid : null);
         if (tid && !eligibleIds.has(tid)) {
           delete obj[k];
           dirty = true;
@@ -150,6 +209,7 @@ export function foldObservationsInto(persisted, { liveCardLinks = [], msgObs = [
   pruneObj(persisted.liveCardMap, MAX_LIVE_CARDS);
   pruneObj(persisted.finalWrites, MAX_FINAL_WRITES);
   pruneObj(persisted.actionSeqs, MAX_ACTION_SEQS);
+  pruneObj(persisted.threadSv, MAX_THREAD_SV, true);
 
   return dirty;
 }
@@ -1174,10 +1234,14 @@ export function parseIsoSec(iso) {
  *    (`res_sq > rec_rs`) sequence BEFORE testing strict bidirectional uniqueness (<= 1.0 s).
  */
 export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents = [], liveMap = null }) {
+  const validTid = (t) => typeof t === "string" && t.length > 0;
   const reqInfo = new Map(); // rrid -> { tid, tSec }
   for (const r of requests) {
     if (r.status === "resolved" && typeof r.runtime_request_id === "string" && r.runtime_request_id) {
-      reqInfo.set(r.runtime_request_id, { tid: r.thread_id, tSec: parseIsoSec(r.resolved_at) });
+      reqInfo.set(r.runtime_request_id, {
+        tid: validTid(r.thread_id) ? r.thread_id : null,
+        tSec: parseIsoSec(r.resolved_at),
+      });
     }
   }
   const recInfo = new Map(); // cid -> { tid, tSec, rs }
@@ -1190,7 +1254,7 @@ export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents
       && rc.command_id
     ) {
       recInfo.set(rc.command_id, {
-        tid: rc.aggregate_id,
+        tid: validTid(rc.aggregate_id) ? rc.aggregate_id : null,
         tSec: parseIsoSec(rc.accepted_at),
         rs: Number.isInteger(rc.result_sequence) ? rc.result_sequence : null,
       });
@@ -1201,6 +1265,7 @@ export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents
   const reqOpenSeqs = new Map(); // `${tid}\0${rrid}` -> number[]
   const reqResSeqs = new Map();
   const pushSeq = (map, tid, rrid, sq) => {
+    if (!validTid(tid)) return;
     const k = `${tid}\0${rrid}`;
     let arr = map.get(k);
     if (!arr) { arr = []; map.set(k, arr); }
@@ -1210,7 +1275,7 @@ export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents
     if (ev.event_type !== "runtime-request.updated") continue;
     const rrid = ev.requestId ?? null;
     const sq = Number.isInteger(ev.sequence) ? ev.sequence : null;
-    const evTid = ev.stream_id;
+    const evTid = validTid(ev.stream_id) ? ev.stream_id : null;
     if (ev.status === "resolved") {
       keptResolved.push({ sq, rrid, cid: ev.command_id ?? null, tid: evTid });
       if (rrid && sq !== null) pushSeq(reqResSeqs, evTid, rrid, sq);
@@ -1255,6 +1320,7 @@ export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents
 
   const seqCompatible = (tid, rrid, recRs) => {
     if (recRs === null) return true;
+    if (!validTid(tid)) return false;
     const k = `${tid}\0${rrid}`;
     const opens = reqOpenSeqs.get(k);
     if (opens && opens.some((s) => s >= recRs)) return false;
@@ -1263,11 +1329,26 @@ export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents
     return true;
   };
 
-  // Pass 1: live-recorded map
+  // Pass 1: live-recorded map (supports string cid, { cid, tid }, or quarantined { conflict: true, cids })
   if (liveMap) {
     const entries = liveMap instanceof Map ? [...liveMap.entries()] : Object.entries(liveMap);
     entries.sort(([a], [b]) => cmpStr(a, b));
-    for (const [rrid, cid] of entries) {
+    for (const [rrid, rawVal] of entries) {
+      if (rawVal && typeof rawVal === "object" && rawVal.conflict) {
+        const cids = Array.isArray(rawVal.cids) ? rawVal.cids : [];
+        conflicts.push(["live_link_conflict", rrid, cids]);
+        quarantine(rrid, null);
+        for (const c of cids) quarantine(rrid, c);
+        continue;
+      }
+      const cid = typeof rawVal === "string" ? rawVal : (rawVal && typeof rawVal === "object" ? rawVal.cid : null);
+      const hasEntryTidProp = Boolean(rawVal && typeof rawVal === "object" && Object.hasOwn(rawVal, "tid"));
+      const entryTid = hasEntryTidProp && validTid(rawVal.tid) ? rawVal.tid : null;
+      if (!cid || typeof cid !== "string" || (hasEntryTidProp && !entryTid)) {
+        conflicts.push(["live_missing_cid_or_tid", rrid, cid]);
+        quarantine(rrid, typeof cid === "string" ? cid : null);
+        continue;
+      }
       if (!reqInfo.has(rrid)) {
         conflicts.push(["live_request_missing_or_unresolved", rrid, cid]);
         quarantine(rrid, cid);
@@ -1279,7 +1360,7 @@ export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents
         continue;
       }
       const rq = reqInfo.get(rrid), rc = recInfo.get(cid);
-      if (rq.tid !== rc.tid || !seqCompatible(rq.tid, rrid, rc.rs)) {
+      if (!validTid(rq.tid) || !validTid(rc.tid) || rq.tid !== rc.tid || (entryTid && entryTid !== rq.tid) || !seqCompatible(rq.tid, rrid, rc.rs)) {
         conflicts.push(["live_receipt_foreign_or_seq", cid, rrid]);
         quarantine(rrid, cid);
         continue;
@@ -1312,14 +1393,14 @@ export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents
     s.add(v);
   };
   for (const row of keptResolved) {
-    if (!row.rrid || !row.cid) {
+    if (!row.rrid || !row.cid || !validTid(row.tid)) {
       conflicts.push(["kept_resolve_missing_id", row.sq, row.tid, row.cid, row.rrid]);
       quarantine(row.rrid, row.cid);
       continue;
     }
     const rq = reqInfo.get(row.rrid);
     const rc = recInfo.get(row.cid);
-    if (!rq || !rc || rq.tid !== row.tid || rc.tid !== row.tid || !seqCompatible(row.tid, row.rrid, rc.rs)) {
+    if (!rq || !rc || !validTid(rq.tid) || !validTid(rc.tid) || rq.tid !== row.tid || rc.tid !== row.tid || !seqCompatible(row.tid, row.rrid, rc.rs)) {
       conflicts.push(["kept_resolve_invalid_or_cross_thread", row.sq, row.rrid, row.cid, row.tid]);
       quarantine(row.rrid, row.cid);
       continue;
@@ -1366,10 +1447,10 @@ export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents
     reservedRecs.add(cid);
   }
 
-  // Pass 3: pruned time-window fallback ONLY over untouched unreserved & unconflicted pairs
+  // Pass 3: pruned time-window fallback ONLY over untouched unreserved & unconflicted pairs with valid thread_id
   const freeReqsByTid = new Map();
   for (const [rrid, { tid, tSec }] of reqInfo) {
-    if (!reservedReqs.has(rrid) && !conflictedReqs.has(rrid) && tSec !== null) {
+    if (!reservedReqs.has(rrid) && !conflictedReqs.has(rrid) && validTid(tid) && tSec !== null) {
       let arr = freeReqsByTid.get(tid);
       if (!arr) { arr = []; freeReqsByTid.set(tid, arr); }
       arr.push([rrid, tSec]);
@@ -1377,7 +1458,7 @@ export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents
   }
   const freeRecsByTid = new Map();
   for (const [cid, { tid, tSec, rs }] of recInfo) {
-    if (!reservedRecs.has(cid) && !conflictedRecs.has(cid) && tSec !== null) {
+    if (!reservedRecs.has(cid) && !conflictedRecs.has(cid) && validTid(tid) && tSec !== null) {
       let arr = freeRecsByTid.get(tid);
       if (!arr) { arr = []; freeRecsByTid.set(tid, arr); }
       arr.push([cid, tSec, rs]);
@@ -1633,6 +1714,7 @@ export function evaluateThread({
   receipts = [],
   keptEvents = [],
   persisted = null,
+  svContiguous = null,
   deadlineAt = 0,
 }) {
   const tid = thread.thread_id;
@@ -1665,17 +1747,21 @@ export function evaluateThread({
   const runStartSeq = new Map(); // run_id -> { seq, ms } (proven first-attempt running update)
   const runLaterRunSeq = new Map(); // run_id -> min seq of later running update (ub = seq - 1)
   const runCompletedSeq = new Map(); // run_id -> min seq of completed update (ub = seq - 1)
+  const runCompletedSv = new Map(); // run_id -> stream_version of runCompletedSeq
   const runCancelledSeq = new Map(); // run_id -> { seq, ms }
   const msgCreatedSeq = new Map(); // message_id -> { seq, ms }
-  const msgTextEvents = new Map(); // message_id -> [{ seq, ms, text }]
+  const msgTextEvents = new Map(); // message_id -> [{ seq, sv, ms, text }]
   const reqOpenSeq = new Map(); // rrid -> max opening/pending seq
   const reqResolveSeq = new Map(); // rrid -> { seq, ms }
   const keptReqEvents = [];
+  const keptSvs = new Set();
 
   for (const ev of keptEvents) {
     const p = safeJson(ev.payload_json) || {};
     const sq = Number.isInteger(ev.sequence) ? ev.sequence : null;
+    const sv = Number.isInteger(ev.stream_version) ? ev.stream_version : null;
     const ms = isoMs(ev.occurred_at);
+    if (sv !== null) keptSvs.add(sv);
 
     if (ev.event_type === "run.updated") {
       const rid = p.id || p.runId;
@@ -1691,7 +1777,10 @@ export function evaluateThread({
           if (!runLaterRunSeq.has(rid) || sq < runLaterRunSeq.get(rid)) runLaterRunSeq.set(rid, sq);
         }
       } else if (st === "completed") {
-        if (!runCompletedSeq.has(rid) || sq < runCompletedSeq.get(rid)) runCompletedSeq.set(rid, sq);
+        if (!runCompletedSeq.has(rid) || sq < runCompletedSeq.get(rid)) {
+          runCompletedSeq.set(rid, sq);
+          if (sv !== null) runCompletedSv.set(rid, sv);
+        }
       } else if (st === "cancelled") {
         if (!runCancelledSeq.has(rid) || sq < runCancelledSeq.get(rid).seq) runCancelledSeq.set(rid, { seq: sq, ms });
       }
@@ -1702,7 +1791,7 @@ export function evaluateThread({
       if (typeof p.text === "string") {
         let arr = msgTextEvents.get(mid);
         if (!arr) { arr = []; msgTextEvents.set(mid, arr); }
-        arr.push({ seq: sq, ms, text: p.text });
+        arr.push({ seq: sq, sv, ms, text: p.text });
       }
     } else if (ev.event_type === "turn-item.updated") {
       if (p.type === "assistant_message" && sq !== null) {
@@ -1710,7 +1799,7 @@ export function evaluateThread({
         if (mid && typeof p.text === "string") {
           let arr = msgTextEvents.get(mid);
           if (!arr) { arr = []; msgTextEvents.set(mid, arr); }
-          arr.push({ seq: sq, ms, text: p.text });
+          arr.push({ seq: sq, sv, ms, text: p.text });
         }
       }
     } else if (ev.event_type === "runtime-request.updated") {
@@ -1719,7 +1808,7 @@ export function evaluateThread({
       keptReqEvents.push({
         event_type: ev.event_type,
         sequence: sq,
-        stream_id: ev.stream_id || tid,
+        stream_id: typeof ev.stream_id === "string" && ev.stream_id ? ev.stream_id : null,
         command_id: ev.command_id || null,
         requestId: rrid,
         status: st,
@@ -1747,17 +1836,23 @@ export function evaluateThread({
     }
   }
 
-  // Authorship resolution for all resolved requests on this thread (scoped per thread so other threads' live links don't pollute conflicts)
+  // Authorship resolution for all resolved requests on this thread (scoped per thread; preserves conflicts & cross-thread collisions!)
   let threadLiveMap = null;
   if (persisted?.liveCardMap && typeof persisted.liveCardMap === "object") {
     const reqIdsForLive = new Set(requests.map((r) => r.runtime_request_id));
+    const recIdsForLive = new Set(receipts.map((rc) => rc.command_id));
     threadLiveMap = {};
     for (const [rrid, entry] of Object.entries(persisted.liveCardMap)) {
       if (typeof entry === "string") {
-        if (reqIdsForLive.has(rrid)) threadLiveMap[rrid] = entry;
-      } else if (entry && typeof entry === "object" && typeof entry.cid === "string") {
-        if (entry.tid === tid || (!entry.tid && reqIdsForLive.has(rrid))) {
-          threadLiveMap[rrid] = entry.cid;
+        if (reqIdsForLive.has(rrid) || recIdsForLive.has(entry)) threadLiveMap[rrid] = entry;
+      } else if (entry && typeof entry === "object") {
+        if (entry.conflict) {
+          const touchesRec = Array.isArray(entry.cids) && entry.cids.some((c) => recIdsForLive.has(c));
+          if (entry.tid === tid || reqIdsForLive.has(rrid) || touchesRec) threadLiveMap[rrid] = entry;
+        } else if (typeof entry.cid === "string") {
+          if (entry.tid === tid || reqIdsForLive.has(rrid) || recIdsForLive.has(entry.cid)) {
+            threadLiveMap[rrid] = entry;
+          }
         }
       }
     }
@@ -2000,19 +2095,37 @@ export function evaluateThread({
     let spanUbStable = null;
     let spanT = isoMs(lastMsg.createdAt);
 
+    const isSvContiguous = (svA, svB) => {
+      if (!Number.isInteger(svA) || !Number.isInteger(svB) || svB < svA) return false;
+      if (typeof svContiguous === "function") return Boolean(svContiguous(svA, svB));
+      for (let v = svA; v <= svB; v++) if (!keptSvs.has(v)) return false;
+      return true;
+    };
+
     if (liveCoversFinal && Number.isInteger(liveObs.seq) && Number.isFinite(liveObs.ms)) {
       finalSeq = liveObs.seq;
       finalMs = liveObs.ms;
     } else {
-      // Derive exact final write from kept text events (last text-changing event before completion)
-      if (tevs.length >= 2 && compSq !== undefined) {
-        let lastChange = null;
+      // Derive exact final write from kept text events ONLY when stream_version is contiguous
+      // across both the text-changing transition and through run completion (Blocker 1 fix).
+      const compSv = runCompletedSv.get(r.id) ?? null;
+      if (tevs.length >= 2 && compSq !== undefined && compSv !== null) {
+        let lastChangeIdx = -1;
         for (let i = 1; i < tevs.length; i++) {
-          if (tevs[i].seq < compSq && tevs[i].text !== tevs[i - 1].text) lastChange = tevs[i];
+          if (tevs[i].seq < compSq && tevs[i].text !== tevs[i - 1].text) lastChangeIdx = i;
         }
-        if (lastChange && tevs[tevs.length - 1].text === lastMsg.text) {
-          finalSeq = lastChange.seq;
-          finalMs = lastChange.ms;
+        const tailAllMatch = lastChangeIdx >= 1
+          && tevs.slice(lastChangeIdx).every((ev) => ev.text === lastMsg.text);
+        const endSv = lastChangeIdx >= 1 && Number.isInteger(tevs[tevs.length - 1].sv)
+          ? Math.max(compSv, tevs[tevs.length - 1].sv)
+          : compSv;
+        if (
+          tailAllMatch
+          && isSvContiguous(tevs[lastChangeIdx - 1].sv, tevs[lastChangeIdx].sv)
+          && isSvContiguous(tevs[lastChangeIdx].sv, endSv)
+        ) {
+          finalSeq = tevs[lastChangeIdx].seq;
+          finalMs = tevs[lastChangeIdx].ms;
         }
       }
       // If still unsequenced, collect latest known differing draft (from kept events and/or liveObs)

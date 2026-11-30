@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import {
   E, R, resolve, step, fold, mark, order, trimExactPrefix, ThreadBudgetError,
   parseNeedsFooter, resolveCardAuthorship, hasRealCardAnswer, evaluateThread,
-  sha16, pickLastAssistantMessage,
+  foldObservationsInto, sha16, pickLastAssistantMessage,
 } from "../needs-core.mjs";
 import { scanDatabase } from "../needs-sql-worker.mjs";
 import { createNeeds } from "../needs.mjs";
@@ -804,5 +804,267 @@ test("R2 Shoulds S-A, S-B, S-D: budget skips never persist in cleanFps, hard bud
     assert.equal(r.hadGap, true, "minDbSeq=500 > sinceSeq+1=11 must report hadGap=true");
   } finally {
     fs.rmSync(gapTmp, { recursive: true, force: true });
+  }
+});
+
+test("Astra R1 gate regressions (B1-B5 + Should 1)", async () => {
+  // ---- B1: Internal stream_version gap (Draft@10 sv1, final@15 sv2 PRUNED, Andy@20 sv3, closing@30 sv4, done@35 sv5) ----
+  const b1Tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-needs-b1-"));
+  try {
+    const mkB1Db = (dbFile, prune15) => {
+      const db = new DatabaseSync(dbFile);
+      db.exec(BASE_SCHEMA);
+      const ft = FOOTER_ITEMS(1);
+      db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)")
+        .run("tb1", "p1", "B1", "2026-11-30T10:00:00Z", "2026-11-30T10:05:00Z", null, null, "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)")
+        .run("tb1:r1", "tb1", 1, "completed", "2026-11-30T10:00:00Z", "2026-11-30T10:00:35Z", "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)")
+        .run("tb1:r1:attempt:1", "tb1", "tb1:r1", 1, JSON.stringify({ startedAt: "2026-11-30T10:00:01Z" }));
+      db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+        .run("tb1:m1", "tb1", "tb1:r1", "n1", "assistant", "2026-11-30T10:00:10Z", "2026-11-30T10:00:30Z", JSON.stringify({ text: ft }));
+      // Andy's steer answered at seq 20 (createdBy=user, delivered into r1 before r1 completed)
+      db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+        .run("tb1:u1", "tb1", "tb1:r1", "nu1", "user", "2026-11-30T10:00:20Z", "2026-11-30T10:00:20Z", JSON.stringify({ createdBy: "user", creationSource: "web", text: "1A" }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+        .run(1, "thread", "tb1", 0, "run.updated", "2026-11-30T10:00:01Z", "c1", JSON.stringify({ id: "tb1:r1", status: "running" }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+        .run(10, "thread", "tb1", 1, "message.updated", "2026-11-30T10:00:10Z", "c10", JSON.stringify({ id: "tb1:m1", role: "assistant", text: "draft" }));
+      if (!prune15) {
+        db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+          .run(15, "thread", "tb1", 2, "message.updated", "2026-11-30T10:00:15Z", "c15", JSON.stringify({ id: "tb1:m1", role: "assistant", text: ft }));
+      }
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+        .run(20, "thread", "tb1", 3, "message.updated", "2026-11-30T10:00:20Z", "c20", JSON.stringify({ id: "tb1:u1", role: "user", text: "1A" }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+        .run(30, "thread", "tb1", 4, "message.updated", "2026-11-30T10:00:30Z", "c30", JSON.stringify({ id: "tb1:m1", role: "assistant", text: ft }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+        .run(35, "thread", "tb1", 5, "run.updated", "2026-11-30T10:00:35Z", "c35", JSON.stringify({ id: "tb1:r1", status: "completed" }));
+      db.close();
+    };
+    const intactDb = path.join(b1Tmp, "intact.sqlite");
+    const prunedDb = path.join(b1Tmp, "pruned.sqlite");
+    mkB1Db(intactDb, false);
+    mkB1Db(prunedDb, true);
+    const resIntact = scanDatabase({ file: intactDb });
+    const resPruned = scanDatabase({ file: prunedDb });
+    assert.equal(resIntact.ok, true);
+    assert.equal(resPruned.ok, true);
+    assert.equal(resIntact.updates.tb1, null, "B1 intact replay must be OFF");
+    assert.equal(resPruned.updates.tb1, null, "B1 pruned replay (missing only seq 15 / sv 2) must stay OFF (never flip OFF->ON)");
+    assert.equal(resPruned.hadGap, false, "global min seq still 1 (internal stream_version gap only)");
+    assert.ok(resPruned.svGaps.some((g) => g.tid === "tb1" && g.seq === 20), "internal sv gap detected at seq 20");
+    // Also verify incremental scan starting right after seq 10 still stays OFF
+    const pState = {
+      lastSeq: 10,
+      threadSv: { tb1: 1 },
+      finalWrites: {
+        "tb1:m1": { tid: "tb1", seq: null, ms: null, lastHash: sha16("draft"), lastSeq: 10, lastSv: 1, lastMs: Date.parse("2026-11-30T10:00:10Z"), draftSeq: null, draftMs: null, unchangedThroughSeq: 10, gap: false },
+      },
+      liveCardMap: {},
+      actionSeqs: {},
+    };
+    const resInc = scanDatabase({ file: prunedDb, sinceSeq: 10, persisted: pState });
+    assert.equal(resInc.ok, true);
+    assert.equal(resInc.updates.tb1, null, "B1 incremental scan across missing sv=2 must stay OFF");
+
+    // Control: contiguous sv (10 draft sv1, 12 Andy sv2, 15 final sv3, 20 completed sv4) lights ON
+    const ctrlDb = path.join(b1Tmp, "ctrl.sqlite");
+    const cdb = new DatabaseSync(ctrlDb);
+    cdb.exec(BASE_SCHEMA);
+    const ft = FOOTER_ITEMS(1);
+    cdb.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)")
+      .run("tc1", "p1", "Ctrl", "2026-11-30T10:00:00Z", "2026-11-30T10:05:00Z", null, null, "{}");
+    cdb.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)")
+      .run("tc1:r1", "tc1", 1, "completed", "2026-11-30T10:00:00Z", "2026-11-30T10:00:20Z", "{}");
+    cdb.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)")
+      .run("tc1:r1:attempt:1", "tc1", "tc1:r1", 1, JSON.stringify({ startedAt: "2026-11-30T10:00:01Z" }));
+    cdb.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+      .run("tc1:m1", "tc1", "tc1:r1", "n1", "assistant", "2026-11-30T10:00:10Z", "2026-11-30T10:00:15Z", JSON.stringify({ text: ft }));
+    cdb.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+      .run("tc1:u1", "tc1", "tc1:r1", "nu1", "user", "2026-11-30T10:00:12Z", "2026-11-30T10:00:12Z", JSON.stringify({ createdBy: "user", creationSource: "web", text: "steer" }));
+    cdb.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(1, "thread", "tc1", 0, "run.updated", "2026-11-30T10:00:01Z", "c1", JSON.stringify({ id: "tc1:r1", status: "running" }));
+    cdb.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(10, "thread", "tc1", 1, "message.updated", "2026-11-30T10:00:10Z", "c10", JSON.stringify({ id: "tc1:m1", role: "assistant", text: "draft" }));
+    cdb.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(12, "thread", "tc1", 2, "message.updated", "2026-11-30T10:00:12Z", "c12", JSON.stringify({ id: "tc1:u1", role: "user", text: "steer" }));
+    cdb.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(15, "thread", "tc1", 3, "message.updated", "2026-11-30T10:00:15Z", "c15", JSON.stringify({ id: "tc1:m1", role: "assistant", text: ft }));
+    cdb.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(20, "thread", "tc1", 4, "run.updated", "2026-11-30T10:00:20Z", "c20", JSON.stringify({ id: "tc1:r1", status: "completed" }));
+    cdb.close();
+    const resCtrl = scanDatabase({ file: ctrlDb });
+    assert.equal(resCtrl.updates.tc1?.n, 1, "contiguous sv intact reply after steer lights ON");
+  } finally {
+    fs.rmSync(b1Tmp, { recursive: true, force: true });
+  }
+
+  // ---- B2: 7 completed runs share timestamp; run 1 clears, runs 2-6 have no footer, run 7 lists 1 item -> OFF ----
+  const b2Tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-needs-b2-"));
+  try {
+    const dbPath = path.join(b2Tmp, "statev2.sqlite");
+    const db = new DatabaseSync(dbPath);
+    db.exec(BASE_SCHEMA);
+    const sameTs = "2026-11-30T10:01:00Z";
+    db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)")
+      .run("tb2", "p1", "B2", "2026-11-30T10:00:00Z", sameTs, null, null, "{}");
+    for (let i = 1; i <= 7; i++) {
+      db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)")
+        .run(`tb2:r${i}`, "tb2", i, "completed", "2026-11-30T10:00:00Z", sameTs, "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)")
+        .run(`tb2:r${i}:a1`, "tb2", `tb2:r${i}`, 1, JSON.stringify({ startedAt: "2026-11-30T10:00:01Z" }));
+      const txt = i === 1 ? FOOTER_CLEAR : (i === 7 ? FOOTER_ITEMS(1) : `plain reply ${i}`);
+      db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+        .run(`tb2:m${i}`, "tb2", `tb2:r${i}`, `n${i}`, "assistant", sameTs, sameTs, JSON.stringify({ text: txt }));
+    }
+    db.close();
+    const res = scanDatabase({ file: dbPath });
+    assert.equal(res.ok, true);
+    assert.equal(res.updates.tb2, null, "B2: competing clear on run 1 (7 runs back) must keep pill OFF");
+  } finally {
+    fs.rmSync(b2Tmp, { recursive: true, force: true });
+  }
+
+  // ---- B3: Two runs with increasing completion times & checkpoints; run 1 writes items AFTER run 2 writes clear -> ON ----
+  const b3Tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-needs-b3-"));
+  try {
+    const dbPath = path.join(b3Tmp, "statev2.sqlite");
+    const db = new DatabaseSync(dbPath);
+    db.exec(BASE_SCHEMA);
+    const ftItems = FOOTER_ITEMS(1);
+    db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)")
+      .run("tb3", "p1", "B3", "2026-11-30T10:00:00Z", "2026-11-30T10:02:00Z", null, null, "{}");
+    db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)")
+      .run("tb3:r1", "tb3", 1, "completed", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z", "{}");
+    db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)")
+      .run("tb3:r2", "tb3", 2, "completed", "2026-11-30T10:00:02Z", "2026-11-30T10:02:00Z", "{}");
+    db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)")
+      .run("tb3:r1:a1", "tb3", "tb3:r1", 1, JSON.stringify({ startedAt: "2026-11-30T10:00:01Z" }));
+    db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)")
+      .run("tb3:r2:a1", "tb3", "tb3:r2", 1, JSON.stringify({ startedAt: "2026-11-30T10:00:03Z" }));
+    db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+      .run("tb3:m1", "tb3", "tb3:r1", "n1", "assistant", "2026-11-30T10:00:10Z", "2026-11-30T10:00:25Z", JSON.stringify({ text: ftItems }));
+    db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+      .run("tb3:m2", "tb3", "tb3:r2", "n2", "assistant", "2026-11-30T10:00:12Z", "2026-11-30T10:00:20Z", JSON.stringify({ text: FOOTER_CLEAR }));
+    db.prepare("INSERT INTO orchestration_command_receipts VALUES (?,?,?,?,?,?,?)")
+      .run("command:effect:checkpoint.capture:tb3:r1", "thread", "tb3", "2026-11-30T10:01:00Z", 30, "accepted", "checkpoint.capture");
+    db.prepare("INSERT INTO orchestration_command_receipts VALUES (?,?,?,?,?,?,?)")
+      .run("command:effect:checkpoint.capture:tb3:r2", "thread", "tb3", "2026-11-30T10:02:00Z", 35, "accepted", "checkpoint.capture");
+    // Contiguous stream_versions 0..7: r2 writes clear at seq 20 (sv 4), r1 writes items at seq 25 (sv 5)!
+    db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(1, "thread", "tb3", 0, "run.updated", "2026-11-30T10:00:01Z", "c1", JSON.stringify({ id: "tb3:r1", status: "running" }));
+    db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(2, "thread", "tb3", 1, "run.updated", "2026-11-30T10:00:03Z", "c2", JSON.stringify({ id: "tb3:r2", status: "running" }));
+    db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(10, "thread", "tb3", 2, "message.updated", "2026-11-30T10:00:10Z", "c10", JSON.stringify({ id: "tb3:m1", role: "assistant", text: "draft1" }));
+    db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(12, "thread", "tb3", 3, "message.updated", "2026-11-30T10:00:12Z", "c12", JSON.stringify({ id: "tb3:m2", role: "assistant", text: "draft2" }));
+    db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(20, "thread", "tb3", 4, "message.updated", "2026-11-30T10:00:20Z", "c20", JSON.stringify({ id: "tb3:m2", role: "assistant", text: FOOTER_CLEAR }));
+    db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(25, "thread", "tb3", 5, "message.updated", "2026-11-30T10:00:25Z", "c25", JSON.stringify({ id: "tb3:m1", role: "assistant", text: ftItems }));
+    db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(30, "thread", "tb3", 6, "run.updated", "2026-11-30T10:01:00Z", "c30", JSON.stringify({ id: "tb3:r1", status: "completed" }));
+    db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+      .run(35, "thread", "tb3", 7, "run.updated", "2026-11-30T10:02:00Z", "c35", JSON.stringify({ id: "tb3:r2", status: "completed" }));
+    db.close();
+    const res = scanDatabase({ file: dbPath });
+    assert.equal(res.ok, true);
+    assert.equal(res.updates.tb3?.n, 1, "B3: run 1 writing items at seq 25 after run 2 clear at seq 20 must light ON");
+    assert.equal(res.updates.tb3?.replyId, "tb3:m1");
+  } finally {
+    fs.rmSync(b3Tmp, { recursive: true, force: true });
+  }
+
+  // ---- B4: Live card link conflict quarantine + null/empty thread IDs fail safe to 'andy' across all 3 passes ----
+  const pCard = { liveCardMap: {}, finalWrites: {}, actionSeqs: {}, threadSv: {} };
+  foldObservationsInto(pCard, { liveCardLinks: [["req1", "user:a", "t1"]] });
+  foldObservationsInto(pCard, { liveCardLinks: [["req1", "mcp:a", "t1"]] });
+  assert.equal(pCard.liveCardMap.req1?.conflict, true, "conflicting live card link must be quarantined, never overwritten");
+  const authConflict = resolveCardAuthorship({
+    requests: [{ runtime_request_id: "req1", thread_id: "t1", status: "resolved", resolved_at: "2026-11-30T10:00:00Z" }],
+    receipts: [
+      { command_id: "user:a", aggregate_id: "t1", status: "accepted", command_type: "runtime-request.respond", accepted_at: "2026-11-30T10:00:00Z", result_sequence: 10 },
+      { command_id: "mcp:a", aggregate_id: "t1", status: "accepted", command_type: "runtime-request.respond", accepted_at: "2026-11-30T10:00:00Z", result_sequence: 11 },
+    ],
+    keptEvents: [],
+    liveMap: pCard.liveCardMap,
+  });
+  assert.equal(authConflict.authorOf("req1"), "andy", "quarantined live conflict must fail safe to andy");
+  assert.ok(authConflict.conflicts.length > 0, "quarantined live conflict must be recorded");
+
+  const authNullTid = resolveCardAuthorship({
+    requests: [{ runtime_request_id: "reqNull", thread_id: null, status: "resolved", resolved_at: "2026-11-30T10:00:00Z" }],
+    receipts: [{ command_id: "mcp:null", aggregate_id: null, status: "accepted", command_type: "runtime-request.respond", accepted_at: "2026-11-30T10:00:00Z", result_sequence: 10 }],
+    keptEvents: [{ event_type: "runtime-request.updated", sequence: 10, stream_id: null, command_id: "mcp:null", requestId: "reqNull", status: "resolved" }],
+    liveMap: { reqNull: { cid: "mcp:null", tid: null } },
+  });
+  assert.equal(authNullTid.authorOf("reqNull"), "andy", "null/missing thread IDs must fail safe to andy across all 3 passes");
+
+  // ---- B5 & Should 1: 3 budget skips + cached 4th poll + restart never persists into cleanFps; brokenIds logged with running total ----
+  const b5Tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-needs-b5-"));
+  const persistFile = path.join(b5Tmp, "needs-state.json");
+  const mockWorkerPath = path.join(b5Tmp, "mock-worker.mjs");
+  fs.writeFileSync(mockWorkerPath, `
+    import { parentPort } from "node:worker_threads";
+    let poll = 0;
+    parentPort.on("message", (m) => {
+      poll++;
+      if (m.fingerprints?.t_cool === "fp_cool") {
+        // Cached cooldown skip on poll 4+: NOT in updates, only in fingerprints!
+        parentPort.postMessage({
+          id: m.id, ok: true, partial: false,
+          eligibleIds: ["t_cool", "t_ok", "t_brk"],
+          updates: {},
+          fingerprints: { t_cool: "fp_cool", t_ok: "fp_ok" },
+          deferredTouched: [], budgetSkippedIds: [], brokenIds: [],
+          nextSeq: 10, hadGap: false, svGaps: [], threadSvUpdates: {},
+          liveCardLinks: [], msgObs: [], actionObs: [],
+          stats: { ms: 1, eligible: 3, evaluated: 0, skippedCached: 2, skippedClear: 0, brokenCount: 0, budgetSkipped: 0, cardConflicts: 0 },
+        });
+        return;
+      }
+      parentPort.postMessage({
+        id: m.id, ok: true, partial: false,
+        eligibleIds: ["t_cool", "t_ok", "t_brk"],
+        updates: { t_ok: null, t_brk: null },
+        fingerprints: { t_ok: "fp_ok", t_brk: "fp_brk" },
+        deferredTouched: [],
+        budgetSkippedIds: [["t_cool", "fp_cool"]],
+        brokenIds: poll === 1 ? ["t_brk"] : [],
+        nextSeq: 10, hadGap: false, svGaps: [], threadSvUpdates: {},
+        liveCardLinks: [], msgObs: [], actionObs: [],
+        stats: { ms: 5, eligible: 3, evaluated: 2, skippedCached: 0, skippedClear: 0, brokenCount: poll === 1 ? 1 : 0, budgetSkipped: 1, cardConflicts: 0 },
+      });
+    });
+  `);
+  const logs = [];
+  let svc = null;
+  try {
+    svc = createNeeds({
+      statev2: path.join(b5Tmp, "unused.sqlite"),
+      persistFile,
+      workerUrl: new URL(`file://${mockWorkerPath}`),
+      log: (line) => logs.push(line),
+    });
+    const s1 = await svc.tick(); // budget skip #1 + broken t_brk
+    const s2 = await svc.tick(); // budget skip #2
+    const s3 = await svc.tick(); // budget skip #3 -> enters in-memory cooldown
+    const s4 = await svc.tick(); // poll 4: cached cooldown skip -> MUST NOT enter cleanFps!
+    assert.equal(s1.stats.brokenTotal, 1, "Should 1: running brokenTotal tracks unique broken threads");
+    assert.equal(s4.stats.brokenTotal, 1, "Should 1: running brokenTotal persists across later polls");
+    assert.ok(logs.some((l) => l.includes("t_brk") && l.includes("running total 1")), `Should 1 log must name thread ID & running total: ${logs.join(" | ")}`);
+    assert.equal(svc._persisted().cleanFps.t_ok, "fp_ok", "clean thread persisted in cleanFps");
+    assert.equal(svc._persisted().cleanFps.t_cool, undefined, "B5: budget-cooled thread must NEVER leak into cleanFps after poll 4");
+    svc.dispose();
+    svc = null;
+
+    const saved = JSON.parse(fs.readFileSync(persistFile, "utf8"));
+    assert.equal(saved.cleanFps.t_cool, undefined, "B5: saved needs-state.json must NOT contain budget-cooled thread in cleanFps");
+    assert.equal(saved.cleanFps.t_ok, "fp_ok");
+  } finally {
+    try { svc?.dispose(); } catch {}
+    fs.rmSync(b5Tmp, { recursive: true, force: true });
   }
 });

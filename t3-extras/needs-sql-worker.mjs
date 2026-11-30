@@ -30,7 +30,6 @@ const REQUIRED = {
 
 const ELIGIBLE = `archived_at IS NULL AND deleted_at IS NULL
   AND IFNULL(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.relationshipToParent') END, '') != 'subagent'`;
-const CK_PREFIX = "command:effect:checkpoint.capture:";
 
 function schemaOk(db) {
   const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
@@ -50,17 +49,28 @@ function safeJson(raw) {
 /**
  * Scan newly arrived orchestration_events (sequence > sinceSeq, bounded per tick) via the
  * INTEGER PRIMARY KEY (`sequence > ? AND +aggregate_kind = 'thread'`, <1ms).
+ * Tracks per-thread stream_version continuity (Blocker 1 fix) so internal pruned events on a
+ * thread stream always flag a gap even when global MIN(sequence) hasn't moved.
  * Hashes ONLY assistant messages (never user text); records user-message and resolved-card
  * sequences without storing any message body.
  */
-function scanIncrementalEvents(db, sinceSeq, maxRows = 4000) {
+function scanIncrementalEvents(db, sinceSeq, prevThreadSv = null, maxRows = 4000) {
   const bounds = db.prepare("SELECT COALESCE(MIN(sequence), 0) AS mn, COALESCE(MAX(sequence), 0) AS mx FROM orchestration_events").get();
   const dbMinSeq = Number(bounds?.mn) || 0;
   const dbMaxSeq = Number(bounds?.mx) || 0;
   const hadGap = Number.isInteger(sinceSeq) && sinceSeq > 0 && dbMinSeq > sinceSeq + 1;
   const startSeq = Number.isInteger(sinceSeq) && sinceSeq >= 0 ? sinceSeq : Math.max(0, dbMaxSeq - 1000);
   if (dbMaxSeq <= startSeq) {
-    return { nextSeq: dbMaxSeq, hadGap, liveCardLinks: [], msgObs: [], actionObs: [], touchedThreads: [] };
+    return {
+      nextSeq: dbMaxSeq,
+      hadGap,
+      svGaps: [],
+      threadSvUpdates: {},
+      liveCardLinks: [],
+      msgObs: [],
+      actionObs: [],
+      touchedThreads: [],
+    };
   }
   const rows = db.prepare(`
     SELECT sequence, stream_id, stream_version, event_type, occurred_at, command_id,
@@ -72,6 +82,9 @@ function scanIncrementalEvents(db, sinceSeq, maxRows = 4000) {
     LIMIT ?
   `).all(startSeq, maxRows);
 
+  const lastSv = { ...(prevThreadSv && typeof prevThreadSv === "object" ? prevThreadSv : {}) };
+  const svGaps = [];
+  const threadSvUpdates = {};
   const liveCardLinks = [];
   const msgObs = [];
   const actionObs = [];
@@ -79,7 +92,20 @@ function scanIncrementalEvents(db, sinceSeq, maxRows = 4000) {
   let nextSeq = startSeq;
   for (const ev of rows) {
     nextSeq = ev.sequence;
-    if (ev.stream_id) touched.add(ev.stream_id);
+    if (ev.stream_id) {
+      touched.add(ev.stream_id);
+      if (Number.isInteger(ev.stream_version)) {
+        const prev = lastSv[ev.stream_id];
+        if ((prev !== undefined && ev.stream_version !== prev + 1) || (prev === undefined && ev.stream_version > 0)) {
+          svGaps.push({ tid: ev.stream_id, seq: ev.sequence });
+        }
+        lastSv[ev.stream_id] = ev.stream_version;
+        threadSvUpdates[ev.stream_id] = ev.stream_version;
+      } else {
+        svGaps.push({ tid: ev.stream_id, seq: ev.sequence });
+        delete lastSv[ev.stream_id];
+      }
+    }
     const msRaw = Date.parse(ev.occurred_at);
     const ms = Number.isFinite(msRaw) ? msRaw : null;
     if (ev.event_type === "runtime-request.updated") {
@@ -107,7 +133,7 @@ function scanIncrementalEvents(db, sinceSeq, maxRows = 4000) {
       msgObs.push({ tid: ev.stream_id, mid, seq: ev.sequence, sv: ev.stream_version, ms, hash: sha16(p.text) });
     }
   }
-  return { nextSeq, hadGap, liveCardLinks, msgObs, actionObs, touchedThreads: [...touched] };
+  return { nextSeq, hadGap, svGaps, threadSvUpdates, liveCardLinks, msgObs, actionObs, touchedThreads: [...touched] };
 }
 
 export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = {}, sinceSeq = null, deadlineMs = 1700 }) {
@@ -121,16 +147,24 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
     db.exec("PRAGMA query_only = ON");
     if (!schemaOk(db)) return { ok: false, error: "schema" };
 
-    const inc = scanIncrementalEvents(db, sinceSeq);
+    const inc = scanIncrementalEvents(db, sinceSeq, persisted?.threadSv);
     const touchedSet = new Set(inc.touchedThreads);
 
     // Fold this poll's observations into a working copy BEFORE evaluating any thread (B1 fix)
     const workingPersisted = {
       lastSeq: persisted?.lastSeq ?? null,
-      liveCardMap: { ...(persisted?.liveCardMap || {}) },
+      liveCardMap: {},
       finalWrites: {},
       actionSeqs: { ...(persisted?.actionSeqs || {}) },
+      threadSv: { ...(persisted?.threadSv || {}) },
     };
+    for (const [k, v] of Object.entries(persisted?.liveCardMap || {})) {
+      if (v && typeof v === "object") {
+        workingPersisted.liveCardMap[k] = v.conflict ? { ...v, cids: [...(v.cids || [])] } : { ...v };
+      } else if (typeof v === "string") {
+        workingPersisted.liveCardMap[k] = v;
+      }
+    }
     for (const [k, v] of Object.entries(persisted?.finalWrites || {})) {
       if (v && typeof v === "object") workingPersisted.finalWrites[k] = { ...v };
     }
@@ -176,40 +210,10 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       ORDER BY updated_at DESC, message_id DESC
       LIMIT 1
     `);
-    const stmtHasNeeds = db.prepare(`
-      SELECT 1 FROM orchestration_v2_projection_messages
-      WHERE thread_id = ? AND role = 'assistant' AND payload_json LIKE '%needs you%'
-      LIMIT 1
-    `);
     const stmtCompletedDesc = db.prepare(`
       SELECT run_id, ordinal, completed_at FROM orchestration_v2_projection_runs
       WHERE thread_id = ? AND status = 'completed' ORDER BY ordinal DESC
     `);
-    const stmtRunAsstMeta = db.prepare(`
-      SELECT message_id, node_id, created_at
-      FROM orchestration_v2_projection_messages
-      WHERE run_id = ? AND role = 'assistant'
-      ORDER BY created_at ASC, message_id ASC
-    `);
-    const stmtMsgText = db.prepare(`
-      SELECT json_extract(payload_json, '$.text') AS text
-      FROM orchestration_v2_projection_messages
-      WHERE message_id = ?
-    `);
-    const stmtRunTiOrd = db.prepare(`
-      SELECT node_id, ordinal, json_extract(payload_json, '$.messageId') AS message_id
-      FROM orchestration_v2_projection_turn_items
-      WHERE run_id = ? AND type = 'assistant_message'
-      ORDER BY ordinal DESC
-    `);
-    const lastAsstOfRun = (runId) => {
-      const rows = stmtRunAsstMeta.all(runId);
-      if (!rows.length) return null;
-      const best = rows.length === 1 ? rows[0] : pickLastAssistantMessage(rows, stmtRunTiOrd.all(runId));
-      if (!best) return null;
-      const txt = stmtMsgText.get(best.message_id);
-      return { ...best, text: txt?.text ?? null };
-    };
     const stmtRuns = db.prepare(`
       SELECT run_id, thread_id, ordinal, status, requested_at, completed_at, payload_json
       FROM orchestration_v2_projection_runs WHERE thread_id = ? ORDER BY ordinal ASC
@@ -227,20 +231,19 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       WHERE thread_id = ? AND role = 'user'
       ORDER BY created_at ASC, message_id ASC
     `);
+    // Blocker 2 fix: load ALL assistant messages & turn items for the thread (never cap to N tail runs).
     const stmtAsstMsgs = db.prepare(`
       SELECT message_id, thread_id, run_id, node_id, role, created_at, updated_at,
              json_extract(payload_json, '$.text') AS text
       FROM orchestration_v2_projection_messages
-      WHERE thread_id = ? AND role = 'assistant'
-        AND run_id IN (SELECT value FROM json_each(?))
+      WHERE thread_id = ? AND role = 'assistant' AND run_id IS NOT NULL
       ORDER BY created_at ASC, message_id ASC
     `);
     const stmtTurnItems = db.prepare(`
       SELECT thread_id, run_id, node_id, ordinal, type,
              json_extract(payload_json, '$.messageId') AS message_id
       FROM orchestration_v2_projection_turn_items
-      WHERE thread_id = ? AND type = 'assistant_message'
-        AND run_id IN (SELECT value FROM json_each(?))
+      WHERE thread_id = ? AND type = 'assistant_message' AND run_id IS NOT NULL
     `);
     const stmtReqs = db.prepare(`
       SELECT runtime_request_id, thread_id, kind, status, created_at, resolved_at, payload_json
@@ -254,11 +257,19 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
     `);
     const stmtEventsWindow = db.prepare(`
       SELECT sequence, stream_id, stream_version, event_type, occurred_at, command_id, payload_json
-      FROM orchestration_events
-      WHERE aggregate_kind = 'thread' AND stream_id = ?
-        AND event_type IN ('run.updated', 'message.updated', 'turn-item.updated', 'runtime-request.updated')
-      ORDER BY sequence DESC
-      LIMIT 2000
+      FROM (
+        SELECT sequence, stream_id, stream_version, event_type, occurred_at, command_id,
+               CASE
+                 WHEN event_type = 'turn-item.updated' AND json_extract(payload_json, '$.type') != 'assistant_message' THEN NULL
+                 ELSE payload_json
+               END AS payload_json
+        FROM orchestration_events
+        WHERE aggregate_kind = 'thread' AND stream_id = ?
+          AND event_type IN ('run.updated', 'message.updated', 'turn-item.updated', 'runtime-request.updated')
+        ORDER BY sequence DESC
+        LIMIT 2000
+      )
+      WHERE payload_json IS NOT NULL
     `);
     const stmtEventsByCmd = db.prepare(`
       SELECT sequence, stream_id, stream_version, event_type, occurred_at, command_id, payload_json
@@ -268,11 +279,18 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         AND event_type = 'runtime-request.updated'
       ORDER BY sequence ASC
     `);
+    // Blocker 1 fix: covering index scan on UNIQUE idx_orch_events_stream_version(aggregate_kind, stream_id, stream_version)
+    const stmtSvCount = db.prepare(`
+      SELECT COUNT(DISTINCT stream_version) AS cnt
+      FROM orchestration_events
+      WHERE aggregate_kind = 'thread' AND stream_id = ? AND stream_version BETWEEN ? AND ?
+    `);
 
     const updates = {};
     const nextFingerprints = {};
     const deferredTouched = [];
     const budgetSkippedIds = [];
+    const brokenIds = [];
     let evaluated = 0;
     let skippedCached = 0;
     let skippedClear = 0;
@@ -315,60 +333,57 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         continue;
       }
 
-      // Check newest completed runs first (95%+ of settled threads have a footer on compRuns[0]);
-      // only run full-thread stmtHasNeeds scan if the newest 3 runs lack a plan table.
-      let newestPlan = null;
-      let newestPlanIdx = -1;
-      for (let i = 0; i < compRuns.length; i++) {
-        if (i === 3 && !stmtHasNeeds.get(tid)) break;
-        const lastAsst = lastAsstOfRun(compRuns[i].run_id);
-        if (!lastAsst || !lastAsst.text) continue;
-        const parsed = parseNeedsFooter(lastAsst.text);
-        if (parsed.kind !== "none") {
-          newestPlan = parsed;
-          newestPlanIdx = i;
-          break;
-        }
-      }
-      if (!newestPlan) {
+      // Blocker 2 & 3 fix: load ALL assistant messages & turn items across every completed run and skip
+      // ONLY when zero completed runs have a Needs you `items` footer (100% exact; never drops a competing
+      // clear run and never skips an overlapping items reply written after a clear reply).
+      const asstMsgs = stmtAsstMsgs.all(tid);
+      if (!asstMsgs.length) {
         skippedClear++;
         updates[tid] = null;
         continue;
       }
-      const receipts = stmtReceipts.all(tid);
-      const ckByRun = new Map();
-      for (const rc of receipts) {
-        if (typeof rc.command_id === "string" && rc.command_id.startsWith(CK_PREFIX) && Number.isInteger(rc.result_sequence)) {
-          const rid = rc.command_id.slice(CK_PREFIX.length);
-          if (!ckByRun.has(rid) || rc.result_sequence < ckByRun.get(rid)) ckByRun.set(rid, rc.result_sequence);
+      const asstByRun = new Map();
+      let needTurnItems = false;
+      for (const m of asstMsgs) {
+        let arr = asstByRun.get(m.run_id);
+        if (!arr) { arr = []; asstByRun.set(m.run_id, arr); }
+        arr.push(m);
+        if (arr.length > 1) needTurnItems = true;
+      }
+      const turnItems = needTurnItems ? stmtTurnItems.all(tid) : [];
+      const tiByRun = new Map();
+      for (const ti of turnItems) {
+        let arr = tiByRun.get(ti.run_id);
+        if (!arr) { arr = []; tiByRun.set(ti.run_id, arr); }
+        arr.push(ti);
+      }
+      let hasItemsReply = false;
+      for (const cr of compRuns) {
+        const msgs = asstByRun.get(cr.run_id);
+        if (!msgs || !msgs.length) continue;
+        const lastMsg = msgs.length === 1 ? msgs[0] : pickLastAssistantMessage(msgs, tiByRun.get(cr.run_id) || []);
+        if (lastMsg && lastMsg.text && parseNeedsFooter(lastMsg.text).kind === "items") {
+          hasItemsReply = true;
+          break;
         }
       }
-
-      // If the newest plan-table reply is `clear` AND its checkpoint receipt & completion time strictly
-      // follow every earlier completed run (so no earlier `items` reply can tie/pass it), the mark is provably OFF.
-      if (newestPlan.kind === "clear") {
-        const newestRun = compRuns[newestPlanIdx];
-        const myCk = ckByRun.get(newestRun.run_id);
-        const myDone = newestRun.completed_at || "";
-        const allEarlierBoundedBelow = myCk !== undefined && myDone !== "" && compRuns.slice(newestPlanIdx + 1).every((r) => {
-          const ck = ckByRun.get(r.run_id);
-          return ck !== undefined && ck < myCk && (r.completed_at || "") !== "" && r.completed_at <= myDone;
-        });
-        if (allEarlierBoundedBelow || newestPlanIdx === compRuns.length - 1) {
-          skippedClear++;
-          updates[tid] = null;
-          continue;
-        }
+      if (!hasItemsReply) {
+        skippedClear++;
+        updates[tid] = null;
+        continue;
       }
 
       // Full exact Rule 8 evaluation on the candidate thread, bounded by a per-thread budget (B2 fix)
+      const remaining = deadlineMs - (Date.now() - started);
+      if (remaining < 120) {
+        // Not enough budget left in this tick to give a candidate thread a fair evaluation: defer cleanly
+        delete nextFingerprints[tid];
+        partial = true;
+        if (touchedSet.has(tid)) deferredTouched.push(tid);
+        continue;
+      }
       evaluated++;
-      const byDoneDesc = [...compRuns].sort((a, b) => (b.completed_at || "").localeCompare(a.completed_at || "") || b.ordinal - a.ordinal);
-      const tailSet = new Set([
-        ...compRuns.slice(0, Math.min(compRuns.length, newestPlanIdx + 6)).map((r) => r.run_id),
-        ...byDoneDesc.slice(0, Math.min(byDoneDesc.length, 6)).map((r) => r.run_id),
-      ]);
-      const tailJson = JSON.stringify([...tailSet]);
+      const receipts = stmtReceipts.all(tid);
       const winEvents = stmtEventsWindow.all(tid);
       const reqCmdIds = receipts.filter((rc) => rc.command_type === "runtime-request.respond" && rc.command_id).map((rc) => rc.command_id);
       const cmdEvents = reqCmdIds.length ? stmtEventsByCmd.all(JSON.stringify(reqCmdIds), tid) : [];
@@ -377,8 +392,6 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       for (const e of cmdEvents) if (!evBySeq.has(e.sequence)) evBySeq.set(e.sequence, e);
       const keptEvents = [...evBySeq.values()].sort((a, b) => a.sequence - b.sequence);
       const userMsgs = stmtUserMsgs.all(tid);
-      const asstMsgs = stmtAsstMsgs.all(tid, tailJson);
-      const turnItems = stmtTurnItems.all(tid, tailJson);
       const threadRec = {
         thread_id: tid,
         project_id: thread.project_id,
@@ -390,14 +403,6 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
           snoozedUntil: thread.snoozed_until,
         }),
       };
-      const remaining = deadlineMs - (Date.now() - started);
-      if (remaining < 120) {
-        // Not enough budget left in this tick to give a candidate thread a fair evaluation: defer cleanly
-        delete nextFingerprints[tid];
-        partial = true;
-        if (touchedSet.has(tid)) deferredTouched.push(tid);
-        continue;
-      }
       const threadDeadlineAt = Date.now() + Math.min(450, remaining);
       let res;
       try {
@@ -411,6 +416,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
           receipts,
           keptEvents,
           persisted: workingPersisted,
+          svContiguous: (a, b) => Number(stmtSvCount.get(tid, a, b)?.cnt) === (b - a + 1),
           deadlineAt: threadDeadlineAt,
         });
       } catch (err) {
@@ -424,7 +430,10 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         }
         throw err;
       }
-      if (res.broken) brokenCount++;
+      if (res.broken) {
+        brokenCount++;
+        brokenIds.push(tid);
+      }
       cardConflicts += res.cardConflicts || 0;
       updates[tid] = res.on
         ? {
@@ -448,8 +457,11 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       fingerprints: nextFingerprints,
       deferredTouched,
       budgetSkippedIds,
+      brokenIds,
       nextSeq: inc.nextSeq,
       hadGap: inc.hadGap,
+      svGaps: inc.svGaps,
+      threadSvUpdates: inc.threadSvUpdates,
       liveCardLinks: inc.liveCardLinks,
       msgObs: inc.msgObs,
       actionObs: inc.actionObs,

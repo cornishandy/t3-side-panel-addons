@@ -5587,8 +5587,9 @@
       if (hit) {
         hit.scrollIntoView({ block: "center", behavior: "smooth" });
         pendingNeedsScroll = null;
-        return;
       }
+      // Blocker 6 fix: while waiting for the exact marked replyId to mount, never fall back to an older footer.
+      return;
     }
     const cards = [...D.querySelectorAll(FOOTER_CARD)];
     for (let i = cards.length - 1; i >= 0; i--) {

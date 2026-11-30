@@ -43,12 +43,14 @@ export function createNeeds(opts = {}) {
   let threads = {}; // threadId -> { n, topics, more, replyId, completedAt, shelf, countsOnHidden, projectId }
   let fingerprints = {};
   const budgetAttempts = new Map(); // tid -> { fp, count } (allows 3 retries before in-memory cooldown; never persisted)
+  const budgetCooled = new Map(); // tid -> fp (in-memory cooldown ONLY; never written to cleanFps)
+  const seenBroken = new Set(); // running set of thread IDs with broken pools (Rule 10(d))
   let lastOkAt = 0;
   let lastError = null;
   let lastStats = null;
 
   // Persisted live observations & off-thread fingerprints (hashes & IDs only, never user text)
-  let persisted = { lastSeq: null, liveCardMap: {}, finalWrites: {}, actionSeqs: {}, cleanFps: {} };
+  let persisted = { lastSeq: null, liveCardMap: {}, finalWrites: {}, actionSeqs: {}, threadSv: {}, cleanFps: {} };
   let persistedDirty = false;
   let lastSaveAt = 0;
 
@@ -64,6 +66,7 @@ export function createNeeds(opts = {}) {
           liveCardMap: raw.liveCardMap && typeof raw.liveCardMap === "object" ? trimMapObj(raw.liveCardMap, 4000) : {},
           finalWrites: raw.finalWrites && typeof raw.finalWrites === "object" ? trimMapObj(raw.finalWrites, 8000) : {},
           actionSeqs: raw.actionSeqs && typeof raw.actionSeqs === "object" ? trimMapObj(raw.actionSeqs, 8000) : {},
+          threadSv: raw.threadSv && typeof raw.threadSv === "object" ? trimMapObj(raw.threadSv, 8000) : {},
           cleanFps: raw.cleanFps && typeof raw.cleanFps === "object" ? trimMapObj(raw.cleanFps, 3000) : {},
         };
         // Seed in-memory fingerprints from known-OFF threads so cold restarts skip unchanged old threads
@@ -98,11 +101,13 @@ export function createNeeds(opts = {}) {
     }
   }
 
-  function foldObservations(liveCardLinks, msgObs, actionObs, nextSeq, hadGap, eligibleSet) {
+  function foldObservations(liveCardLinks, msgObs, actionObs, svGaps, threadSvUpdates, nextSeq, hadGap, eligibleSet) {
     const changed = foldObservationsInto(persisted, {
       liveCardLinks,
       msgObs,
       actionObs,
+      svGaps,
+      threadSvUpdates,
       nextSeq,
       hadGap,
       eligibleIds: eligibleSet,
@@ -176,9 +181,17 @@ export function createNeeds(opts = {}) {
         }
         lastError = null;
         lastOkAt = now();
-        lastStats = res.stats || null;
         const eligibleSet = new Set(res.eligibleIds || []);
-        foldObservations(res.liveCardLinks, res.msgObs, res.actionObs, res.nextSeq, Boolean(res.hadGap), eligibleSet);
+        foldObservations(
+          res.liveCardLinks,
+          res.msgObs,
+          res.actionObs,
+          res.svGaps,
+          res.threadSvUpdates,
+          res.nextSeq,
+          Boolean(res.hadGap),
+          eligibleSet,
+        );
 
         const nextThreads = {};
         for (const [tid, val] of Object.entries(threads)) {
@@ -190,19 +203,40 @@ export function createNeeds(opts = {}) {
         }
         threads = nextThreads;
 
-        // S-A fix: allow up to 3 retries on budget skips before cooling down in memory; NEVER persist in cleanFps
+        // S-A & Blocker 5 fix: allow up to 3 retries on budget skips before cooling down in memory;
+        // NEVER clear cooldown on a cached cooldown skip and NEVER persist cooled threads into cleanFps.
         const budgetSet = new Set();
-        const budgetCooldownFp = new Map();
         for (const item of res.budgetSkippedIds || []) {
           const [tid, fp] = item;
           budgetSet.add(tid);
           const prev = budgetAttempts.get(tid);
           const count = prev && prev.fp === fp ? prev.count + 1 : 1;
           budgetAttempts.set(tid, { fp, count });
-          if (count >= 3) budgetCooldownFp.set(tid, fp);
+          if (count >= 3) budgetCooled.set(tid, fp);
+          else budgetCooled.delete(tid);
         }
-        for (const tid of Object.keys(res.fingerprints || {})) budgetAttempts.delete(tid);
-        for (const tid of [...budgetAttempts.keys()]) if (!eligibleSet.has(tid)) budgetAttempts.delete(tid);
+        for (const tid of Object.keys(res.updates || {})) {
+          if (!budgetSet.has(tid)) {
+            budgetAttempts.delete(tid);
+            budgetCooled.delete(tid);
+          }
+        }
+        for (const [tid, entry] of [...budgetAttempts.entries()]) {
+          if (!eligibleSet.has(tid)) {
+            budgetAttempts.delete(tid);
+            budgetCooled.delete(tid);
+          } else if (!budgetSet.has(tid) && Object.hasOwn(res.fingerprints || {}, tid) && res.fingerprints[tid] !== entry.fp) {
+            budgetAttempts.delete(tid);
+            budgetCooled.delete(tid);
+          }
+        }
+        for (const [tid, coolFp] of [...budgetCooled.entries()]) {
+          if (!eligibleSet.has(tid)) {
+            budgetCooled.delete(tid);
+          } else if (!budgetSet.has(tid) && Object.hasOwn(res.fingerprints || {}, tid) && res.fingerprints[tid] !== coolFp) {
+            budgetCooled.delete(tid);
+          }
+        }
 
         // Keep fingerprints only for eligible threads; drop deferred touched threads so next poll re-evaluates them (S5 fix)
         const deferredSet = new Set(res.deferredTouched || []);
@@ -211,7 +245,7 @@ export function createNeeds(opts = {}) {
         for (const tid of eligibleSet) {
           if (deferredSet.has(tid)) continue;
           if (budgetSet.has(tid)) {
-            const cool = budgetCooldownFp.get(tid);
+            const cool = budgetCooled.get(tid);
             if (cool) nextFps[tid] = cool; // in-memory cooldown only, never cleanFps
             continue;
           }
@@ -220,15 +254,29 @@ export function createNeeds(opts = {}) {
             : (Object.hasOwn(fingerprints, tid) ? fingerprints[tid] : null);
           if (fp !== null) {
             nextFps[tid] = fp;
-            if (!Object.hasOwn(threads, tid)) nextClean[tid] = fp;
+            if (!Object.hasOwn(threads, tid) && !budgetCooled.has(tid)) nextClean[tid] = fp;
           }
         }
         fingerprints = nextFps;
-        if (Object.keys(nextClean).length !== Object.keys(persisted.cleanFps).length) persistedDirty = true;
+        const prevCleanKeys = Object.keys(persisted.cleanFps);
+        const nextCleanKeys = Object.keys(nextClean);
+        let cleanChanged = prevCleanKeys.length !== nextCleanKeys.length;
+        if (!cleanChanged) {
+          for (const k of nextCleanKeys) {
+            if (persisted.cleanFps[k] !== nextClean[k]) { cleanChanged = true; break; }
+          }
+        }
+        if (cleanChanged) persistedDirty = true;
         persisted.cleanFps = nextClean;
 
-        if (res.stats?.brokenCount > 0) {
-          log(`needs: ${res.stats.brokenCount} thread(s) had contradictory event facts (kept off)`);
+        const brokenIds = Array.isArray(res.brokenIds) ? res.brokenIds : [];
+        for (const tid of brokenIds) seenBroken.add(tid);
+        lastStats = res.stats ? { ...res.stats, brokenTotal: seenBroken.size } : null;
+
+        if (brokenIds.length > 0) {
+          log(`needs: broken pool(s) on [${brokenIds.join(", ")}] (kept off; running total ${seenBroken.size})`);
+        } else if (res.stats?.brokenCount > 0) {
+          log(`needs: ${res.stats.brokenCount} thread(s) had contradictory event facts (kept off; running total ${seenBroken.size})`);
         }
         if (res.stats?.budgetSkipped > 0) {
           log(`needs: ${res.stats.budgetSkipped} thread(s) exceeded per-thread budget (kept off)`);

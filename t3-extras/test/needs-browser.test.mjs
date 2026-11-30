@@ -613,7 +613,45 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
     })()`);
     assert.equal(revealRes, true, "opening header carrying pill reveals first counted hidden thread");
 
-    // 8. S-C: transient ok:false with fresh asOf (<60s) holds pills steady (no flash); stale asOf (>60s) clears pills
+    // 8. B6: when replyId is set but not yet mounted, NEVER scroll an older Needs you footer; wait and scroll ONLY the target reply when it mounts
+    needsPayload = {
+      ...needsPayload,
+      threads: {
+        ...needsPayload.threads,
+        "thr-card": { ...needsPayload.threads["thr-card"], replyId: "msg-late-99" },
+      },
+    };
+    const lateScroll = await ev(`(async () => {
+      // Refresh /needs so thr-card targets msg-late-99 (which is NOT in the DOM yet, while msg-card-2 IS)
+      document.querySelector('button[role="switch"][data-focus="sw-needsYou"]').click();
+      await new Promise(r => setTimeout(r, 60));
+      document.querySelector('button[role="switch"][data-focus="sw-needsYou"]').click();
+      await new Promise(r => setTimeout(r, 150));
+
+      window.__oldScrolled = false;
+      window.__lateScrolled = false;
+      document.getElementById('target-needs-tr').scrollIntoView = () => { window.__oldScrolled = true; };
+
+      const pill = document.querySelector('li[data-thread-item="${envId}:thr-card"] [data-t3x="needs"]');
+      pill.click();
+      await new Promise(r => setTimeout(r, 150));
+      const oldBeforeMount = window.__oldScrolled;
+
+      // Now mount msg-late-99 with its own Needs you footer
+      const late = document.createElement('div');
+      late.setAttribute('data-message-id', 'msg-late-99');
+      late.setAttribute('data-message-role', 'assistant');
+      late.innerHTML = '<div class="chat-markdown"><hr><div class="chat-markdown-table-container"><table><thead><tr><th><span itemprop="settle-no">🔴 Don\\'t settle yet</span></th><th>paused</th><th>0 of 1</th></tr></thead><tbody><tr id="late-needs-tr"><td>Needs you</td><td><strong>1. Late item</strong></td><td></td></tr></tbody></table></div></div>';
+      document.getElementById('chat').append(late);
+      document.getElementById('late-needs-tr').scrollIntoView = () => { window.__lateScrolled = true; };
+      await new Promise(r => setTimeout(r, 200));
+      return { oldBeforeMount, oldAfterMount: window.__oldScrolled, lateAfterMount: window.__lateScrolled };
+    })()`);
+    assert.equal(lateScroll.oldBeforeMount, false, "B6: must NOT fall back to older Needs you footer while target replyId is loading");
+    assert.equal(lateScroll.oldAfterMount, false, "B6: older footer must stay untouched even after target mounts");
+    assert.equal(lateScroll.lateAfterMount, true, "B6: scrolls exact target replyId once it mounts");
+
+    // 9. S-C: transient ok:false with fresh asOf (<60s) holds pills steady (no flash); stale asOf (>60s) clears pills
     needsPayload = { ...needsPayload, ok: false, error: "timeout", asOf: Date.now() - 5000 };
     const transientHold = await ev(`(async () => {
       document.querySelector('button[role="switch"][data-focus="sw-needsYou"]').click(); // off
