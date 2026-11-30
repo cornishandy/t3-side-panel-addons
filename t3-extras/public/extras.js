@@ -5570,11 +5570,18 @@
   function isSamePendingNeedsRow(target) {
     if (!pendingNeedsScroll || forwardingNeedsClick) return true;
     const li = target.closest("li[data-thread-item]");
-    if (pendingNeedsScroll.liEl && li === pendingNeedsScroll.liEl) return true;
-    const item = li ? parseThreadItem(li.getAttribute("data-thread-item")) : null;
-    if (!item || item.threadId !== pendingNeedsScroll.threadId) return false;
-    if (pendingNeedsScroll.env && normId(item.env) !== normId(pendingNeedsScroll.env)) return false;
-    return true;
+    if (!li) return false;
+    const item = parseThreadItem(li.getAttribute("data-thread-item"));
+    if (item) {
+      if (item.threadId !== pendingNeedsScroll.threadId) return false;
+      if (pendingNeedsScroll.env && normId(item.env) !== normId(pendingNeedsScroll.env)) return false;
+      return true;
+    }
+    // Compact row (`data-thread-item="true"`): must be the exact same `<li>` AND still hold the same `thread-row-<id>`
+    if (!pendingNeedsScroll.liEl || li !== pendingNeedsScroll.liEl) return false;
+    const compactRow = li.querySelector('[data-testid^="thread-row-"]');
+    const compactId = compactRow?.getAttribute("data-testid")?.slice("thread-row-".length) || null;
+    return !compactId || compactId === pendingNeedsScroll.threadId;
   }
 
   function tryScrollToNeedsRow() {
@@ -5816,8 +5823,11 @@
                 seenRoute: route?.kind === "thread" && route.threadId === cur.threadId && (!env || normId(route.environmentId) === normId(env)),
               };
             }
-            forwardingNeedsClick = true;
-            try { row.click(); } finally { forwardingNeedsClick = false; }
+            const liveRow = li.querySelector(NEEDS_ROW_SEL);
+            if (liveRow) {
+              forwardingNeedsClick = true;
+              try { liveRow.click(); } finally { forwardingNeedsClick = false; }
+            }
             later(120, tryScrollToNeedsRow);
           }));
           entry = { pill, threadId };

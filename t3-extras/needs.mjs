@@ -69,12 +69,30 @@ export function createNeeds(opts = {}) {
     if (!persistFile) return;
     try {
       const st = fs.lstatSync(persistFile);
-      if (!st.isFile() || st.size > 16 * 1024 * 1024) return;
+      if (!st.isFile() || st.size > 64 * 1024 * 1024) return;
       const raw = JSON.parse(fs.readFileSync(persistFile, "utf8"));
       if (raw && typeof raw === "object") {
+        // R5 B3 fix: expand optional compact cidDict back into liveCardMap conflict entries
+        const rawLive = raw.liveCardMap && typeof raw.liveCardMap === "object" ? raw.liveCardMap : {};
+        const cidDict = Array.isArray(raw.cidDict) ? raw.cidDict : null;
+        let expandedLive = rawLive;
+        if (cidDict) {
+          expandedLive = {};
+          for (const [k, v] of Object.entries(rawLive)) {
+            if (v && typeof v === "object" && v.conflict && Array.isArray(v.cidIdx)) {
+              expandedLive[k] = {
+                conflict: true,
+                cids: v.cidIdx.map((i) => cidDict[i]).filter((c) => typeof c === "string"),
+                tid: v.tid ?? null,
+              };
+            } else {
+              expandedLive[k] = v;
+            }
+          }
+        }
         persisted = {
           lastSeq: Number.isInteger(raw.lastSeq) ? raw.lastSeq : null,
-          liveCardMap: raw.liveCardMap && typeof raw.liveCardMap === "object" ? trimLiveCardMap(raw.liveCardMap, 4000) : {},
+          liveCardMap: trimLiveCardMap(expandedLive, 4000),
           finalWrites: raw.finalWrites && typeof raw.finalWrites === "object" ? trimMapObj(raw.finalWrites, 8000) : {},
           actionSeqs: raw.actionSeqs && typeof raw.actionSeqs === "object" ? trimMapObj(raw.actionSeqs, 8000) : {},
           threadSv: raw.threadSv && typeof raw.threadSv === "object" ? trimMapObj(raw.threadSv, 8000) : {},
@@ -91,22 +109,59 @@ export function createNeeds(opts = {}) {
   }
   loadPersisted();
 
+  function serializePersisted() {
+    // R5 B3 fix: if shared cids repeat across many conflict entries, compact via cidDict so the state file stays small & reloadable
+    const cidCounts = new Map();
+    let totalCidRefs = 0;
+    for (const v of Object.values(persisted.liveCardMap || {})) {
+      if (v && typeof v === "object" && v.conflict && Array.isArray(v.cids)) {
+        totalCidRefs += v.cids.length;
+        for (const c of v.cids) cidCounts.set(c, (cidCounts.get(c) || 0) + 1);
+      }
+    }
+    if (totalCidRefs <= 256 || cidCounts.size >= totalCidRefs) {
+      return JSON.stringify(persisted);
+    }
+    const cidDict = [];
+    const cidToIdx = new Map();
+    const compactLive = {};
+    for (const [k, v] of Object.entries(persisted.liveCardMap)) {
+      if (v && typeof v === "object" && v.conflict && Array.isArray(v.cids)) {
+        const cidIdx = [];
+        for (const c of v.cids) {
+          let idx = cidToIdx.get(c);
+          if (idx === undefined) {
+            idx = cidDict.length;
+            cidDict.push(c);
+            cidToIdx.set(c, idx);
+          }
+          cidIdx.push(idx);
+        }
+        compactLive[k] = { conflict: true, cidIdx, tid: v.tid ?? null };
+      } else {
+        compactLive[k] = v;
+      }
+    }
+    return JSON.stringify({ ...persisted, liveCardMap: compactLive, cidDict });
+  }
+
   function savePersisted(force = false) {
     if (!persistFile || !persistedDirty) return;
     const t = now();
     if (!force && t - lastSaveAt < 15_000) return;
-    persistedDirty = false;
-    lastSaveAt = t;
     const tmp = `${persistFile}.${process.pid}.tmp`;
     try {
       const fd = fs.openSync(tmp, "wx", 0o600);
       try {
-        fs.writeFileSync(fd, JSON.stringify(persisted));
+        fs.writeFileSync(fd, serializePersisted());
         fs.fsyncSync(fd);
       } finally {
         fs.closeSync(fd);
       }
       fs.renameSync(tmp, persistFile);
+      // R5 S1 fix: only clear dirty flag and advance lastSaveAt after durable atomic rename succeeds
+      persistedDirty = false;
+      lastSaveAt = t;
     } catch {
       try { fs.unlinkSync(tmp); } catch {}
     }

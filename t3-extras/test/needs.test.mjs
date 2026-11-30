@@ -1418,10 +1418,13 @@ test("Astra R2-R4 gate regressions (2001 tool_call events, cold/incremental fore
 test("Frozen acceptance check 10(h): three-bucket soundness/completeness across all 4 gates + all 49 mutation controls caught", () => {
   const fixturePath = path.join(SRC, "test/fixtures/needs-rule8-128.json");
   const { rows } = JSON.parse(fs.readFileSync(fixturePath, "utf8"));
+  const frozen10hPath = path.join(SRC, "test/fixtures/needs-10h-520.json");
+  const frozen10h = JSON.parse(fs.readFileSync(frozen10hPath, "utf8"));
 
-  // 1. Three-bucket soundness, completeness, and 4-gate differential against independent placement oracle
+  // 1. Three-bucket soundness, completeness, and 4-gate differential against independent placement oracle AND frozen Python-verified baseline
   const buckets = build10hBuckets(E, { feasibleTarget: 320, mixedTarget: 100, brokenTarget: 100, seed: 2225 });
-  const baseAudit = audit10h({ relations, step, mark }, buckets, null);
+  assert.equal(frozen10h.expected.length, 520, "frozen 10(h) fixture covers all 520 pools");
+  const baseAudit = audit10h({ relations, step, mark }, buckets, frozen10h.expected);
   assert.equal(
     baseAudit.failures,
     0,
@@ -1430,16 +1433,166 @@ test("Frozen acceptance check 10(h): three-bucket soundness/completeness across 
   assert.ok(baseAudit.counts.pairs > 3000, `checked ${baseAudit.counts.pairs} hard pairs`);
   assert.ok(baseAudit.counts.pastPairs > 150, `checked ${baseAudit.counts.pastPairs} past() pairs`);
 
-  // 2. All 49 named mutation controls from CANDIDATE-c31.md §10(f)/§10(h) caught programmatically
+  // 2. All 49 named mutation controls from CANDIDATE-c31.md §10(f)/§10(h) caught programmatically against frozen baseline
   const smallBuckets = {
     feasible: buckets.feasible.slice(0, 40),
     mixed: buckets.mixed.slice(0, 15),
     broken: buckets.broken.slice(0, 15),
   };
-  const smallBase = audit10h({ relations, step, mark }, smallBuckets, null).outputs;
-  const ctrlRes = run49MutationControls(rows, smallBuckets, smallBase);
+  const smallFrozen = [
+    ...frozen10h.expected.slice(0, 40),
+    ...frozen10h.expected.slice(320, 335),
+    ...frozen10h.expected.slice(420, 435),
+  ];
+  const ctrlRes = run49MutationControls(rows, smallBuckets, smallFrozen);
   assert.equal(ctrlRes.total, 49, "must verify all 49 named mutation controls");
   assert.deepEqual(ctrlRes.uncaught, [], `all 49 controls must be caught (uncaught: ${ctrlRes.uncaught.join(", ")})`);
   assert.equal(ctrlRes.caught, 49);
   assert.ok(ctrlRes.details.filter((d) => d.hFail).length >= 30, "10(h) differential catches semantic mutants independently");
+});
+
+test("Astra R5 gate regressions (B1 cross-stream foreign resolve, B2 deferred status/same-batch/foreign-open, B3 640-conflict O(N) reload, B5 parser fences/indent/details, S1 save retry)", async () => {
+  // ---- R5 B5: nested 4-backtick fence, 4-space indented code, non-Needs row in <details> ----
+  {
+    const hdr = "---\n\n| **Don't settle yet** | paused | 1/2 |\n|---|---|--:|";
+    const needs = `${hdr}\n| Needs you | **1. Pick** | |`;
+    assert.equal(parseNeedsFooter(["````markdown", "```text", needs, "```", "````"].join("\n")).kind, "none", "R5 B5: 4-backtick nested fence must not light pill");
+    assert.equal(parseNeedsFooter(needs.split("\n").map((l) => `    ${l}`).join("\n")).kind, "none", "R5 B5: 4-space indented code must not light pill");
+    assert.equal(
+      parseNeedsFooter(`${hdr}\n| Done | Finished | |\n\n<details><summary>Needs you history</summary>\n\n| Running | **4. Build step** | |\n</details>`).kind,
+      "clear",
+      "R5 B5: non-Needs row inside <details> must not count",
+    );
+  }
+
+  const ts = (n) => new Date(Date.UTC(2026, 10, 30, 12, 0, n)).toISOString();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-needs-r5g-"));
+  try {
+    const mkBase = (name) => {
+      const dbPath = path.join(tmp, `${name}.sqlite`);
+      const db = new DatabaseSync(dbPath);
+      db.exec(BASE_SCHEMA);
+      db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)").run("A", "p", "A", ts(0), ts(100), null, null, "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)").run("r", "A", 1, "completed", ts(1), ts(20), "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)").run("r:a1", "A", "r", 1, JSON.stringify({ startedAt: ts(1) }));
+      db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)").run("m", "A", "r", "nm", "assistant", ts(10), ts(12), JSON.stringify({ text: FOOTER_ITEMS(1) }));
+      db.prepare("INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?,?,?,?,?,?,?)").run("Q", "A", "user_input", "resolved", ts(3), ts(30), JSON.stringify({ answers: { q: "yes" } }));
+      db.prepare("INSERT INTO orchestration_command_receipts VALUES (?,?,?,?,?,?,?)").run("mcp:ans", "thread", "A", ts(30), 32, "accepted", "runtime-request.respond");
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(10, "thread", "A", 0, "message.updated", ts(10), "c10", JSON.stringify({ id: "m", role: "assistant", text: "draft" }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(12, "thread", "A", 1, "message.updated", ts(12), "c12", JSON.stringify({ id: "m", role: "assistant", text: FOOTER_ITEMS(1) }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(20, "thread", "A", 2, "run.updated", ts(20), "c20", JSON.stringify({ id: "r", status: "completed" }));
+      return { dbPath, db };
+    };
+
+    // ---- R5 B1: cold scan catches foreign-aggregate resolve on DIFFERENT stream (project/B) with unrelated command_id ----
+    {
+      const { dbPath, db } = mkBase("r5b1");
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(31, "project", "B", 0, "runtime-request.updated", ts(30), "unrelated", JSON.stringify({ id: "Q", status: "resolved" }));
+      db.close();
+      const cold = scanDatabase({ file: dbPath });
+      const warm = scanDatabase({ file: dbPath, sinceSeq: 0 });
+      assert.equal(cold.updates.A, null, "R5 B1: cold scan must quarantine foreign-aggregate cross-stream request-ID match");
+      assert.equal(warm.updates.A, null, "R5 B1: warm scan matches cold scan");
+    }
+
+    // ---- R5 B2: deferred pending-request status, same-batch resolve+opening, and foreign-opening control ----
+    const deferWrap = path.join(tmp, "defer-r5.mjs");
+    fs.writeFileSync(deferWrap, `
+      import { parentPort, Worker } from "node:worker_threads";
+      const inner = new Worker(new URL(${JSON.stringify(new URL("../needs-sql-worker.mjs", import.meta.url).href)}));
+      let n = 0;
+      inner.on("message", (r) => parentPort.postMessage(r));
+      parentPort.on("message", (m) => inner.postMessage({ ...m, deadlineMs: ++n === 2 ? -1 : m.deadlineMs }));
+    `);
+    for (const [label, setup, priorResolve, wantQuarantined] of [
+      ["pending-req-status", (db) => { db.exec("UPDATE orchestration_v2_projection_runtime_requests SET status='pending'"); db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(31, "thread", "A", 3, "runtime-request.updated", ts(31), "mcp:ans", JSON.stringify({ id: "Q", status: "resolved" })); }, false, true],
+      ["same-batch-open", (db) => { db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(30, "thread", "A", 3, "runtime-request.updated", ts(30), "mcp:ans", JSON.stringify({ id: "Q", status: "resolved" })); db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(32, "thread", "A", 4, "runtime-request.updated", ts(32), "open", JSON.stringify({ id: "Q", status: "pending" })); }, false, true],
+      ["foreign-opening-control", (db) => { db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(32, "project", "B", 0, "runtime-request.updated", ts(32), "open", JSON.stringify({ id: "Q", status: "pending" })); }, true, false],
+    ]) {
+      const { dbPath, db } = mkBase(`r5b2-${label}`);
+      const pFile = path.join(tmp, `r5b2-${label}.json`);
+      if (priorResolve) {
+        db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(29, "thread", "A", 3, "runtime-request.updated", ts(29), "mcp:ans", JSON.stringify({ id: "Q", status: "resolved" }));
+      }
+      let svc = createNeeds({ statev2: dbPath, persistFile: pFile, workerUrl: new URL(`file://${deferWrap}`) });
+      try {
+        assert.equal((await svc.tick()).threads.A?.n, 1, label);
+        setup(db);
+        await svc.tick();
+        assert.equal(Boolean(svc._persisted().liveCardMap.Q?.conflict), wantQuarantined, `R5 B2 (${label}): immediate quarantine flag`);
+        db.exec("UPDATE orchestration_v2_projection_threads SET archived_at='2026-12-01'");
+        await svc.tick();
+      } finally {
+        svc.dispose();
+      }
+      db.exec("DELETE FROM orchestration_events WHERE event_type='runtime-request.updated'; UPDATE orchestration_v2_projection_runtime_requests SET status='resolved'; UPDATE orchestration_v2_projection_threads SET archived_at=NULL");
+      svc = createNeeds({ statev2: dbPath, persistFile: pFile });
+      try {
+        const after = await svc.tick();
+        assert.equal(Boolean(after.threads.A), !wantQuarantined, `R5 B2 (${label}): post-unarchive pill state`);
+      } finally {
+        svc.dispose();
+        db.close();
+      }
+    }
+
+    // ---- R5 B3: 640 independent conflicts stay O(N) on disk (~50 KB, 1 cid each) and reload 640/640 ----
+    {
+      const { dbPath, db } = mkBase("r5b3");
+      db.exec("DELETE FROM orchestration_command_receipts; DELETE FROM orchestration_v2_projection_runtime_requests; BEGIN");
+      const insReq = db.prepare("INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?,?,?,?,?,?,?)");
+      const insRec = db.prepare("INSERT INTO orchestration_command_receipts VALUES (?,?,?,?,?,?,?)");
+      const insEv = db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)");
+      for (let i = 0; i < 640; i++) {
+        const rid = `req-${i}`, cid = `mcp:${String(i).padStart(36, "0")}`;
+        insReq.run(rid, "A", "user_input", "resolved", ts(3), ts(30), JSON.stringify({ answers: { q: "yes" } }));
+        insRec.run(cid, "thread", "A", ts(30), 32, "accepted", "runtime-request.respond");
+        insEv.run(1000 + i, "thread", "A", 3 + i, "runtime-request.updated", ts(30), cid, JSON.stringify({ id: rid, status: "resolved" }));
+      }
+      db.exec("COMMIT");
+      db.close();
+      const pFile = path.join(tmp, "r5b3.json");
+      let svc = createNeeds({ statev2: dbPath, persistFile: pFile });
+      try {
+        assert.equal((await svc.tick()).ok, true);
+        assert.equal(svc._persisted().liveCardMap["req-1"]?.cids?.length, 1, "R5 B3: each conflict carries only its own receipt ID");
+      } finally {
+        svc.dispose();
+      }
+      assert.ok(fs.statSync(pFile).size < 256 * 1024, "R5 B3: 640 conflicts stay well under 256 KB on disk");
+      svc = createNeeds({ statev2: dbPath, persistFile: pFile });
+      try {
+        const reloaded = Object.values(svc._persisted().liveCardMap).filter((v) => v?.conflict).length;
+        assert.equal(reloaded, 640, "R5 B3: all 640 conflicts survive restart");
+      } finally {
+        svc.dispose();
+      }
+    }
+
+    // ---- R5 S1: failed save keeps persistedDirty=true and retries cleanly once storage returns ----
+    {
+      const { dbPath, db } = mkBase("r5s1");
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(35, "thread", "A", 3, "runtime-request.updated", ts(35), "mcp:ans", JSON.stringify({ id: "Q", status: "resolved" }));
+      db.close();
+      const missingDir = path.join(tmp, "missing-dir");
+      const pFile = path.join(missingDir, "state.json");
+      let svc = createNeeds({ statev2: dbPath, persistFile: pFile });
+      try {
+        assert.equal((await svc.tick()).ok, true);
+        assert.equal(svc._persisted().liveCardMap.Q?.conflict, true);
+        fs.mkdirSync(missingDir);
+        assert.equal((await svc.tick()).ok, true);
+      } finally {
+        svc.dispose();
+      }
+      svc = createNeeds({ statev2: dbPath, persistFile: pFile });
+      try {
+        assert.equal(svc._persisted().liveCardMap.Q?.conflict, true, "R5 S1: quarantine saved after storage recovers");
+      } finally {
+        svc.dispose();
+      }
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

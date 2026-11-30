@@ -104,6 +104,17 @@ function scanIncrementalEvents(db, sinceSeq, prevThreadSv = null, prevLiveCardMa
   `);
 
   const lastSv = { ...(prevThreadSv && typeof prevThreadSv === "object" ? prevThreadSv : {}) };
+  const seenCidByReq = new Map();
+  const seenReqByCid = new Map();
+  if (prevLiveCardMap && typeof prevLiveCardMap === "object") {
+    for (const [k, v] of Object.entries(prevLiveCardMap)) {
+      const cid = typeof v === "string" ? v : (v && typeof v === "object" && !v.conflict ? v.cid : null);
+      if (typeof cid === "string" && cid) {
+        seenCidByReq.set(k, cid);
+        if (!seenReqByCid.has(cid)) seenReqByCid.set(cid, k);
+      }
+    }
+  }
   const svGaps = [];
   const threadSvUpdates = {};
   const liveCardLinks = [];
@@ -146,12 +157,23 @@ function scanIncrementalEvents(db, sinceSeq, prevThreadSv = null, prevLiveCardMa
           const badRrid = typeof rrid !== "string" || !rrid;
           const badOwner = !owner || owner.status !== "accepted" || owner.command_type !== "runtime-request.respond"
             || owner.aggregate_kind !== "thread" || owner.aggregate_id !== ev.stream_id;
-          const badReq = !reqOwner || reqOwner.thread_id !== ev.stream_id;
+          const badReq = !reqOwner || reqOwner.status !== "resolved" || reqOwner.thread_id !== ev.stream_id;
           const badSeq = owner && Number.isInteger(owner.result_sequence) && Number.isInteger(ev.sequence) && ev.sequence > owner.result_sequence;
-          if (badAgg || badStream || badRrid || badOwner || badReq || badSeq) {
+          const prevCidForReq = !badRrid ? seenCidByReq.get(rrid) : null;
+          const prevReqForCid = seenReqByCid.get(ev.command_id);
+          const conflictMultiCid = Boolean(prevCidForReq && prevCidForReq !== ev.command_id);
+          const conflictReuseCid = Boolean(prevReqForCid && !badRrid && prevReqForCid !== rrid);
+          if (badAgg || badStream || badRrid || badOwner || badReq || badSeq || conflictMultiCid || conflictReuseCid) {
             const qKey = badRrid ? `__quarantined_cid:${ev.command_id}` : rrid;
             const qTid = reqOwner?.thread_id || owner?.aggregate_id || (badStream ? null : ev.stream_id);
-            quarantinedCards.push([qKey, qTid, [ev.command_id]]);
+            const qCids = conflictMultiCid ? [prevCidForReq, ev.command_id] : [ev.command_id];
+            quarantinedCards.push([qKey, qTid, qCids]);
+            if (conflictReuseCid) {
+              quarantinedCards.push([prevReqForCid, qTid, [ev.command_id]]);
+            }
+          } else {
+            seenCidByReq.set(rrid, ev.command_id);
+            seenReqByCid.set(ev.command_id, rrid);
           }
         } else if (typeof rrid === "string" && rrid) {
           // Resolved event with missing command_id fails Pass 2 (`kept_resolve_missing_id`): quarantine immediately
@@ -159,13 +181,15 @@ function scanIncrementalEvents(db, sinceSeq, prevThreadSv = null, prevLiveCardMa
           quarantinedCards.push([rrid, qTid, []]);
         }
         if (rrid && isThreadStream) actionObs.push({ tid: ev.stream_id, id: rrid, seq: ev.sequence, ms });
-      } else if (rrid && Number.isInteger(ev.sequence) && prevLiveCardMap && typeof prevLiveCardMap === "object") {
-        const prevEntry = prevLiveCardMap[rrid];
-        const prevCid = typeof prevEntry === "string" ? prevEntry : (!prevEntry?.conflict ? prevEntry?.cid : null);
+      } else if (isThreadStream && typeof rrid === "string" && rrid && Number.isInteger(ev.sequence)) {
+        // R5 B2 fix: check own-stream openings against BOTH prior polls and earlier same-batch resolves; ignore foreign openings
+        const prevCid = seenCidByReq.get(rrid);
         if (typeof prevCid === "string" && prevCid) {
           const prevRc = stmtReceiptOwner.get(prevCid);
-          if (prevRc && Number.isInteger(prevRc.result_sequence) && ev.sequence >= prevRc.result_sequence) {
-            quarantinedCards.push([rrid, reqOwner?.thread_id || prevRc.aggregate_id || null, [prevCid]]);
+          const ownThread = prevRc && prevRc.aggregate_kind === "thread" && prevRc.aggregate_id === ev.stream_id
+            && (!reqOwner || reqOwner.thread_id === ev.stream_id);
+          if (ownThread && Number.isInteger(prevRc.result_sequence) && ev.sequence >= prevRc.result_sequence) {
+            quarantinedCards.push([rrid, ev.stream_id, [prevCid]]);
           }
         }
       }
@@ -335,14 +359,25 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         AND event_type = 'runtime-request.updated'
       ORDER BY sequence ASC
     `);
-    // R4 B1 fix: indexed lookups (skip-scan distinct non-'thread' aggregate_kind + idx_orch_events_stream_sequence)
-    // so cold scans also catch foreign-aggregate (and nullable synthetic) resolves linked only by request ID.
-    let otherAggKinds = null;
-    const getOtherAggKinds = () => {
-      if (otherAggKinds === null) {
-        const list = [];
+    // R4 B1 & R5 B1 fix: indexed lookups (skip-scan distinct non-'thread' aggregate_kind + idx_orch_events_stream_sequence)
+    // cached once per poll across ALL stream_ids (plus empty-stream thread rows), so cold scans catch foreign-aggregate
+    // and nullable-aggregate resolves linked only by request ID even on another stream (e.g. project/B with unrelated cid).
+    let foreignReqCache = null;
+    const stmtForeignAggReqs = db.prepare(`
+      SELECT sequence, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id, payload_json
+      FROM orchestration_events
+      WHERE aggregate_kind IS ? AND event_type = 'runtime-request.updated'
+    `);
+    const stmtEmptyThreadReqs = db.prepare(`
+      SELECT sequence, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id, payload_json
+      FROM orchestration_events
+      WHERE aggregate_kind = 'thread' AND stream_id = '' AND event_type = 'runtime-request.updated'
+    `);
+    const getForeignReqCache = () => {
+      if (foreignReqCache === null) {
+        const kinds = [];
         const firstRow = db.prepare("SELECT aggregate_kind FROM orchestration_events ORDER BY aggregate_kind ASC LIMIT 1").get();
-        if (firstRow && firstRow.aggregate_kind === null) list.push(null);
+        if (firstRow && firstRow.aggregate_kind === null) kinds.push(null);
         const nonNull = db.prepare(`
           WITH RECURSIVE kinds(k) AS (
             SELECT (SELECT aggregate_kind FROM orchestration_events WHERE aggregate_kind IS NOT NULL ORDER BY aggregate_kind ASC LIMIT 1)
@@ -352,17 +387,31 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
           )
           SELECT k FROM kinds WHERE k IS NOT NULL AND k != 'thread'
         `).all();
-        for (const r of nonNull) list.push(r.k);
-        otherAggKinds = list;
+        for (const r of nonNull) kinds.push(r.k);
+        const byReqId = new Map();
+        const byStreamId = new Map();
+        const addEv = (e) => {
+          if (typeof e.stream_id === "string" && e.stream_id) {
+            let arr = byStreamId.get(e.stream_id);
+            if (!arr) { arr = []; byStreamId.set(e.stream_id, arr); }
+            arr.push(e);
+          }
+          const ep = safeJson(e.payload_json);
+          const rid = ep?.id || ep?.requestId || null;
+          if (typeof rid === "string" && rid) {
+            let arr = byReqId.get(rid);
+            if (!arr) { arr = []; byReqId.set(rid, arr); }
+            arr.push(e);
+          }
+        };
+        for (const ak of kinds) {
+          for (const e of stmtForeignAggReqs.all(ak)) addEv(e);
+        }
+        for (const e of stmtEmptyThreadReqs.all()) addEv(e);
+        foreignReqCache = { byReqId, byStreamId };
       }
-      return otherAggKinds;
+      return foreignReqCache;
     };
-    const stmtForeignAggReqs = db.prepare(`
-      SELECT sequence, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id, payload_json
-      FROM orchestration_events
-      WHERE aggregate_kind IS ? AND stream_id = ? AND event_type = 'runtime-request.updated'
-      ORDER BY sequence ASC
-    `);
     // Blocker 1 fix: covering index scan on UNIQUE idx_orch_events_stream_version(aggregate_kind, stream_id, stream_version)
     const stmtSvCount = db.prepare(`
       SELECT COUNT(DISTINCT stream_version) AS cnt
@@ -478,8 +527,13 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       for (const e of winEvents) evBySeq.set(e.sequence, e);
       for (const e of cmdEvents) if (!evBySeq.has(e.sequence)) evBySeq.set(e.sequence, e);
       if (requests.some((rq) => rq.status === "resolved")) {
-        for (const ak of getOtherAggKinds()) {
-          for (const e of stmtForeignAggReqs.all(ak, tid)) if (!evBySeq.has(e.sequence)) evBySeq.set(e.sequence, e);
+        const fc = getForeignReqCache();
+        const byS = fc.byStreamId.get(tid);
+        if (byS) for (const e of byS) if (!evBySeq.has(e.sequence)) evBySeq.set(e.sequence, e);
+        for (const rq of requests) {
+          if (rq.status !== "resolved" || !rq.runtime_request_id) continue;
+          const byR = fc.byReqId.get(rq.runtime_request_id);
+          if (byR) for (const e of byR) if (!evBySeq.has(e.sequence)) evBySeq.set(e.sequence, e);
         }
       }
       const keptEvents = [...evBySeq.values()].sort((a, b) => a.sequence - b.sequence);
@@ -536,16 +590,9 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         brokenIds.push(tid);
       }
       cardConflicts += res.cardConflicts || 0;
-      // R3 B4 fix: persist every confirmed conflict (including sequence incompatibilities like resolve 35 > receipt 32)
-      if (res.quarantinedCardReqs?.length || res.quarantinedCardRecs?.length) {
-        const qReqs = res.quarantinedCardReqs || [];
-        const qRecs = res.quarantinedCardRecs || [];
-        const batchQ = [];
-        if (qReqs.length) {
-          for (const rrid of qReqs) batchQ.push([rrid, tid, qRecs]);
-        } else {
-          for (const cid of qRecs) batchQ.push([`__quarantined_cid:${cid}`, tid, [cid]]);
-        }
+      // R3 B4 & R5 B3 fix: persist each confirmed conflict with ONLY its own conflicted receipt IDs (never O(N^2) broadcast)
+      if (res.quarantinedCardPairs?.length) {
+        const batchQ = res.quarantinedCardPairs.map(([qKey, qCids]) => [qKey, tid, qCids]);
         quarantinedCards.push(...batchQ);
         foldObservationsInto(workingPersisted, { quarantinedCards: batchQ });
       }

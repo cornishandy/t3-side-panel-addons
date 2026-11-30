@@ -709,7 +709,44 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       cardLi.setAttribute('data-thread-item', origItem);
       cardRow.setAttribute('data-sidebar-row', origSrow);
       cardRow.setAttribute('data-testid', origTid);
-      return { oldBeforeMount, oldAfterMount, lateAfterMount, scrolledAfterCompactClick, remoteRes, compactScroll };
+
+      // R5 B6a: reusing the same <li> for a remote row with the same threadId cancels armed scroll on click, Enter, and Space
+      const reusedRemoteRes = [];
+      for (const act of ['click', 'Enter', ' ']) {
+        const lateMsg = document.querySelector('[data-message-id="msg-card-2"]');
+        lateMsg?.remove();
+        window.__lateScrolled = false;
+        cardLi.querySelector('[data-t3x="needs"]').click();
+        await new Promise(r => setTimeout(r, 40));
+        cardLi.setAttribute('data-thread-item', 'env-remote:thr-card');
+        const remBtn = document.createElement('button');
+        remBtn.setAttribute('data-testid', 'thread-row-thr-card');
+        cardRow.replaceWith(remBtn);
+        if (act === 'click') remBtn.click();
+        else remBtn.dispatchEvent(new KeyboardEvent('keydown', { key: act, bubbles: true }));
+        document.getElementById('chat').append(lateMsg);
+        lateMsg.querySelector('tbody tr').scrollIntoView = () => { window.__lateScrolled = true; };
+        await new Promise(r => setTimeout(r, 150));
+        reusedRemoteRes.push({ act, scrolled: window.__lateScrolled });
+        cardLi.setAttribute('data-thread-item', origItem);
+        remBtn.replaceWith(cardRow);
+        const poke = document.createElement('span');
+        document.getElementById('side').append(poke);
+        await new Promise(r => setTimeout(r, 150));
+        poke.remove();
+      }
+
+      // R5 B6b: replacing only the row button inside <li> forwards pill click to the newly mounted button
+      let mountedRowClicks = 0;
+      const clonedRow = cardRow.cloneNode(true);
+      cardRow.replaceWith(clonedRow);
+      clonedRow.addEventListener('click', () => { mountedRowClicks++; });
+      await new Promise(r => setTimeout(r, 150));
+      cardLi.querySelector('[data-t3x="needs"]').click();
+      await new Promise(r => setTimeout(r, 120));
+      clonedRow.replaceWith(cardRow);
+
+      return { oldBeforeMount, oldAfterMount, lateAfterMount, scrolledAfterCompactClick, remoteRes, compactScroll, reusedRemoteRes, mountedRowClicks };
     })()`);
     assert.equal(lateScroll.oldBeforeMount, false, "B6: must NOT fall back to older Needs you footer while target replyId is loading");
     assert.equal(lateScroll.oldAfterMount, false, "B6: older footer must stay untouched even after target mounts");
@@ -717,6 +754,8 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
     assert.equal(lateScroll.scrolledAfterCompactClick, false, "R3 B5: clicking another compact thread-row-* cancels armed late scroll");
     assert.deepEqual(lateScroll.remoteRes.filter((x) => x.scrolled), [], "R4 B4a: remote-env same-ID row cancels scroll on click, Enter, and Space");
     assert.deepEqual(lateScroll.compactScroll, { forwarded: 1, scrolled: true }, "R4 B4b: marked compact row forwards click once and reaches its reply");
+    assert.deepEqual(lateScroll.reusedRemoteRes.filter((x) => x.scrolled), [], "R5 B6a: reused <li> turned remote cancels scroll on click, Enter, and Space");
+    assert.equal(lateScroll.mountedRowClicks, 1, "R5 B6b: pill forwards click to replacement mounted row button");
 
     // 9. S-C: transient ok:false with fresh asOf (<60s) holds pills steady (no flash); stale asOf (>60s) clears pills
     needsPayload = { ...needsPayload, ok: false, error: "timeout", asOf: Date.now() - 5000 };

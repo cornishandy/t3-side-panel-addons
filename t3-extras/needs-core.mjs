@@ -1148,11 +1148,29 @@ function isNeedsYouLabel(cell) {
   return plain === "needs you";
 }
 
+function isIndentedCodeLine(line) {
+  return /^(?: {4,}|\t)/.test(line);
+}
+
+function parseFenceOpen(line) {
+  const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!m) return null;
+  const ch = m[1][0];
+  if (ch === "`" && m[2].includes("`")) return null;
+  return { ch, len: m[1].length };
+}
+
+function isFenceClose(line, fence) {
+  const m = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+  return Boolean(m && m[1][0] === fence.ch && m[1].length >= fence.len);
+}
+
 function parseTableItemsFromLines(lines, startIdx) {
   const items = [];
   let inNeeds = false;
   let i = startIdx;
   for (; i < lines.length; i++) {
+    if (isIndentedCodeLine(lines[i])) break;
     const raw = lines[i].trim();
     if (!raw) break;
     if (/^<sub\b/i.test(raw)) break;
@@ -1192,15 +1210,18 @@ export function parseNeedsFooter(text) {
   let fence = null;
   let lastHr = -1;
   for (let i = 0; i < lines.length; i++) {
-    const t = lines[i].trim();
-    const fm = /^(`{3,}|~{3,})/.exec(t);
-    if (fm) {
-      if (!fence) fence = fm[1][0];
-      else if (t[0] === fence && t.length >= 3) fence = null;
+    const rawLine = lines[i];
+    if (fence) {
+      if (isFenceClose(rawLine, fence)) fence = null;
       continue;
     }
-    if (fence) continue;
-    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(t)) lastHr = i;
+    if (isIndentedCodeLine(rawLine)) continue;
+    const opened = parseFenceOpen(rawLine);
+    if (opened) {
+      fence = opened;
+      continue;
+    }
+    if (/^ {0,3}(?:(?:- *){3,}|(?:\* *){3,}|(?:_ *){3,})$/.test(rawLine.trimEnd())) lastHr = i;
   }
   if (lastHr < 0) return { kind: "none", n: 0, topics: [], more: 0 };
 
@@ -1208,6 +1229,9 @@ export function parseNeedsFooter(text) {
   let idx = lastHr + 1;
   while (idx < lines.length && !lines[idx].trim()) idx++;
   if (idx + 1 >= lines.length) return { kind: "none", n: 0, topics: [], more: 0 };
+  if (isIndentedCodeLine(lines[idx]) || isIndentedCodeLine(lines[idx + 1])) {
+    return { kind: "none", n: 0, topics: [], more: 0 };
+  }
 
   const headerCells = splitTableRow(lines[idx]);
   const sepCells = splitTableRow(lines[idx + 1]);
@@ -1221,18 +1245,45 @@ export function parseNeedsFooter(text) {
   // (e.g., long Thread health watch lists folded under a Needs you <details> block after the table).
   let tailIdx = endIdx;
   while (tailIdx < lines.length && !lines[tailIdx].trim()) tailIdx++;
-  if (tailIdx < lines.length && /^<details\b/i.test(lines[tailIdx].trim())) {
+  if (tailIdx < lines.length && !isIndentedCodeLine(lines[tailIdx]) && /^<details\b/i.test(lines[tailIdx].trim())) {
     const summaryLine = lines[tailIdx].trim();
     if (/needs\s+you/i.test(stripInlineMarkup(summaryLine)) && !/itemprop\s*=\s*["']made["']/i.test(summaryLine)) {
       let j = tailIdx + 1;
+      let detFence = null;
+      let inNeedsRun = false;
       while (j < lines.length && !/^<\/details>/i.test(lines[j].trim())) {
-        const line = lines[j].trim();
+        const rawLine = lines[j];
+        if (detFence) {
+          if (isFenceClose(rawLine, detFence)) detFence = null;
+          j++;
+          continue;
+        }
+        if (isIndentedCodeLine(rawLine)) { j++; continue; }
+        const opened = parseFenceOpen(rawLine);
+        if (opened) { detFence = opened; j++; continue; }
+        const line = rawLine.trim();
         const cells = splitTableRow(line);
         if (cells && cells.length >= 2 && !isSeparatorRow(cells)) {
-          if (isNeedsYouLabel(cells[0]) || /^\d+\.\s+/.test(stripInlineMarkup(cells[0])) || /^\*\*\d+\./.test(cells[1])) {
-            const topic = extractTopic(isNeedsYouLabel(cells[0]) ? cells[1] : `${cells[0]} ${cells[1]}`);
+          const col0Plain = stripInlineMarkup(cells[0]);
+          if (isNeedsYouLabel(cells[0])) {
+            inNeedsRun = true;
+            const topic = extractTopic(cells[1]);
             if (topic) items.push(topic);
+          } else if (/^\d+\.?(?:\s|$)/.test(col0Plain)) {
+            inNeedsRun = false;
+            const topic = extractTopic(`${cells[0]} ${cells[1]}`);
+            if (topic) items.push(topic);
+          } else if (!col0Plain) {
+            if (inNeedsRun || /^\*\*\d+\./.test(cells[1].trim())) {
+              const topic = extractTopic(cells[1]);
+              if (topic) items.push(topic);
+            }
+          } else {
+            // Another explicit col-1 label (e.g. Running, Done, Next) never counts as a Needs you item
+            inNeedsRun = false;
           }
+        } else if (!line) {
+          inNeedsRun = false;
         }
         j++;
       }
@@ -1326,18 +1377,30 @@ export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents
   const reservedRecs = new Set();
   const conflictedReqs = new Set();
   const conflictedRecs = new Set();
+  const conflictedReqRecs = new Map(); // rrid -> Set<cid> (R5 B3: exact per-request receipts, never O(N^2) broadcast)
+  const orphanConflictedRecs = new Set();
   const conflicts = [];
 
+  const linkConflictRec = (r, c) => {
+    let s = conflictedReqRecs.get(r);
+    if (!s) { s = new Set(); conflictedReqRecs.set(r, s); }
+    if (c != null) s.add(c);
+  };
+
   const quarantine = (rrid, cid) => {
+    let attached = false;
     if (rrid != null) {
       conflictedReqs.add(rrid);
       reservedReqs.delete(rrid);
+      linkConflictRec(rrid, cid);
+      if (cid != null) attached = true;
       const old = bindings.get(rrid);
       if (old) {
         bindings.delete(rrid);
         const oldCid = old[0];
         conflictedRecs.add(oldCid);
         reservedRecs.delete(oldCid);
+        linkConflictRec(rrid, oldCid);
         if (recOwner.get(oldCid) === rrid) recOwner.delete(oldCid);
       }
     }
@@ -1350,7 +1413,10 @@ export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents
         conflictedReqs.add(oldRr);
         reservedReqs.delete(oldRr);
         bindings.delete(oldRr);
+        linkConflictRec(oldRr, cid);
+        attached = true;
       }
+      if (!attached) orphanConflictedRecs.add(cid);
     }
   };
 
@@ -1537,11 +1603,23 @@ export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents
     }
   }
 
+  const coveredRecs = new Set();
+  const conflictedPairs = [];
+  for (const [rrid, cset] of [...conflictedReqRecs.entries()].sort(([a], [b]) => cmpStr(a, b))) {
+    const cids = [...cset].sort(cmpStr);
+    for (const c of cids) coveredRecs.add(c);
+    conflictedPairs.push([rrid, cids]);
+  }
+  for (const cid of [...orphanConflictedRecs].sort(cmpStr)) {
+    if (!coveredRecs.has(cid)) conflictedPairs.push([`__quarantined_cid:${cid}`, [cid]]);
+  }
+
   return {
     bindings,
     conflicts,
     conflictedReqs: [...conflictedReqs],
     conflictedRecs: [...conflictedRecs],
+    conflictedPairs,
     recInfo,
     reqOpenSeqs,
     authorOf(rrid) {
@@ -2097,6 +2175,7 @@ export function evaluateThread({
       cardConflicts: cardAuth.conflicts.length,
       quarantinedCardReqs: cardAuth.conflictedReqs,
       quarantinedCardRecs: cardAuth.conflictedRecs,
+      quarantinedCardPairs: cardAuth.conflictedPairs,
     };
   }
 
@@ -2262,6 +2341,7 @@ export function evaluateThread({
       cardConflicts: cardAuth.conflicts.length,
       quarantinedCardReqs: cardAuth.conflictedReqs,
       quarantinedCardRecs: cardAuth.conflictedRecs,
+      quarantinedCardPairs: cardAuth.conflictedPairs,
     };
   }
 
@@ -2308,5 +2388,6 @@ export function evaluateThread({
     cardConflicts: cardAuth.conflicts.length,
     quarantinedCardReqs: cardAuth.conflictedReqs,
     quarantinedCardRecs: cardAuth.conflictedRecs,
+    quarantinedCardPairs: cardAuth.conflictedPairs,
   };
 }
