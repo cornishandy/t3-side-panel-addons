@@ -5640,9 +5640,24 @@
       }
       return null;
     };
+    const isVerdictCard = (el) => {
+      if (!el) return false;
+      if (el.matches(FOOTER_CARD)) return true;
+      const ths = el.querySelectorAll("thead th");
+      if (ths.length < 3) return false;
+      const h0 = ths[0];
+      if (h0.matches('[itemprop~="settle-yes"], [itemprop~="settle-no"]') || h0.querySelector('[itemprop~="settle-yes"], [itemprop~="settle-no"]')) return true;
+      return /\b(?:Safe to settle|Don['’]t settle yet)\b/i.test(h0.textContent || "");
+    };
+    const FOOTER_TABLE_CAND = ".chat-markdown > hr:last-of-type + .chat-markdown-table-container";
+    const findFooterCards = (root) => {
+      const fast = [...root.querySelectorAll(FOOTER_CARD)];
+      const all = [...root.querySelectorAll(FOOTER_TABLE_CAND)].filter((el) => fast.includes(el) || isVerdictCard(el));
+      return all.length ? all : fast;
+    };
     if (pendingNeedsScroll.replyId) {
       const msgEl = D.querySelector(`[data-message-id="${CSS.escape(pendingNeedsScroll.replyId)}"]`);
-      const card = msgEl?.querySelector(FOOTER_CARD);
+      const card = msgEl ? (msgEl.querySelector(FOOTER_CARD) || findFooterCards(msgEl)[0] || null) : null;
       const hit = card ? (findHit(card) || findDetailsHit(card)) : null;
       if (hit) {
         hit.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -5651,7 +5666,7 @@
       // Blocker 6 fix: while waiting for the exact marked replyId to mount, never fall back to an older footer.
       return;
     }
-    const cards = [...D.querySelectorAll(FOOTER_CARD)];
+    const cards = findFooterCards(D);
     for (let i = cards.length - 1; i >= 0; i--) {
       const hit = findHit(cards[i]) || findDetailsHit(cards[i]);
       if (hit) {

@@ -31,10 +31,9 @@ const REQUIRED = {
 const ELIGIBLE = `archived_at IS NULL AND deleted_at IS NULL
   AND IFNULL(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.relationshipToParent') END, '') != 'subagent'`;
 
-// Bounded in-worker resumable scan state (R6 B1, S2 & R8 B4: keeps large streams & cold cross-thread/foreign card audits strictly within deadlineMs)
+// Bounded in-worker resumable scan state (R6 B1, S2 & R9 B1-B3: keeps large streams & cross-stream card audits strictly within deadlineMs)
 const streamResumeCache = new Map(); // `${file}\0${tid}` -> { fp, dbMinSeq, cursorSeq, rows, winLim, streamDone }
-const foreignReqScanCache = new Map(); // file -> { done, dbMinSeq, dbMaxSeq, tasks, taskIdx, chunkLim, byReqId, byStreamId }
-const cmdReqScanCache = new Map(); // file -> { doneCmd, doneNull, dbMinSeq, dbMaxSeq, cursorCid, cursorSeq, nullSeq, chunkLim, byReqId, byStreamId }
+const cmdReqScanCache = new Map(); // file -> { doneCmd, doneNull, dbMinSeq, trackedSeq, cursorCid, cursorSeq, nullSeq, chunkLim, byReqId, byStreamId, byCmdId, seenSeqs }
 
 function extractReqId(p) {
   return (typeof p?.id === "string" && p.id) ? p.id : ((typeof p?.requestId === "string" && p.requestId) ? p.requestId : null);
@@ -340,9 +339,41 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       LIMIT ?
     `).all(limit);
 
-    // R8 B3 fix: when incremental catch-up yielded to stay within deadlineMs, return cleanly so the
-    // next poll resumes from inc.nextSeq before thread evaluation runs on incomplete observations.
+    // R8 B3 & R9 B2 fix: when incremental catch-up yielded to stay within deadlineMs, advance any
+    // in-progress/cached cmdReqScanCache across the observed slice and return cleanly before thread evaluation.
     if (inc.incomplete) {
+      const cached = cmdReqScanCache.get(file);
+      if (
+        cached
+        && cached.dbMinSeq === inc.dbMinSeq
+        && Number.isInteger(sinceSeq)
+        && sinceSeq <= cached.trackedSeq
+        && inc.nextSeq >= cached.trackedSeq
+      ) {
+        for (const e of inc.allReqEvents) {
+          if (e.sequence > cached.trackedSeq && !cached.seenSeqs.has(e.sequence)) {
+            cached.seenSeqs.add(e.sequence);
+            if (typeof e.stream_id === "string" && e.stream_id) {
+              let arr = cached.byStreamId.get(e.stream_id);
+              if (!arr) { arr = []; cached.byStreamId.set(e.stream_id, arr); }
+              arr.push(e);
+            }
+            if (typeof e.command_id === "string" && e.command_id) {
+              let arr = cached.byCmdId.get(e.command_id);
+              if (!arr) { arr = []; cached.byCmdId.set(e.command_id, arr); }
+              arr.push(e);
+            }
+            const ep = safeJson(e.payload_json);
+            const rid = extractReqId(ep);
+            if (typeof rid === "string" && rid) {
+              let arr = cached.byReqId.get(rid);
+              if (!arr) { arr = []; cached.byReqId.set(rid, arr); }
+              arr.push(e);
+            }
+          }
+        }
+        cached.trackedSeq = inc.nextSeq;
+      }
       const eligibleIdsEarly = eligible.map((r) => r.thread_id);
       const keepFps = {};
       const deferEarly = [];
@@ -474,54 +505,10 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       ORDER BY sequence ASC
       LIMIT ?
     `);
-    // R2 B2 & R3 B1 fix: select aggregate_kind and do NOT filter by stream_id or aggregate_kind when fetching
-    // resolve events by command_id, so foreign-aggregate, foreign-stream, null, or empty conflicts are quarantined.
-    const stmtEventsByCmd = db.prepare(`
-      SELECT sequence, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id,
-             CASE WHEN json_valid(payload_json)
-                  THEN json_object(
-                    'id', COALESCE(NULLIF(CASE WHEN json_type(payload_json, '$.id') = 'text' THEN json_extract(payload_json, '$.id') END, ''), NULLIF(CASE WHEN json_type(payload_json, '$.requestId') = 'text' THEN json_extract(payload_json, '$.requestId') END, '')),
-                    'status', CASE WHEN json_type(payload_json, '$.status') = 'text' THEN json_extract(payload_json, '$.status') END
-                  )
-                  ELSE '{}' END AS payload_json
-      FROM orchestration_events
-      WHERE command_id IN (SELECT value FROM json_each(?))
-        AND event_type = 'runtime-request.updated'
-      ORDER BY sequence ASC
-    `);
-    // R4 B1, R5 B1, R6 B1, R7 B1, R7 B3, R8 B2 & R8 B4 fix: resumable indexed lookups (skip-scan distinct
-    // non-'thread' aggregate_kind + empty/null thread stream + non-null AND null command_id scans projecting
-    // compact {id, status} with empty-string id fallback) so cold matches warm strictly within tight deadlines.
-    const stmtForeignAggReqsChunk = db.prepare(`
-      SELECT sequence, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id,
-             CASE WHEN event_type = 'runtime-request.updated'
-                  THEN CASE WHEN json_valid(payload_json)
-                            THEN json_object(
-                              'id', COALESCE(NULLIF(CASE WHEN json_type(payload_json, '$.id') = 'text' THEN json_extract(payload_json, '$.id') END, ''), NULLIF(CASE WHEN json_type(payload_json, '$.requestId') = 'text' THEN json_extract(payload_json, '$.requestId') END, '')),
-                              'status', CASE WHEN json_type(payload_json, '$.status') = 'text' THEN json_extract(payload_json, '$.status') END
-                            )
-                            ELSE '{}' END
-                  ELSE NULL END AS payload_json
-      FROM orchestration_events
-      WHERE aggregate_kind IS ? AND (stream_id, sequence) > (?, ?)
-      ORDER BY stream_id ASC, sequence ASC
-      LIMIT ?
-    `);
-    const stmtAggStreamReqsChunk = db.prepare(`
-      SELECT sequence, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id,
-             CASE WHEN event_type = 'runtime-request.updated'
-                  THEN CASE WHEN json_valid(payload_json)
-                            THEN json_object(
-                              'id', COALESCE(NULLIF(CASE WHEN json_type(payload_json, '$.id') = 'text' THEN json_extract(payload_json, '$.id') END, ''), NULLIF(CASE WHEN json_type(payload_json, '$.requestId') = 'text' THEN json_extract(payload_json, '$.requestId') END, '')),
-                              'status', CASE WHEN json_type(payload_json, '$.status') = 'text' THEN json_extract(payload_json, '$.status') END
-                            )
-                            ELSE '{}' END
-                  ELSE NULL END AS payload_json
-      FROM orchestration_events
-      WHERE aggregate_kind IS ? AND stream_id IS ? AND sequence > ?
-      ORDER BY sequence ASC
-      LIMIT ?
-    `);
+    // R4 B1, R5 B1, R6 B1, R7 B1, R8 B2 & R9 B1-B3 fix: single unified resumable indexed scan over
+    // ALL non-null AND null command_id events (projecting compact {id, status} with empty-id alias fallback).
+    // Indexes byReqId, byStreamId, and byCmdId — covering every aggregate_kind, stream_id, and command_id
+    // in bounded adaptive chunks that resume seamlessly across unrelated appends without ever restarting.
     const stmtCmdReqEventsChunk = db.prepare(`
       SELECT sequence, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id,
              CASE WHEN event_type = 'runtime-request.updated'
@@ -552,142 +539,77 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       ORDER BY sequence ASC
       LIMIT ?
     `);
-    const indexReqEv = (byReqId, byStreamId, e) => {
+    const indexReqEv = (c, e) => {
+      if (c.seenSeqs.has(e.sequence)) return;
+      c.seenSeqs.add(e.sequence);
       if (typeof e.stream_id === "string" && e.stream_id) {
-        let arr = byStreamId.get(e.stream_id);
-        if (!arr) { arr = []; byStreamId.set(e.stream_id, arr); }
+        let arr = c.byStreamId.get(e.stream_id);
+        if (!arr) { arr = []; c.byStreamId.set(e.stream_id, arr); }
+        arr.push(e);
+      }
+      if (typeof e.command_id === "string" && e.command_id) {
+        let arr = c.byCmdId.get(e.command_id);
+        if (!arr) { arr = []; c.byCmdId.set(e.command_id, arr); }
         arr.push(e);
       }
       const ep = safeJson(e.payload_json);
       const rid = extractReqId(ep);
       if (typeof rid === "string" && rid) {
-        let arr = byReqId.get(rid);
-        if (!arr) { arr = []; byReqId.set(rid, arr); }
+        let arr = c.byReqId.get(rid);
+        if (!arr) { arr = []; c.byReqId.set(rid, arr); }
         arr.push(e);
       }
     };
-    const advanceForeignReqCache = (stopAt) => {
-      let c = foreignReqScanCache.get(file);
-      if (c && c.done && c.dbMinSeq === inc.dbMinSeq && c.dbMaxSeq === inc.dbMaxSeq) {
-        return c;
-      }
-      if (
-        c && c.done
-        && c.dbMinSeq === inc.dbMinSeq
-        && Number.isInteger(sinceSeq)
-        && sinceSeq <= c.dbMaxSeq
-        && inc.nextSeq >= c.dbMaxSeq
-      ) {
-        for (const e of inc.foreignReqEvents) {
-          if (e.sequence > c.dbMaxSeq) indexReqEv(c.byReqId, c.byStreamId, e);
-        }
-        c.dbMaxSeq = inc.nextSeq;
-        return c;
-      }
-      const canResume = Boolean(c && !c.done && c.dbMinSeq === inc.dbMinSeq && c.dbMaxSeq === inc.dbMaxSeq);
-      if (!canResume) {
-        const kinds = [];
-        const firstRow = db.prepare("SELECT aggregate_kind FROM orchestration_events ORDER BY aggregate_kind ASC LIMIT 1").get();
-        if (firstRow && firstRow.aggregate_kind === null) kinds.push(null);
-        const nonNull = db.prepare(`
-          WITH RECURSIVE kinds(k) AS (
-            SELECT (SELECT aggregate_kind FROM orchestration_events WHERE aggregate_kind IS NOT NULL ORDER BY aggregate_kind ASC LIMIT 1)
-            UNION ALL
-            SELECT (SELECT aggregate_kind FROM orchestration_events WHERE aggregate_kind > k ORDER BY aggregate_kind ASC LIMIT 1)
-            FROM kinds WHERE k IS NOT NULL
-          )
-          SELECT k FROM kinds WHERE k IS NOT NULL AND k != 'thread'
-        `).all();
-        for (const r of nonNull) kinds.push(r.k);
-        const tasks = [];
-        for (const ak of kinds) {
-          tasks.push({ mode: "stream", ak, stream: null, seq: -1 });
-          tasks.push({ mode: "range", ak, stream: "", seq: -1 });
-        }
-        tasks.push({ mode: "stream", ak: "thread", stream: "", seq: -1 });
-        tasks.push({ mode: "stream", ak: "thread", stream: null, seq: -1 });
-        c = {
-          done: false,
-          dbMinSeq: inc.dbMinSeq,
-          dbMaxSeq: inc.dbMaxSeq,
-          tasks,
-          taskIdx: 0,
-          chunkLim: 48,
-          byReqId: new Map(),
-          byStreamId: new Map(),
-        };
-        setBounded(foreignReqScanCache, file, c, 4);
-      }
-      while (c.taskIdx < c.tasks.length) {
-        if (Date.now() >= stopAt) return null;
-        const task = c.tasks[c.taskIdx];
-        const lim = c.chunkLim || 48;
-        const t0 = performance.now();
-        const chunk = task.mode === "range"
-          ? stmtForeignAggReqsChunk.all(task.ak, task.stream, task.seq, lim)
-          : stmtAggStreamReqsChunk.all(task.ak, task.stream, task.seq, lim);
-        const dt = performance.now() - t0;
-        if (dt <= 4 && lim < 160) c.chunkLim = Math.min(160, lim * 2);
-        else if (dt > 15 && lim > 16) c.chunkLim = Math.max(16, Math.floor(lim / 2));
-        for (const e of chunk) {
-          if (e.payload_json !== null) indexReqEv(c.byReqId, c.byStreamId, e);
-        }
-        if (chunk.length < lim) {
-          c.taskIdx++;
-          continue;
-        }
-        const last = chunk[chunk.length - 1];
-        if (task.mode === "range") task.stream = last.stream_id;
-        task.seq = last.sequence;
-      }
-      c.done = true;
-      return c;
-    };
     const advanceCmdReqCache = (stopAt) => {
       let c = cmdReqScanCache.get(file);
-      if (c && c.doneCmd && c.doneNull && c.dbMinSeq === inc.dbMinSeq && c.dbMaxSeq === inc.dbMaxSeq) {
-        return c;
-      }
-      if (
-        c && c.doneCmd && c.doneNull
-        && c.dbMinSeq === inc.dbMinSeq
+      const sameMin = Boolean(c && c.dbMinSeq === inc.dbMinSeq);
+      const unchangedHead = Boolean(sameMin && inc.dbMaxSeq === c.trackedSeq);
+      const contiguousAppend = Boolean(
+        sameMin
+        && inc.dbMaxSeq >= c.trackedSeq
         && Number.isInteger(sinceSeq)
-        && sinceSeq <= c.dbMaxSeq
-        && inc.nextSeq >= c.dbMaxSeq
-      ) {
-        for (const e of inc.allReqEvents) {
-          if (e.sequence > c.dbMaxSeq) indexReqEv(c.byReqId, c.byStreamId, e);
+        && sinceSeq <= c.trackedSeq
+        && inc.nextSeq >= c.trackedSeq
+      );
+      if (c && (unchangedHead || contiguousAppend)) {
+        if (contiguousAppend && inc.nextSeq > c.trackedSeq) {
+          for (const e of inc.allReqEvents) {
+            if (e.sequence > c.trackedSeq) indexReqEv(c, e);
+          }
+          c.trackedSeq = inc.nextSeq;
         }
-        c.dbMaxSeq = inc.nextSeq;
-        return c;
-      }
-      const canResume = Boolean(c && (!c.doneCmd || !c.doneNull) && c.dbMinSeq === inc.dbMinSeq && c.dbMaxSeq === inc.dbMaxSeq);
-      if (!canResume) {
+        if (c.doneCmd && c.doneNull) return c;
+      } else {
         c = {
           doneCmd: false,
           doneNull: false,
           dbMinSeq: inc.dbMinSeq,
-          dbMaxSeq: inc.dbMaxSeq,
+          trackedSeq: inc.nextSeq,
           cursorCid: "",
           cursorSeq: -1,
           nullSeq: -1,
-          chunkLim: 64,
+          chunkLim: 48,
           byReqId: new Map(),
           byStreamId: new Map(),
+          byCmdId: new Map(),
+          seenSeqs: new Set(),
         };
         setBounded(cmdReqScanCache, file, c, 4);
       }
       while (!c.doneCmd) {
         if (Date.now() >= stopAt) return null;
-        const lim = c.chunkLim || 64;
+        const lim = c.chunkLim || 48;
         const t0 = performance.now();
         const chunk = stmtCmdReqEventsChunk.all(c.cursorCid, c.cursorSeq, lim);
         const dt = performance.now() - t0;
-        if (dt <= 4 && lim < 256) c.chunkLim = Math.min(256, lim * 2);
-        else if (dt > 18 && lim > 32) c.chunkLim = Math.max(32, Math.floor(lim / 2));
+        let sawReq = false;
         for (const e of chunk) {
-          if (e.payload_json !== null) indexReqEv(c.byReqId, c.byStreamId, e);
+          if (e.payload_json !== null) { sawReq = true; indexReqEv(c, e); }
         }
+        const maxLim = sawReq ? 160 : 512;
+        if (dt <= 4 && lim < maxLim) c.chunkLim = Math.min(maxLim, lim * 2);
+        else if (dt > 15 && lim > 16) c.chunkLim = Math.max(16, Math.floor(lim / 2));
+        else if (sawReq && c.chunkLim > maxLim) c.chunkLim = maxLim;
         if (chunk.length < lim) {
           c.doneCmd = true;
           break;
@@ -698,15 +620,18 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       }
       while (!c.doneNull) {
         if (Date.now() >= stopAt) return null;
-        const lim = c.chunkLim || 64;
+        const lim = c.chunkLim || 48;
         const t0 = performance.now();
         const chunk = stmtNullCmdReqEventsChunk.all(null, c.nullSeq, lim);
         const dt = performance.now() - t0;
-        if (dt <= 4 && lim < 256) c.chunkLim = Math.min(256, lim * 2);
-        else if (dt > 18 && lim > 32) c.chunkLim = Math.max(32, Math.floor(lim / 2));
+        let sawReq = false;
         for (const e of chunk) {
-          if (e.payload_json !== null) indexReqEv(c.byReqId, c.byStreamId, e);
+          if (e.payload_json !== null) { sawReq = true; indexReqEv(c, e); }
         }
+        const maxLim = sawReq ? 160 : 512;
+        if (dt <= 4 && lim < maxLim) c.chunkLim = Math.min(maxLim, lim * 2);
+        else if (dt > 15 && lim > 16) c.chunkLim = Math.max(16, Math.floor(lim / 2));
+        else if (sawReq && c.chunkLim > maxLim) c.chunkLim = maxLim;
         if (chunk.length < lim) {
           c.doneNull = true;
           break;
@@ -740,9 +665,11 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
     for (const thread of eligible) {
       const tid = thread.thread_id;
       const isSettled = thread.settled_override === "settled" || thread.settled_override === 1 || (thread.settled_override == null && Boolean(thread.settled_at));
+      const snoozedUntilMs = typeof thread.snoozed_until === "string" && thread.snoozed_until ? Date.parse(thread.snoozed_until) : NaN;
+      const snoozedActive = Number.isFinite(snoozedUntilMs) && snoozedUntilMs > started ? 1 : 0;
       const liveFlag = liveRunSet.has(tid) ? 1 : 0;
       const pendFlag = pendingReqSet.has(tid) ? 1 : 0;
-      let fp = `${thread.updated_at || ""}|${thread.project_id || ""}|${thread.settled_at || ""}|${thread.settled_override ?? ""}|${thread.snoozed_at || ""}|${thread.snoozed_until || ""}|${liveFlag}|${pendFlag}`;
+      let fp = `${thread.updated_at || ""}|${thread.project_id || ""}|${thread.settled_at || ""}|${thread.settled_override ?? ""}|${thread.snoozed_at || ""}|${thread.snoozed_until || ""}|${snoozedActive}|${liveFlag}|${pendFlag}`;
       // For open/snoozed threads (~50 total), also stamp latest user message, max run ordinal & resolved card time (<3 ms total)
       if (!isSettled || liveFlag || pendFlag || touchedSet.has(tid)) {
         const mo = stmtMaxOrd.get(tid);
@@ -832,7 +759,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       let winEvents = [];
       let winLim = 48;
       let streamDone = false;
-      if (prevResume && prevResume.fp === fp && prevResume.dbMinSeq === inc.dbMinSeq) {
+      if (prevResume && prevResume.fp === fp && prevResume.dbMinSeq === inc.dbMinSeq && !touchedSet.has(tid)) {
         cursorSeq = prevResume.cursorSeq;
         winEvents = prevResume.rows;
         winLim = prevResume.winLim || 48;
@@ -840,7 +767,6 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       } else if (prevResume) {
         streamResumeCache.delete(resumeKey);
       }
-      const sliceEnd = Math.min(pollStopAt, Date.now() + Math.min(250, Math.max(15, pollStopAt - Date.now())));
       let streamYielded = false;
       if (!streamDone) {
         for (;;) {
@@ -857,7 +783,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
           if (dt <= 5 && winLim < 128) winLim = Math.min(128, winLim * 2);
           else if (dt > 20 && winLim > 16) winLim = Math.max(16, Math.floor(winLim / 2));
           cursorSeq = chunk[chunk.length - 1].sequence;
-          if (Date.now() >= sliceEnd) {
+          if (Date.now() >= pollStopAt) {
             setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: false }, 8);
             delete nextFingerprints[tid];
             partial = true;
@@ -876,34 +802,30 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         continue;
       }
 
-      const cmdEvents = reqCmdIds.length ? stmtEventsByCmd.all(JSON.stringify(reqCmdIds)) : [];
       const evBySeq = new Map();
       for (const e of winEvents) evBySeq.set(e.sequence, e);
-      for (const e of cmdEvents) if (!evBySeq.has(e.sequence)) evBySeq.set(e.sequence, e);
-      const mergeReqCache = (cache) => {
-        let added = 0;
-        const byS = cache.byStreamId.get(tid);
-        if (byS) for (const e of byS) if (!evBySeq.has(e.sequence)) { evBySeq.set(e.sequence, e); added++; }
-        for (const rq of requests) {
-          if (rq.status !== "resolved" || !rq.runtime_request_id) continue;
-          const byR = cache.byReqId.get(rq.runtime_request_id);
-          if (byR) for (const e of byR) if (!evBySeq.has(e.sequence)) { evBySeq.set(e.sequence, e); added++; }
-        }
-        return added;
-      };
-      if (hasResolvedReq) {
-        const foreignStopAt = Math.min(pollStopAt, Date.now() + Math.min(250, Math.max(15, pollStopAt - Date.now())));
-        const foreignCache = advanceForeignReqCache(foreignStopAt);
-        if (!foreignCache) {
+      if (hasResolvedReq || reqCmdIds.length) {
+        const cmdReqCache = advanceCmdReqCache(pollStopAt);
+        if (!cmdReqCache) {
           setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: true }, 8);
           delete nextFingerprints[tid];
           partial = true;
           if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
           continue;
         }
-        mergeReqCache(foreignCache);
+        const byS = cmdReqCache.byStreamId.get(tid);
+        if (byS) for (const e of byS) if (!evBySeq.has(e.sequence)) evBySeq.set(e.sequence, e);
+        for (const cid of reqCmdIds) {
+          const byC = cmdReqCache.byCmdId.get(cid);
+          if (byC) for (const e of byC) if (!evBySeq.has(e.sequence)) evBySeq.set(e.sequence, e);
+        }
+        for (const rq of requests) {
+          if (rq.status !== "resolved" || !rq.runtime_request_id) continue;
+          const byR = cmdReqCache.byReqId.get(rq.runtime_request_id);
+          if (byR) for (const e of byR) if (!evBySeq.has(e.sequence)) evBySeq.set(e.sequence, e);
+        }
       }
-      let keptEvents = [...evBySeq.values()].sort((a, b) => a.sequence - b.sequence);
+      const keptEvents = [...evBySeq.values()].sort((a, b) => a.sequence - b.sequence);
       const userMsgs = stmtUserMsgs.all(tid);
       const runs = stmtRuns.all(tid);
       const attempts = stmtAttempts.all(tid);
@@ -922,60 +844,22 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       };
       const evalRemaining = Math.max(1, pollStopAt - Date.now());
       const threadDeadlineAt = Date.now() + Math.min(900, evalRemaining);
-      const runEval = (rcList, evList) => evaluateThread({
-        thread: threadRec,
-        runs,
-        attempts,
-        messages: allMsgs,
-        turnItems,
-        requests,
-        receipts: rcList,
-        keptEvents: evList,
-        persisted: workingPersisted,
-        svContiguous,
-        deadlineAt: threadDeadlineAt,
-      });
       let res;
       try {
-        res = runEval(receipts, keptEvents);
-        // R7 B1 & R8 B1 fix: check whether this thread's mark depends on any accepted card receipt
-        // (including Pass-3 tie-breaking ambiguity where quarantining a competing request could uniquely
-        // bind an mcp: or receipt-ub receipt). Only when sensitive does it run the cross-thread audit.
-        const mcpCids = hasResolvedReq ? reqCmdIds.filter((c) => c.startsWith("mcp:")) : [];
-        if (hasResolvedReq && reqCmdIds.length) {
-          const sameVerdict = (a, b) => a.on === b.on && a.n === b.n && a.replyId === b.replyId && a.broken === b.broken;
-          let sensitive = Boolean(res.hasAmbiguousMcpPass3 || res.hasAmbiguousUbPass3);
-          if (!sensitive && mcpCids.length) {
-            const mcpSet = new Set(mcpCids);
-            sensitive = !sameVerdict(res, runEval(receipts.filter((rc) => !(rc.command_type === "runtime-request.respond" && mcpSet.has(rc.command_id))), keptEvents));
-            if (!sensitive && mcpCids.length > 1) {
-              for (const cid of mcpCids) {
-                if (!sameVerdict(res, runEval(receipts.filter((rc) => rc.command_id !== cid), keptEvents))) {
-                  sensitive = true;
-                  break;
-                }
-              }
-            }
-          }
-          if (!sensitive && res.hasUsedReceiptUb) {
-            sensitive = !sameVerdict(res, runEval(receipts.filter((rc) => rc.command_type !== "runtime-request.respond"), keptEvents));
-          }
-          if (sensitive) {
-            const cmdStopAt = Math.min(pollStopAt, Date.now() + Math.min(250, Math.max(15, pollStopAt - Date.now())));
-            const cmdReqCache = advanceCmdReqCache(cmdStopAt);
-            if (!cmdReqCache) {
-              setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: true }, 8);
-              delete nextFingerprints[tid];
-              partial = true;
-              if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
-              continue;
-            }
-            if (mergeReqCache(cmdReqCache) > 0) {
-              keptEvents = [...evBySeq.values()].sort((a, b) => a.sequence - b.sequence);
-              res = runEval(receipts, keptEvents);
-            }
-          }
-        }
+        res = evaluateThread({
+          thread: threadRec,
+          runs,
+          attempts,
+          messages: allMsgs,
+          turnItems,
+          requests,
+          receipts,
+          keptEvents,
+          persisted: workingPersisted,
+          svContiguous,
+          deadlineAt: threadDeadlineAt,
+          nowMs: started,
+        });
       } catch (err) {
         streamResumeCache.delete(resumeKey);
         if (err instanceof ThreadBudgetError) {

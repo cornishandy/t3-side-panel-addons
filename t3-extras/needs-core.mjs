@@ -1149,7 +1149,7 @@ function isNeedsYouLabel(cell) {
 }
 
 function isIndentedCodeLine(line) {
-  return /^(?: {4,}|\t)/.test(line);
+  return /^(?: {4}| {0,3}\t)/.test(line);
 }
 
 function parseFenceOpen(line) {
@@ -1221,7 +1221,7 @@ export function parseNeedsFooter(text) {
       fence = opened;
       continue;
     }
-    if (/^ {0,3}(?:(?:- *){3,}|(?:\* *){3,}|(?:_ *){3,})$/.test(rawLine.trimEnd())) lastHr = i;
+    if (/^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(rawLine.trimEnd())) lastHr = i;
   }
   if (lastHr < 0) return { kind: "none", n: 0, topics: [], more: 0 };
 
@@ -1865,6 +1865,7 @@ export function evaluateThread({
   persisted = null,
   svContiguous = null,
   deadlineAt = 0,
+  nowMs = Date.now(),
 }) {
   const tid = thread.thread_id;
   const runMap = new Map();
@@ -2401,7 +2402,7 @@ export function evaluateThread({
   const snoozedAtMs = isoMs(tp.snoozedAt);
   const snoozedUntilMs = isoMs(tp.snoozedUntil);
   const isSettled = tp.settledOverride === "settled" || tp.settledOverride === true || (tp.settledOverride == null && Boolean(tp.settledAt));
-  const isSnoozed = Boolean(snoozedUntilMs !== null && snoozedUntilMs > Date.now());
+  const isSnoozed = Boolean(snoozedUntilMs !== null && snoozedUntilMs > nowMs);
   const shelf = isSnoozed ? "snoozed" : isSettled ? "settled" : "main";
   const compMs = isoMs(meta?.completedAt);
 

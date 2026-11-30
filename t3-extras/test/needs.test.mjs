@@ -1737,6 +1737,94 @@ test("Astra R5 gate regressions (B1 cross-stream foreign resolve, B2 deferred st
       assert.equal(done, true, "R8 B4: converged within 5 polls");
       assert.equal(finalCount, 1, "R8 B4: preserved Needs you count");
     }
+
+    // ---- R9 B1 & B2: 2,600 x 180 KB matching-command rows & continuous unrelated appends stay <= 160 ms ----
+    for (const variant of ["same", "moving"]) {
+      const { dbPath, db } = mkBase(`r9-${variant}`);
+      db.exec("CREATE INDEX idx_win ON orchestration_events(aggregate_kind, stream_id, sequence); CREATE INDEX idx_cid ON orchestration_events(command_id, sequence); BEGIN");
+      if (variant === "same") db.exec("UPDATE orchestration_command_receipts SET result_sequence = 8000");
+      const ins = db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)");
+      const blob = JSON.stringify({ id: "neighbor", status: "pending", details: "x".repeat(180 * 1024) });
+      for (let i = 0; i < 2600; i++) {
+        ins.run(100 + i, "thread", "other", i, "runtime-request.updated", ts(30), variant === "same" ? "mcp:ans" : `x${i}`, blob);
+      }
+      ins.run(20000, "thread", "pad", 0, "noop", ts(35), null, "{}");
+      db.exec("COMMIT");
+      let since = 20000, worst = 0, count = null, evals = 0, polls = 0;
+      for (let i = 0; i < 22; i++) {
+        const r = scanDatabase({ file: dbPath, sinceSeq: since, deadlineMs: 160 });
+        assert.equal(r.ok, true);
+        polls++;
+        worst = Math.max(worst, r.stats.ms);
+        since = r.nextSeq;
+        if (Object.hasOwn(r.updates, "A") && r.stats.evaluated) {
+          count = r.updates.A?.n ?? 0;
+          evals++;
+          if (evals === 2) break;
+        }
+        if (variant === "moving" && i < 12) {
+          ins.run(20001 + i, "thread", "pad", 1 + i, "noop", ts(35), null, "{}");
+        }
+      }
+      db.close();
+      assert.ok(worst <= 160, `R9 (${variant}): worst poll ${worst}ms exceeded 160ms`);
+      assert.equal(count, 1, `R9 (${variant}): preserved 1-item mark`);
+      assert.equal(evals, 2, `R9 (${variant}): converged twice`);
+      if (variant === "moving") assert.ok(polls <= 12, `R9 (moving): converged in ${polls} polls while appends continued`);
+    }
+
+    // ---- R9 B3: Cold replay persists cross-thread null-cid alias quarantine even while pill is OFF ----
+    for (const sinceSeq of [null, 0]) {
+      const { dbPath, db } = mkBase(`r9b3-${String(sinceSeq)}`);
+      db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)").run(
+        "new", "A", null, "nn", "user", ts(55), ts(55), JSON.stringify({ createdBy: "user", text: "ack" }),
+      );
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(
+        31, "thread", "B", 0, "runtime-request.updated", ts(30), null, JSON.stringify({ id: "", requestId: "Q", status: "resolved" }),
+      );
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(
+        4050, "thread", "pad", 0, "other", ts(60), null, "{}",
+      );
+      db.close();
+      const r = scanDatabase({ file: dbPath, sinceSeq });
+      const st = {};
+      foldObservationsInto(st, { ...r, eligibleIds: new Set(r.eligibleIds) });
+      assert.equal(r.ok, true);
+      assert.equal(r.updates.A, null, `R9 B3 (${String(sinceSeq)}): newer user msg keeps pill OFF`);
+      assert.equal(Boolean(st.liveCardMap.Q?.conflict), true, `R9 B3 (${String(sinceSeq)}): conflict persisted even while pill OFF`);
+    }
+
+    // ---- R9 B4: Snooze expiry invalidates fingerprint on the first post-expiry warm poll ----
+    {
+      const { dbPath, db } = mkBase("r9b4-snooze");
+      const realNow = Date.now;
+      const baseNow = realNow();
+      db.prepare("UPDATE orchestration_v2_projection_threads SET payload_json = ?").run(
+        JSON.stringify({ snoozedAt: ts(45), snoozedUntil: new Date(baseNow + 1000).toISOString() }),
+      );
+      try {
+        const first = scanDatabase({ file: dbPath });
+        assert.equal(first.updates.A?.shelf, "snoozed");
+        assert.equal(first.updates.A?.countsOnHidden, false);
+        Date.now = () => realNow() + 2000;
+        const warm = scanDatabase({ file: dbPath, sinceSeq: first.nextSeq, fingerprints: first.fingerprints });
+        const fresh = scanDatabase({ file: dbPath, sinceSeq: first.nextSeq });
+        assert.equal(warm.updates.A?.shelf, "main", "R9 B4: warm poll transitions expired snooze to main");
+        assert.equal(warm.updates.A?.countsOnHidden, true, "R9 B4: warm poll updates countsOnHidden");
+        assert.equal(warm.updates.A?.shelf, fresh.updates.A?.shelf);
+        assert.equal(warm.updates.A?.countsOnHidden, fresh.updates.A?.countsOnHidden);
+      } finally {
+        Date.now = realNow;
+        db.close();
+      }
+    }
+
+    // ---- R9 B5: CommonMark 1..3 spaces + tab indented code block is ignored by parseNeedsFooter ----
+    for (const indent of ["    ", "\t", " \t", "  \t", "   \t"]) {
+      const indented = FOOTER_ITEMS(1).split("\n").map((l, idx) => (idx > 1 ? indent + l : l)).join("\n");
+      const parsed = parseNeedsFooter(indented);
+      assert.equal(parsed.kind, "none", `R9 B5: indent ${JSON.stringify(indent)} must not light pill`);
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -509,7 +509,12 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
     // Expanding Show N more clears its pill and reveals settled:more with unloaded count ("1 needs you")
     const afterShelfExpand = await ev(`(async () => {
       document.querySelector('.t3x-shelf-more-btn').click();
-      await new Promise(r => setTimeout(r, 80));
+      for (let i = 0; i < 60; i++) {
+        const settledMore = document.querySelector('#settled-more-btn [data-t3x="needs-hdr"]')?.textContent || null;
+        const shelfMore = document.querySelector('.t3x-shelf-more-btn [data-t3x="needs-hdr"]')?.textContent || null;
+        if (shelfMore === null && settledMore === '1 needs you') break;
+        await new Promise(r => setTimeout(r, 25));
+      }
       return {
         shelfMoreAfter: document.querySelector('.t3x-shelf-more-btn [data-t3x="needs-hdr"]')?.textContent || null,
         settledMoreAfter: document.querySelector('#settled-more-btn [data-t3x="needs-hdr"]')?.textContent || null,
@@ -532,13 +537,16 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
     // 3. Click forwarding on pill -> triggers row click and scrolls target reply's Needs you row into view
     const clickRes = await ev(`(async () => {
       document.querySelector('li[data-thread-item="${envId}:thr-card"] [data-t3x="needs"]').click();
-      await new Promise(r => setTimeout(r, 220));
+      for (let i = 0; i < 60; i++) {
+        if (window.__rowClicked >= 1 && window.__scrolledToNeeds) break;
+        await new Promise(r => setTimeout(r, 25));
+      }
       return { clicks: window.__rowClicked, scrolled: window.__scrolledToNeeds };
     })()`);
     assert.equal(clickRes.clicks, 1, "pill click forwards to row");
     assert.equal(clickRes.scrolled, true, "pill click scrolls target reply's first Needs you row into view");
 
-    // 4. N6: if T3 overwrites aria-describedby on the row, next render heals it cleanly
+    // 4. N6 & R9 B7: if T3 overwrites aria-describedby on the row, next render heals it cleanly (deterministic wait)
     const healedDesc = await ev(`(async () => {
       const row = document.getElementById('card-row');
       const pill = document.querySelector('li[data-thread-item="${envId}:thr-card"] [data-t3x="needs"]');
@@ -546,7 +554,11 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       // Trigger a DOM mutation inside #side so render runs
       const marker = document.createElement('span');
       document.getElementById('side').append(marker);
-      await new Promise(r => setTimeout(r, 120));
+      for (let i = 0; i < 60; i++) {
+        const d = row.getAttribute('aria-describedby') || '';
+        if (d.includes('t3-fresh-desc') && d.includes(pill.id)) break;
+        await new Promise(r => setTimeout(r, 25));
+      }
       marker.remove();
       return { desc: row.getAttribute('aria-describedby'), pillId: pill.id };
     })()`);
@@ -558,7 +570,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       side.style.width = '180px';
       const marker = document.createElement('span');
       side.append(marker);
-      await new Promise(r => setTimeout(r, 120));
+      await new Promise(r => setTimeout(r, 220));
       marker.remove();
       return Math.round(document.getElementById('card-row').getBoundingClientRect().height);
     })()`);
@@ -567,7 +579,10 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
     // 6. Settings toggle via the real ✦ panel: toggling sw-needsYou off removes all pills; toggling back on restores them
     const toggleRes = await ev(`(async () => {
       window.__T3X_PICK_TEST__.openPanel(document.getElementById('panel-anchor'));
-      await new Promise(r => setTimeout(r, 80));
+      for (let i = 0; i < 40; i++) {
+        if (document.querySelector('details.t3x-more')) break;
+        await new Promise(r => setTimeout(r, 25));
+      }
       const det = document.querySelector('details.t3x-more');
       if (det && !det.open) det.open = true;
       const btn = document.querySelector('button[role="switch"][data-focus="sw-needsYou"]');
@@ -575,11 +590,17 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       const initialChecked = btn.getAttribute('aria-checked');
       const labelText = btn.textContent.trim();
       btn.click();
-      await new Promise(r => setTimeout(r, 120));
+      for (let i = 0; i < 60; i++) {
+        if (document.querySelectorAll('[data-t3x="needs"],[data-t3x="needs-hdr"]').length === 0) break;
+        await new Promise(r => setTimeout(r, 25));
+      }
       const offCount = document.querySelectorAll('[data-t3x="needs"],[data-t3x="needs-hdr"]').length;
       const btn2 = document.querySelector('button[role="switch"][data-focus="sw-needsYou"]');
       btn2.click();
-      await new Promise(r => setTimeout(r, 180));
+      for (let i = 0; i < 60; i++) {
+        if (document.querySelectorAll('[data-t3x="needs"],[data-t3x="needs-hdr"]').length > 0) break;
+        await new Promise(r => setTimeout(r, 25));
+      }
       const onCount = document.querySelectorAll('[data-t3x="needs"],[data-t3x="needs-hdr"]').length;
       return { missing: false, initialChecked, labelText, offCount, onCount };
     })()`);
@@ -604,7 +625,10 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
         olderLi.removeAttribute('data-t3x-older');
       }, { once: true });
       btn.click();
-      await new Promise(r => setTimeout(r, 260));
+      for (let i = 0; i < 60; i++) {
+        if (window.__olderRevealed) break;
+        await new Promise(r => setTimeout(r, 25));
+      }
       return window.__olderRevealed;
     })()`);
     assert.equal(revealRes, true, "opening header carrying pill reveals first counted hidden thread");
@@ -620,9 +644,15 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
     const lateScroll = await ev(`(async () => {
       // Refresh /needs so thr-card targets msg-late-99 (which is NOT in the DOM yet, while msg-card-2 IS)
       document.querySelector('button[role="switch"][data-focus="sw-needsYou"]').click();
-      await new Promise(r => setTimeout(r, 60));
+      for (let i = 0; i < 40; i++) {
+        if (document.querySelectorAll('[data-t3x="needs"]').length === 0) break;
+        await new Promise(r => setTimeout(r, 25));
+      }
       document.querySelector('button[role="switch"][data-focus="sw-needsYou"]').click();
-      await new Promise(r => setTimeout(r, 150));
+      for (let i = 0; i < 60; i++) {
+        if (document.querySelector('li[data-thread-item="${envId}:thr-card"] [data-t3x="needs"]')) break;
+        await new Promise(r => setTimeout(r, 25));
+      }
 
       window.__oldScrolled = false;
       window.__lateScrolled = false;
@@ -640,7 +670,10 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       late.innerHTML = '<div class="chat-markdown"><hr><div class="chat-markdown-table-container"><table><thead><tr><th><span itemprop="settle-no">🔴 Don\\'t settle yet</span></th><th>paused</th><th>0 of 1</th></tr></thead><tbody><tr id="late-needs-tr"><td>Needs you</td><td><strong>1. Late item</strong></td><td></td></tr></tbody></table></div></div>';
       document.getElementById('chat').append(late);
       document.getElementById('late-needs-tr').scrollIntoView = () => { window.__lateScrolled = true; };
-      await new Promise(r => setTimeout(r, 200));
+      for (let i = 0; i < 60; i++) {
+        if (window.__lateScrolled) break;
+        await new Promise(r => setTimeout(r, 25));
+      }
       const oldAfterMount = window.__oldScrolled;
       const lateAfterMount = window.__lateScrolled;
 
@@ -698,13 +731,20 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       cardRow.setAttribute('data-testid', 'thread-row-thr-card');
       const marker2 = document.createElement('span');
       document.getElementById('side').append(marker2);
-      await new Promise(r => setTimeout(r, 180));
+      for (let i = 0; i < 60; i++) {
+        if (cardLi.querySelector('[data-t3x="needs"]')) break;
+        await new Promise(r => setTimeout(r, 25));
+      }
+      await new Promise(r => setTimeout(r, 140));
       marker2.remove();
       window.__rowClicked = 0;
       window.__lateScrolled = false;
       const compactPill = cardLi.querySelector('[data-t3x="needs"]');
       compactPill.click();
-      await new Promise(r => setTimeout(r, 180));
+      for (let i = 0; i < 60; i++) {
+        if (window.__rowClicked >= 1 && window.__lateScrolled) break;
+        await new Promise(r => setTimeout(r, 25));
+      }
       const compactScroll = { forwarded: window.__rowClicked, scrolled: window.__lateScrolled };
       cardLi.setAttribute('data-thread-item', origItem);
       cardRow.setAttribute('data-sidebar-row', origSrow);
@@ -749,18 +789,33 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       const clonedRow = cardRow.cloneNode(true);
       cardRow.replaceWith(clonedRow);
       clonedRow.addEventListener('click', () => { mountedRowClicks++; });
-      await new Promise(r => setTimeout(r, 150));
+      await waitPill(cardLi);
       cardLi.querySelector('[data-t3x="needs"]').click();
-      await new Promise(r => setTimeout(r, 120));
+      for (let i = 0; i < 40; i++) {
+        if (mountedRowClicks >= 1) break;
+        await new Promise(r => setTimeout(r, 25));
+      }
       clonedRow.replaceWith(cardRow);
+      await waitPill(cardLi);
 
-      // R6 B3 & R7 B2: details-only Needs you row scrolls ONLY the footer fold after plan table (not earlier body disclosures)
-      // and supports both native <details> and T3's [data-markdown-details] / [data-markdown-details-summary] markup
+      // R6 B3, R7 B2 & R9 B6: plain verdict footer (no itemprop) and details-only footer folds scroll ONLY after plan table
       let detailsScrolled = 0;
       let earlierDetailsScrolled = 0;
       let t3DetailsScrolled = 0;
+      let plainVerdictScrolled = 0;
       const mdWrap = document.querySelector('[data-message-id="msg-late-99"] .chat-markdown');
       const mainRows = [...(mdWrap?.querySelectorAll('tbody tr') || [])];
+      const verdictSpan = mdWrap?.querySelector('thead [itemprop]');
+      const origVerdictProp = verdictSpan?.getAttribute('itemprop');
+      verdictSpan?.removeAttribute('itemprop');
+      if (mainRows[0]) mainRows[0].scrollIntoView = () => { plainVerdictScrolled++; };
+      cardLi.querySelector('[data-t3x="needs"]').click();
+      for (let i = 0; i < 40; i++) {
+        if (plainVerdictScrolled >= 1) break;
+        await new Promise(r => setTimeout(r, 25));
+      }
+      if (verdictSpan && origVerdictProp) verdictSpan.setAttribute('itemprop', origVerdictProp);
+
       const origCells = mainRows.map((tr) => tr.cells?.[0]?.textContent || '');
       for (const tr of mainRows) if (tr.cells?.[0]) tr.cells[0].textContent = 'Done';
       const detBox = document.createElement('div');
@@ -771,16 +826,22 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       earlierBox.querySelector('tbody tr').scrollIntoView = () => { earlierDetailsScrolled++; };
       detBox.querySelector('tbody tr').scrollIntoView = () => { detailsScrolled++; };
       cardLi.querySelector('[data-t3x="needs"]').click();
-      await new Promise(r => setTimeout(r, 220));
+      for (let i = 0; i < 40; i++) {
+        if (detailsScrolled >= 1) break;
+        await new Promise(r => setTimeout(r, 25));
+      }
       earlierBox.remove();
       detBox.innerHTML = '<div data-markdown-details data-markdown-details-open="true"><button data-markdown-details-summary>Needs you</button><div data-markdown-details-content><table><tbody><tr><td>Needs you</td><td><strong>1. Real item</strong></td><td></td></tr></tbody></table></div></div>';
       detBox.querySelector('tbody tr').scrollIntoView = () => { t3DetailsScrolled++; };
       cardLi.querySelector('[data-t3x="needs"]').click();
-      await new Promise(r => setTimeout(r, 220));
+      for (let i = 0; i < 40; i++) {
+        if (t3DetailsScrolled >= 1) break;
+        await new Promise(r => setTimeout(r, 25));
+      }
       detBox.remove();
       mainRows.forEach((tr, idx) => { if (tr.cells?.[0]) tr.cells[0].textContent = origCells[idx]; });
 
-      return { oldBeforeMount, oldAfterMount, lateAfterMount, scrolledAfterCompactClick, remoteRes, compactScroll, reusedRemoteRes, mountedRowClicks, detailsScrolled, earlierDetailsScrolled, t3DetailsScrolled };
+      return { oldBeforeMount, oldAfterMount, lateAfterMount, scrolledAfterCompactClick, remoteRes, compactScroll, reusedRemoteRes, mountedRowClicks, plainVerdictScrolled, detailsScrolled, earlierDetailsScrolled, t3DetailsScrolled };
     })()`);
     assert.equal(lateScroll.oldBeforeMount, false, "B6: must NOT fall back to older Needs you footer while target replyId is loading");
     assert.equal(lateScroll.oldAfterMount, false, "B6: older footer must stay untouched even after target mounts");
@@ -790,6 +851,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
     assert.deepEqual(lateScroll.compactScroll, { forwarded: 1, scrolled: true }, "R4 B4b: marked compact row forwards click once and reaches its reply");
     assert.deepEqual(lateScroll.reusedRemoteRes.filter((x) => x.scrolled), [], "R5 B6a: reused <li> turned remote cancels scroll on click, Enter, and Space");
     assert.equal(lateScroll.mountedRowClicks, 1, "R5 B6b: pill forwards click to replacement mounted row button");
+    assert.equal(lateScroll.plainVerdictScrolled, 1, "R9 B6: plain verdict footer without itemprop still scrolls its Needs you row");
     assert.equal(lateScroll.earlierDetailsScrolled, 0, "R7 B2: earlier disclosure in reply body must NOT steal scroll from footer fold");
     assert.equal(lateScroll.detailsScrolled, 1, "R6 B3 & R7 B2: clicking pill scrolls details-only Needs you row inside open footer <details>");
     assert.equal(lateScroll.t3DetailsScrolled, 1, "R7 B2: clicking pill scrolls Needs you row inside open T3 [data-markdown-details] footer fold");
@@ -798,9 +860,15 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
     needsPayload = { ...needsPayload, ok: false, error: "timeout", asOf: Date.now() - 5000 };
     const transientHold = await ev(`(async () => {
       document.querySelector('button[role="switch"][data-focus="sw-needsYou"]').click(); // off
-      await new Promise(r => setTimeout(r, 60));
+      for (let i = 0; i < 40; i++) {
+        if (document.querySelectorAll('[data-t3x="needs"]').length === 0) break;
+        await new Promise(r => setTimeout(r, 25));
+      }
       document.querySelector('button[role="switch"][data-focus="sw-needsYou"]').click(); // triggers fresh /needs fetch
-      await new Promise(r => setTimeout(r, 150));
+      for (let i = 0; i < 60; i++) {
+        if (document.querySelectorAll('[data-t3x="needs"]').length >= 1) break;
+        await new Promise(r => setTimeout(r, 25));
+      }
       return document.querySelectorAll('[data-t3x="needs"]').length;
     })()`);
     assert.ok(transientHold >= 1, `fresh transient ok:false holds last good pills steady (got ${transientHold})`);
@@ -808,9 +876,12 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
     needsPayload = { ...needsPayload, ok: false, error: "timeout", asOf: Date.now() - 90_000 };
     const staleClear = await ev(`(async () => {
       document.querySelector('button[role="switch"][data-focus="sw-needsYou"]').click(); // off
-      await new Promise(r => setTimeout(r, 60));
+      for (let i = 0; i < 40; i++) {
+        if (document.querySelectorAll('[data-t3x="needs"]').length === 0) break;
+        await new Promise(r => setTimeout(r, 25));
+      }
       document.querySelector('button[role="switch"][data-focus="sw-needsYou"]').click(); // triggers stale /needs fetch
-      await new Promise(r => setTimeout(r, 150));
+      await new Promise(r => setTimeout(r, 220));
       return document.querySelectorAll('[data-t3x="needs"]').length;
     })()`);
     assert.equal(staleClear, 0, "stale ok:false (>60s) clears pills cleanly");
