@@ -36,7 +36,7 @@ export function sha16(text) {
  * Fold newly observed live events into a persisted observation store (mutates a shallow clone
  * or target store). Stores ONLY hashes/IDs/seqs — never user message bodies, titles, or topics.
  */
-export function foldObservationsInto(persisted, { liveCardLinks = [], msgObs = [], actionObs = [], svGaps = [], threadSvUpdates = null, nextSeq = null, hadGap = false, eligibleIds = null } = {}) {
+export function foldObservationsInto(persisted, { liveCardLinks = [], quarantinedCards = [], msgObs = [], actionObs = [], svGaps = [], threadSvUpdates = null, nextSeq = null, hadGap = false, eligibleIds = null } = {}) {
   const MAX_LIVE_CARDS = 4000;
   const MAX_FINAL_WRITES = 8000;
   const MAX_ACTION_SEQS = 8000;
@@ -65,16 +65,17 @@ export function foldObservationsInto(persisted, { liveCardLinks = [], msgObs = [
   }
 
   // Blocker 4 fix: NEVER overwrite a live card link with a different command_id or thread_id;
-  // quarantine conflicts permanently (including missing requestId or thread_id) so Pass 1 keeps
-  // them quarantined across restarts, archiving, and event pruning.
+  // quarantine conflicts permanently (including missing requestId, missing thread_id, or non-thread aggregate_kind)
+  // so Pass 1 keeps them quarantined across restarts, archiving, and event pruning.
   for (const item of liveCardLinks) {
-    const [rawRrid, cid, tid] = item;
+    const [rawRrid, cid, tid, aggKind] = item;
     if (typeof cid !== "string" || !cid) continue;
     const hasRrid = typeof rawRrid === "string" && rawRrid.length > 0;
     const rrid = hasRrid ? rawRrid : `__missing_req:${cid}`;
     const hasTid = typeof tid === "string" && tid.length > 0;
+    const badAgg = aggKind !== undefined && aggKind !== "thread";
     const prev = persisted.liveCardMap[rrid];
-    if (!hasRrid || !hasTid) {
+    if (!hasRrid || !hasTid || badAgg) {
       const prevCids = prev?.conflict ? prev.cids : (typeof prev === "string" ? [prev] : prev?.cid ? [prev.cid] : []);
       const cids = [...new Set([...prevCids, cid])];
       persisted.liveCardMap[rrid] = { conflict: true, cids, tid: prev?.tid || (hasTid ? tid : null) };
@@ -107,6 +108,24 @@ export function foldObservationsInto(persisted, { liveCardLinks = [], msgObs = [
     }
   }
 
+  // R3 B4 fix: persist any confirmed card-authorship conflict (e.g. sequence incompatibility 35 > 32,
+  // wrong aggregate, cross-thread mismatch, duplicate/reused receipt) as a permanent quarantine so
+  // it survives archive -> event prune -> restart -> unarchive.
+  for (const item of quarantinedCards) {
+    if (!Array.isArray(item)) continue;
+    const [rrid, tid, rawCids] = item;
+    if (typeof rrid !== "string" || !rrid) continue;
+    const prev = persisted.liveCardMap[rrid];
+    const prevCids = prev?.conflict ? prev.cids : (typeof prev === "string" ? [prev] : prev?.cid ? [prev.cid] : []);
+    const addCids = Array.isArray(rawCids) ? rawCids.filter((c) => typeof c === "string" && c) : [];
+    const cids = [...new Set([...prevCids, ...addCids])];
+    const nextTid = (typeof prev?.tid === "string" && prev.tid) ? prev.tid : (typeof tid === "string" && tid ? tid : null);
+    if (!prev || !prev.conflict || prev.cids.length !== cids.length || prev.tid !== nextTid) {
+      persisted.liveCardMap[rrid] = { conflict: true, cids, tid: nextTid };
+      dirty = true;
+    }
+  }
+
   // Blocker 1 fix: process per-thread stream_version gaps and assistant message observations
   // strictly in sequence order so an internal missing stream_version prevents false exact finalWrites.
   const timeline = [];
@@ -124,7 +143,9 @@ export function foldObservationsInto(persisted, { liveCardLinks = [], msgObs = [
       continue;
     }
     const o = ev.o;
+    if (typeof o.tid !== "string" || !o.tid) continue;
     const cur = persisted.finalWrites[o.mid];
+    if (cur && cur.tid && cur.tid !== o.tid) continue;
     const hasSv = Number.isInteger(o.sv);
     if (!cur) {
       persisted.finalWrites[o.mid] = {
@@ -179,11 +200,14 @@ export function foldObservationsInto(persisted, { liveCardLinks = [], msgObs = [
     }
   }
 
+  // R3 B2 fix: scope actionSeqs strictly by `${tid}\0${id}` (requires non-empty tid) so a foreign
+  // stream's resolve or user-message sequence can never collide with or be consumed by another thread.
   for (const a of actionObs) {
-    if (!a || typeof a.id !== "string" || !Number.isInteger(a.seq)) continue;
-    const cur = persisted.actionSeqs[a.id];
+    if (!a || typeof a.id !== "string" || !a.id || typeof a.tid !== "string" || !a.tid || !Number.isInteger(a.seq)) continue;
+    const key = `${a.tid}\0${a.id}`;
+    const cur = persisted.actionSeqs[key];
     if (!cur || a.seq < cur.seq) {
-      persisted.actionSeqs[a.id] = { tid: a.tid || null, seq: a.seq, ms: a.ms ?? null };
+      persisted.actionSeqs[key] = { tid: a.tid, seq: a.seq, ms: a.ms ?? null };
       dirty = true;
     }
   }
@@ -1297,10 +1321,11 @@ export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents
     const rrid = ev.requestId ?? null;
     const sq = Number.isInteger(ev.sequence) ? ev.sequence : null;
     const evTid = validTid(ev.stream_id) ? ev.stream_id : null;
+    const aggKind = ev.aggregate_kind === undefined ? "thread" : ev.aggregate_kind;
     if (ev.status === "resolved") {
-      keptResolved.push({ sq, rrid, cid: ev.command_id ?? null, tid: evTid });
-      if (rrid && sq !== null) pushSeq(reqResSeqs, evTid, rrid, sq);
-    } else if (rrid && sq !== null) {
+      keptResolved.push({ sq, rrid, cid: ev.command_id ?? null, tid: evTid, aggKind });
+      if (aggKind === "thread" && rrid && sq !== null) pushSeq(reqResSeqs, evTid, rrid, sq);
+    } else if (aggKind === "thread" && rrid && sq !== null) {
       pushSeq(reqOpenSeqs, evTid, rrid, sq);
     }
   }
@@ -1414,6 +1439,11 @@ export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents
     s.add(v);
   };
   for (const row of keptResolved) {
+    if (row.aggKind !== "thread") {
+      conflicts.push(["kept_resolve_wrong_aggregate", row.sq, row.aggKind, row.tid, row.cid, row.rrid]);
+      quarantine(row.rrid, row.cid);
+      continue;
+    }
     if (!row.rrid || !row.cid || !validTid(row.tid)) {
       conflicts.push(["kept_resolve_missing_id", row.sq, row.tid, row.cid, row.rrid]);
       quarantine(row.rrid, row.cid);
@@ -1520,6 +1550,8 @@ export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents
   return {
     bindings,
     conflicts,
+    conflictedReqs: [...conflictedReqs],
+    conflictedRecs: [...conflictedRecs],
     recInfo,
     reqOpenSeqs,
     authorOf(rrid) {
@@ -1782,7 +1814,8 @@ export function evaluateThread({
     const sq = Number.isInteger(ev.sequence) ? ev.sequence : null;
     const sv = Number.isInteger(ev.stream_version) ? ev.stream_version : null;
     const ms = isoMs(ev.occurred_at);
-    const isOwnStream = ev.stream_id === undefined || ev.stream_id === tid;
+    const aggKind = ev.aggregate_kind === undefined ? "thread" : ev.aggregate_kind;
+    const isOwnStream = aggKind === "thread" && (ev.stream_id === undefined || ev.stream_id === tid);
     if (sv !== null && isOwnStream) keptSvs.add(sv);
 
     if (ev.event_type === "run.updated") {
@@ -1832,6 +1865,7 @@ export function evaluateThread({
       const st = p.status || null;
       keptReqEvents.push({
         event_type: ev.event_type,
+        aggregate_kind: aggKind,
         sequence: sq,
         stream_id: typeof ev.stream_id === "string" && ev.stream_id ? ev.stream_id : null,
         command_id: ev.command_id || null,
@@ -1965,6 +1999,14 @@ export function evaluateThread({
     return nums.length ? Math.max(...nums) : null;
   };
 
+  const ownActionSeq = (id) => {
+    const scoped = persisted?.actionSeqs?.[`${tid}\0${id}`];
+    if (scoped && scoped.tid === tid) return scoped;
+    const legacy = persisted?.actionSeqs?.[id];
+    if (legacy && legacy.tid === tid) return legacy;
+    return null;
+  };
+
   for (const um of userMsgs) {
     // Only user-created messages; exclude limit-resume, idle-compact, /compact, no-turn slash cmds
     if (um.createdBy !== "user") continue;
@@ -1989,7 +2031,7 @@ export function evaluateThread({
     const run = um.runId ? runMap.get(um.runId) : null;
     if (!run) {
       // Legacy no-run message (18 Sep - 2 Oct 2026) -> reaches at its own created_at
-      const mSeq = msgCreatedSeq.get(um.id) || persisted?.actionSeqs?.[um.id] || null;
+      const mSeq = msgCreatedSeq.get(um.id) || ownActionSeq(um.id);
       pool.push(E(`M:${um.id}`, "action", mSeq?.seq ?? null, mSeq?.ms ?? msgMs, 0, null, um.id, null, null, [], 0));
       continue;
     }
@@ -2011,7 +2053,7 @@ export function evaluateThread({
 
     const cands = [];
     // Delivery candidate (kept event or durable persisted actionSeq)
-    const mSeq = msgCreatedSeq.get(um.id) || persisted?.actionSeqs?.[um.id] || null;
+    const mSeq = msgCreatedSeq.get(um.id) || ownActionSeq(um.id);
     const delivT = mSeq?.ms ?? msgMs;
     cands.push(["message", mSeq?.seq ?? null, delivT]);
 
@@ -2063,6 +2105,8 @@ export function evaluateThread({
       ties: 0,
       unkept: 0,
       cardConflicts: cardAuth.conflicts.length,
+      quarantinedCardReqs: cardAuth.conflictedReqs,
+      quarantinedCardRecs: cardAuth.conflictedRecs,
     };
   }
 
@@ -2072,7 +2116,7 @@ export function evaluateThread({
     if (pairedReqIds.has(req.id)) continue;
     if (!hasRealCardAnswer(req.payload, req.kind)) continue;
     if (cardAuth.authorOf(req.id) === "agent") continue;
-    const resEv = reqResolveSeq.get(req.id) || persisted?.actionSeqs?.[req.id] || null;
+    const resEv = reqResolveSeq.get(req.id) || ownActionSeq(req.id);
     const resMs = resEv?.ms ?? isoMs(req.resolvedAt);
     if (resMs === null) continue;
     if (resEv) {
@@ -2101,9 +2145,10 @@ export function evaluateThread({
     const cpSq = checkpointByRun.get(r.id);
     const rsEv = runStartSeq.get(r.id);
 
-    // Positive final-write verification (B1 fix): accept liveObs ONLY when lastHash matches the
-    // projected final text AND no later kept text event after unchangedThroughSeq differs.
-    const liveObs = persisted?.finalWrites?.[lastMsg.id] || null;
+    // Positive final-write verification (B1 fix): accept liveObs ONLY when owned by this thread,
+    // lastHash matches the projected final text, AND no later kept text event after unchangedThroughSeq differs.
+    const rawLiveObs = persisted?.finalWrites?.[lastMsg.id] || null;
+    const liveObs = rawLiveObs && rawLiveObs.tid === tid ? rawLiveObs : null;
     const finalHash = sha16(lastMsg.text);
     const tevs = (msgTextEvents.get(lastMsg.id) || []).slice().sort((a, b) => a.seq - b.seq);
     const liveCoversFinal = Boolean(
@@ -2225,6 +2270,8 @@ export function evaluateThread({
       ties: 0,
       unkept: 0,
       cardConflicts: cardAuth.conflicts.length,
+      quarantinedCardReqs: cardAuth.conflictedReqs,
+      quarantinedCardRecs: cardAuth.conflictedRecs,
     };
   }
 
@@ -2269,5 +2316,7 @@ export function evaluateThread({
     ties: placed.ties.length,
     unkept: placed.unkept.length,
     cardConflicts: cardAuth.conflicts.length,
+    quarantinedCardReqs: cardAuth.conflictedReqs,
+    quarantinedCardRecs: cardAuth.conflictedRecs,
   };
 }

@@ -131,7 +131,7 @@ function scanIncrementalEvents(db, sinceSeq, prevThreadSv = null, maxRows = 4000
         if (reqOwner?.thread_id) touched.add(reqOwner.thread_id);
       }
       if (p?.status === "resolved") {
-        if (ev.command_id) liveCardLinks.push([rrid || "", ev.command_id, ev.stream_id]);
+        if (ev.command_id) liveCardLinks.push([rrid || "", ev.command_id, ev.stream_id, ev.aggregate_kind]);
         if (rrid && isThreadStream) actionObs.push({ tid: ev.stream_id, id: rrid, seq: ev.sequence, ms });
       }
     } else if (isThreadStream && ev.event_type === "message.updated") {
@@ -277,7 +277,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
     // R2 B1 fix: never cap thread events to 2,000 rows (tool_call bursts must never push retained
     // run.updated, message.updated, runtime-request.updated, or assistant_message writes out of view).
     const stmtEventsWindow = db.prepare(`
-      SELECT sequence, stream_id, stream_version, event_type, occurred_at, command_id, payload_json
+      SELECT sequence, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id, payload_json
       FROM orchestration_events
       WHERE aggregate_kind = 'thread' AND stream_id = ?
         AND (
@@ -286,10 +286,10 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         )
       ORDER BY sequence ASC
     `);
-    // R2 B2 fix: do NOT filter by stream_id or aggregate_kind when fetching resolve events by command_id,
-    // so foreign, null, or empty stream_id conflicts sharing a receipt command_id are always quarantined.
+    // R2 B2 & R3 B1 fix: select aggregate_kind and do NOT filter by stream_id or aggregate_kind when fetching
+    // resolve events by command_id, so foreign-aggregate, foreign-stream, null, or empty conflicts are quarantined.
     const stmtEventsByCmd = db.prepare(`
-      SELECT sequence, stream_id, stream_version, event_type, occurred_at, command_id, payload_json
+      SELECT sequence, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id, payload_json
       FROM orchestration_events
       WHERE command_id IN (SELECT value FROM json_each(?))
         AND event_type = 'runtime-request.updated'
@@ -308,6 +308,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
     const budgetSkippedIds = [];
     const brokenIds = [];
     const discoveredCardLinks = [];
+    const quarantinedCards = [];
     let evaluated = 0;
     let skippedCached = 0;
     let skippedClear = 0;
@@ -338,7 +339,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       const elapsed = Date.now() - started;
       if (elapsed > deadlineMs) {
         partial = true;
-        if (touchedSet.has(tid)) deferredTouched.push(tid);
+        if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
         continue;
       }
       nextFingerprints[tid] = fp;
@@ -396,7 +397,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         // Not enough budget left in this tick to give a candidate thread a fair evaluation: defer cleanly
         delete nextFingerprints[tid];
         partial = true;
-        if (touchedSet.has(tid)) deferredTouched.push(tid);
+        if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
         continue;
       }
       evaluated++;
@@ -408,12 +409,12 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       for (const e of winEvents) evBySeq.set(e.sequence, e);
       for (const e of cmdEvents) if (!evBySeq.has(e.sequence)) evBySeq.set(e.sequence, e);
       const keptEvents = [...evBySeq.values()].sort((a, b) => a.sequence - b.sequence);
-      // Persist any resolved card links (including conflicts) discovered on cold scans so they survive pruning & archive
+      // Persist any resolved card links (including foreign-aggregate conflicts) discovered on cold scans
       for (const e of keptEvents) {
         if (e.event_type === "runtime-request.updated" && e.command_id) {
           const ep = safeJson(e.payload_json);
           if (ep?.status === "resolved") {
-            discoveredCardLinks.push([ep.id || ep.requestId || "", e.command_id, e.stream_id]);
+            discoveredCardLinks.push([ep.id || ep.requestId || "", e.command_id, e.stream_id, e.aggregate_kind]);
           }
         }
       }
@@ -461,6 +462,19 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         brokenIds.push(tid);
       }
       cardConflicts += res.cardConflicts || 0;
+      // R3 B4 fix: persist every confirmed conflict (including sequence incompatibilities like resolve 35 > receipt 32)
+      if (res.quarantinedCardReqs?.length || res.quarantinedCardRecs?.length) {
+        const qReqs = res.quarantinedCardReqs || [];
+        const qRecs = res.quarantinedCardRecs || [];
+        const batchQ = [];
+        if (qReqs.length) {
+          for (const rrid of qReqs) batchQ.push([rrid, tid, qRecs]);
+        } else {
+          for (const cid of qRecs) batchQ.push([`__quarantined_cid:${cid}`, tid, [cid]]);
+        }
+        quarantinedCards.push(...batchQ);
+        foldObservationsInto(workingPersisted, { quarantinedCards: batchQ });
+      }
       updates[tid] = res.on
         ? {
             n: res.n,
@@ -489,6 +503,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       svGaps: inc.svGaps,
       threadSvUpdates: inc.threadSvUpdates,
       liveCardLinks: discoveredCardLinks.length ? [...inc.liveCardLinks, ...discoveredCardLinks] : inc.liveCardLinks,
+      quarantinedCards,
       msgObs: inc.msgObs,
       actionObs: inc.actionObs,
       stats: {

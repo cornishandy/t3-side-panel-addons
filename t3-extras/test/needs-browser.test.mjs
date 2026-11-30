@@ -645,11 +645,36 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       document.getElementById('chat').append(late);
       document.getElementById('late-needs-tr').scrollIntoView = () => { window.__lateScrolled = true; };
       await new Promise(r => setTimeout(r, 200));
-      return { oldBeforeMount, oldAfterMount: window.__oldScrolled, lateAfterMount: window.__lateScrolled };
+      const oldAfterMount = window.__oldScrolled;
+      const lateAfterMount = window.__lateScrolled;
+
+      // R3 B5: clicking another compact thread-row-* (without data-sidebar-row) cancels armed late scroll
+      late.remove();
+      window.__lateScrolled = false;
+      pill.click();
+      await new Promise(r => setTimeout(r, 80));
+      const compactLi = document.createElement('li');
+      compactLi.setAttribute('data-thread-item', '');
+      const compactBtn = document.createElement('button');
+      compactBtn.dataset.testid = 'thread-row-other';
+      compactLi.append(compactBtn);
+      document.getElementById('older-li').after(compactLi);
+      compactBtn.click();
+      compactLi.remove();
+      const late2 = document.createElement('div');
+      late2.setAttribute('data-message-id', 'msg-late-99');
+      late2.setAttribute('data-message-role', 'assistant');
+      late2.innerHTML = '<div class="chat-markdown"><hr><div class="chat-markdown-table-container"><table><thead><tr><th><span itemprop="settle-no">🔴 Don\\'t settle yet</span></th><th>paused</th><th>0 of 1</th></tr></thead><tbody><tr id="late-needs-tr-2"><td>Needs you</td><td><strong>1. Late item</strong></td><td></td></tr></tbody></table></div></div>';
+      document.getElementById('chat').append(late2);
+      document.getElementById('late-needs-tr-2').scrollIntoView = () => { window.__lateScrolled = true; };
+      await new Promise(r => setTimeout(r, 200));
+      const scrolledAfterCompactClick = window.__lateScrolled;
+      return { oldBeforeMount, oldAfterMount, lateAfterMount, scrolledAfterCompactClick };
     })()`);
     assert.equal(lateScroll.oldBeforeMount, false, "B6: must NOT fall back to older Needs you footer while target replyId is loading");
     assert.equal(lateScroll.oldAfterMount, false, "B6: older footer must stay untouched even after target mounts");
     assert.equal(lateScroll.lateAfterMount, true, "B6: scrolls exact target replyId once it mounts");
+    assert.equal(lateScroll.scrolledAfterCompactClick, false, "R3 B5: clicking another compact thread-row-* cancels armed late scroll");
 
     // 9. S-C: transient ok:false with fresh asOf (<60s) holds pills steady (no flash); stale asOf (>60s) clears pills
     needsPayload = { ...needsPayload, ok: false, error: "timeout", asOf: Date.now() - 5000 };

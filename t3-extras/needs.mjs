@@ -120,9 +120,10 @@ export function createNeeds(opts = {}) {
     }
   }
 
-  function foldObservations(liveCardLinks, msgObs, actionObs, svGaps, threadSvUpdates, nextSeq, hadGap, eligibleSet) {
+  function foldObservations(liveCardLinks, quarantinedCards, msgObs, actionObs, svGaps, threadSvUpdates, nextSeq, hadGap, eligibleSet) {
     const changed = foldObservationsInto(persisted, {
       liveCardLinks,
+      quarantinedCards,
       msgObs,
       actionObs,
       svGaps,
@@ -203,6 +204,7 @@ export function createNeeds(opts = {}) {
         const eligibleSet = new Set(res.eligibleIds || []);
         foldObservations(
           res.liveCardLinks,
+          res.quarantinedCards,
           res.msgObs,
           res.actionObs,
           res.svGaps,
@@ -212,9 +214,11 @@ export function createNeeds(opts = {}) {
           eligibleSet,
         );
 
+        const deferredSet = new Set(res.deferredTouched || []);
         const nextThreads = {};
         for (const [tid, val] of Object.entries(threads)) {
-          if (eligibleSet.has(tid)) nextThreads[tid] = val;
+          // R3 B3 fix: fail safe (clear stale mark immediately) for any touched/changed thread deferred past tick deadline
+          if (eligibleSet.has(tid) && !deferredSet.has(tid)) nextThreads[tid] = val;
         }
         for (const [tid, val] of Object.entries(res.updates || {})) {
           if (val) nextThreads[tid] = val;
@@ -258,7 +262,6 @@ export function createNeeds(opts = {}) {
         }
 
         // Keep fingerprints only for eligible threads; drop deferred touched threads so next poll re-evaluates them (S5 fix)
-        const deferredSet = new Set(res.deferredTouched || []);
         const nextFps = {};
         const nextClean = {};
         for (const tid of eligibleSet) {
@@ -300,7 +303,7 @@ export function createNeeds(opts = {}) {
         if (res.stats?.budgetSkipped > 0) {
           log(`needs: ${res.stats.budgetSkipped} thread(s) exceeded per-thread budget (kept off)`);
         }
-        savePersisted(false);
+        savePersisted(Boolean(res.quarantinedCards?.length));
         return snapshot();
       })
       .finally(() => {

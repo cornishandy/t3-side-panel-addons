@@ -6001,6 +6001,11 @@
     }
     // Rule 7: opening a header carrying a Needs you pill via Enter or Space triggers scroll-to-first-counted-thread
     if (e.key === "Enter" || e.key === " ") {
+      if (pendingNeedsScroll && e.target instanceof Element && e.target.closest(`${NEEDS_ROW_SEL}, li[data-thread-item]`) && !e.target.closest('[data-t3x="needs"]')) {
+        const li = e.target.closest("li[data-thread-item]");
+        const item = li ? parseThreadItem(li.getAttribute("data-thread-item")) : null;
+        if (!item || item.threadId !== pendingNeedsScroll.threadId) pendingNeedsScroll = null;
+      }
       const btn = e.target?.closest?.("[data-t3x-needs-hdr]");
       if (btn?._t3xNeedsHdr?.targetIds?.size) {
         pendingHeaderReveal = { ...btn._t3xNeedsHdr, at: Date.now(), loadsLeft: 5, lastLoadAt: 0 };
@@ -6009,7 +6014,7 @@
     }
   }, true);
   listen(D, "click", (e) => {
-    if (pendingNeedsScroll && e.target instanceof Element && e.target.closest("[data-sidebar-row]") && !e.target.closest('[data-t3x="needs"]')) {
+    if (pendingNeedsScroll && e.target instanceof Element && e.target.closest(`${NEEDS_ROW_SEL}, li[data-thread-item]`) && !e.target.closest('[data-t3x="needs"]')) {
       const li = e.target.closest("li[data-thread-item]");
       const item = li ? parseThreadItem(li.getAttribute("data-thread-item")) : null;
       if (!item || item.threadId !== pendingNeedsScroll.threadId) pendingNeedsScroll = null;

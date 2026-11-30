@@ -510,10 +510,10 @@ test("B1 regression: reply streaming across two polls with mid-reply steer stays
     svc1.dispose();
     svc1 = null;
 
-    // Verify user text was NOT hashed into finalWrites, while actionSeqs kept tb1:u1 seq 12
+    // Verify user text was NOT hashed into finalWrites, while scoped actionSeqs kept tb1:u1 seq 12
     const saved = JSON.parse(fs.readFileSync(persistFile, "utf8"));
     assert.equal(saved.finalWrites["tb1:u1"], undefined, "user messages must never be hashed into finalWrites");
-    assert.equal(saved.actionSeqs["tb1:u1"]?.seq, 12, "user action seq persisted without text");
+    assert.equal(saved.actionSeqs["tb1\0tb1:u1"]?.seq, 12, "user action seq persisted scoped by thread_id without text");
 
     // Prune all events and restart -> persisted finalWrites (seq 13) + actionSeqs (seq 12) keep tb1 ON!
     const db3 = new DatabaseSync(dbPath);
@@ -1005,9 +1005,12 @@ test("Astra R1 gate regressions (B1-B5 + Should 1)", async () => {
     assert.equal(resolveCardAuthorship({ requests: [baseReq], receipts: [{ ...baseRec, aggregate_id: badTid }], keptEvents: [], liveMap: { reqNull: { cid: "mcp:null", tid: "t1" } } }).authorOf("reqNull"), "andy");
     assert.equal(resolveCardAuthorship({ requests: [baseReq], receipts: [baseRec], keptEvents: [], liveMap: { reqNull: { cid: "mcp:null", tid: badTid } } }).authorOf("reqNull"), "andy");
     assert.equal(resolveCardAuthorship({ requests: [baseReq], receipts: [baseRec], keptEvents: [{ ...baseEv, stream_id: badTid }], liveMap: null }).authorOf("reqNull"), "andy");
+    assert.equal(resolveCardAuthorship({ requests: [{ ...baseReq, thread_id: badTid }], receipts: [baseRec], keptEvents: [baseEv], liveMap: null }).authorOf("reqNull"), "andy");
+    assert.equal(resolveCardAuthorship({ requests: [baseReq], receipts: [{ ...baseRec, aggregate_id: badTid }], keptEvents: [baseEv], liveMap: null }).authorOf("reqNull"), "andy");
     assert.equal(resolveCardAuthorship({ requests: [{ ...baseReq, thread_id: badTid }], receipts: [baseRec], keptEvents: [], liveMap: null }).authorOf("reqNull"), "andy");
     assert.equal(resolveCardAuthorship({ requests: [baseReq], receipts: [{ ...baseRec, aggregate_id: badTid }], keptEvents: [], liveMap: null }).authorOf("reqNull"), "andy");
   }
+  assert.equal(resolveCardAuthorship({ requests: [baseReq], receipts: [baseRec], keptEvents: [{ ...baseEv, aggregate_kind: "project" }], liveMap: null }).authorOf("reqNull"), "andy");
 
   // ---- B5 & Should 1: 3 budget skips + cached 4th poll + restart never persists into cleanFps; brokenIds logged with running total ----
   const b5Tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-needs-b5-"));
@@ -1188,6 +1191,125 @@ test("Astra R2 gate regressions (B1 2001 tool_call events, B2 cold foreign/null/
         const after = await svc.tick();
         assert.equal(after.ok, true);
         assert.equal(after.threads.A, undefined, "R2 B4: confirmed conflict must survive archive, prune, restart, and unarchive");
+      } finally {
+        svc.dispose();
+        db.close();
+      }
+    }
+
+    // ---- R3 B1: Foreign aggregate_kind ('project') with same stream_id='A' is quarantined (OFF) ----
+    {
+      const dbPath = path.join(tmp, "r3b1.sqlite");
+      const db = new DatabaseSync(dbPath);
+      db.exec(BASE_SCHEMA);
+      db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)").run("A", "p", "A", ts(0), ts(100), null, null, "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)").run("r", "A", 1, "completed", ts(1), ts(20), "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)").run("r:a1", "A", "r", 1, JSON.stringify({ startedAt: ts(1) }));
+      db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)").run("m", "A", "r", "nm", "assistant", ts(10), ts(12), JSON.stringify({ text: FOOTER_ITEMS(1) }));
+      db.prepare("INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?,?,?,?,?,?,?)").run("req", "A", "user_input", "resolved", ts(3), ts(30), JSON.stringify({ answers: { q: "yes" } }));
+      db.prepare("INSERT INTO orchestration_command_receipts VALUES (?,?,?,?,?,?,?)").run("mcp:ans", "thread", "A", ts(40), 32, "accepted", "runtime-request.respond");
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(10, "thread", "A", 0, "message.updated", ts(10), "c10", JSON.stringify({ id: "m", role: "assistant", text: "draft" }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(12, "thread", "A", 1, "message.updated", ts(12), "c12", JSON.stringify({ id: "m", role: "assistant", text: FOOTER_ITEMS(1) }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(20, "thread", "A", 2, "run.updated", ts(20), "c20", JSON.stringify({ id: "r", status: "completed" }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(29, "project", "A", 3, "runtime-request.updated", ts(30), "mcp:ans", JSON.stringify({ id: "req", status: "resolved" }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(5000, "thread", "Z", 0, "turn-item.updated", ts(50), "c5000", JSON.stringify({ type: "tool_call" }));
+      db.close();
+      const res = scanDatabase({ file: dbPath });
+      assert.equal(res.ok, true);
+      assert.equal(res.updates.A, null, "R3 B1: foreign aggregate_kind='project' resolve must quarantine receipt and stay OFF");
+      assert.ok(res.stats.cardConflicts >= 1);
+    }
+
+    // ---- R3 B2: Foreign stream B's persisted actionSeq for 'req' at seq 5 is never consumed by thread A ----
+    {
+      const dbPath = path.join(tmp, "r3b2.sqlite");
+      const db = new DatabaseSync(dbPath);
+      db.exec(BASE_SCHEMA);
+      db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)").run("A", "p", "A", ts(0), ts(100), null, null, "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)").run("r", "A", 1, "completed", ts(1), ts(20), "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)").run("r:a1", "A", "r", 1, JSON.stringify({ startedAt: ts(1) }));
+      db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)").run("m", "A", "r", "nm", "assistant", ts(10), ts(12), JSON.stringify({ text: FOOTER_ITEMS(1) }));
+      db.prepare("INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?,?,?,?,?,?,?)").run("req", "A", "user_input", "resolved", ts(3), ts(30), JSON.stringify({ answers: { q: "yes" } }));
+      db.prepare("INSERT INTO orchestration_command_receipts VALUES (?,?,?,?,?,?,?)").run("mcp:ans", "thread", "A", ts(30), 32, "accepted", "runtime-request.respond");
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(5, "thread", "B", 0, "runtime-request.updated", ts(5), "mcp:ans", JSON.stringify({ id: "req", status: "resolved" }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(10, "thread", "A", 0, "message.updated", ts(10), "c10", JSON.stringify({ id: "m", role: "assistant", text: "draft" }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(12, "thread", "A", 1, "message.updated", ts(12), "c12", JSON.stringify({ id: "m", role: "assistant", text: FOOTER_ITEMS(1) }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(20, "thread", "A", 2, "run.updated", ts(20), "c20", JSON.stringify({ id: "r", status: "completed" }));
+      db.close();
+      const res = scanDatabase({ file: dbPath });
+      assert.equal(res.ok, true);
+      assert.equal(res.updates.A, null, "R3 B2: thread A must never consume foreign stream B's actionSeq at seq 5");
+    }
+
+    // ---- R3 B3: Deferral clears stale cached mark immediately on the observing poll ----
+    {
+      const dbPath = path.join(tmp, "r3b3.sqlite");
+      const db = new DatabaseSync(dbPath);
+      db.exec(BASE_SCHEMA);
+      db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)").run("A", "p", "A", ts(0), ts(100), null, null, "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)").run("r", "A", 1, "completed", ts(1), ts(20), "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)").run("r:a1", "A", "r", 1, JSON.stringify({ startedAt: ts(1) }));
+      db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)").run("m", "A", "r", "nm", "assistant", ts(10), ts(12), JSON.stringify({ text: FOOTER_ITEMS(1) }));
+      db.prepare("INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?,?,?,?,?,?,?)").run("req", "A", "user_input", "resolved", ts(3), ts(30), JSON.stringify({ answers: { q: "yes" } }));
+      db.prepare("INSERT INTO orchestration_command_receipts VALUES (?,?,?,?,?,?,?)").run("mcp:ans", "thread", "A", ts(30), 32, "accepted", "runtime-request.respond");
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(10, "thread", "A", 0, "message.updated", ts(10), "c10", JSON.stringify({ id: "m", role: "assistant", text: "draft" }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(12, "thread", "A", 1, "message.updated", ts(12), "c12", JSON.stringify({ id: "m", role: "assistant", text: FOOTER_ITEMS(1) }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(20, "thread", "A", 2, "run.updated", ts(20), "c20", JSON.stringify({ id: "r", status: "completed" }));
+      const wrapPath = path.join(tmp, "defer-worker.mjs");
+      fs.writeFileSync(wrapPath, `
+        import { parentPort, Worker } from "node:worker_threads";
+        const inner = new Worker(new URL(${JSON.stringify(new URL("../needs-sql-worker.mjs", import.meta.url).href)}));
+        let calls = 0;
+        inner.on("message", (r) => parentPort.postMessage(r));
+        parentPort.on("message", (m) => inner.postMessage({ ...m, deadlineMs: ++calls === 2 ? 100 : m.deadlineMs }));
+      `);
+      const svc = createNeeds({ statev2: dbPath, workerUrl: new URL(`file://${wrapPath}`) });
+      try {
+        const s1 = await svc.tick();
+        assert.equal(s1.threads.A?.n, 1);
+        db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(31, "thread", "B", 0, "runtime-request.updated", ts(30), "mcp:ans", JSON.stringify({ id: "other-req", status: "resolved" }));
+        const s2 = await svc.tick();
+        const s3 = await svc.tick();
+        assert.equal(s2.threads.A, undefined, "R3 B3: deferred touched thread must clear its stale mark on the observing poll");
+        assert.equal(s3.threads.A, undefined);
+      } finally {
+        svc.dispose();
+        db.close();
+      }
+    }
+
+    // ---- R3 B4: Sequence conflict (resolve 35 > receipt 32) persists as quarantine across archive/prune/restart/unarchive ----
+    {
+      const dbPath = path.join(tmp, "r3b4.sqlite");
+      const pFile = path.join(tmp, "r3b4.json");
+      const db = new DatabaseSync(dbPath);
+      db.exec(BASE_SCHEMA);
+      db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)").run("A", "p", "A", ts(0), ts(100), null, null, "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)").run("r", "A", 1, "completed", ts(1), ts(20), "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)").run("r:a1", "A", "r", 1, JSON.stringify({ startedAt: ts(1) }));
+      db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)").run("m", "A", "r", "nm", "assistant", ts(10), ts(12), JSON.stringify({ text: FOOTER_ITEMS(1) }));
+      db.prepare("INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?,?,?,?,?,?,?)").run("req", "A", "user_input", "resolved", ts(3), ts(30), JSON.stringify({ answers: { q: "yes" } }));
+      db.prepare("INSERT INTO orchestration_command_receipts VALUES (?,?,?,?,?,?,?)").run("mcp:ans", "thread", "A", ts(30), 32, "accepted", "runtime-request.respond");
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(10, "thread", "A", 0, "message.updated", ts(10), "c10", JSON.stringify({ id: "m", role: "assistant", text: "draft" }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(12, "thread", "A", 1, "message.updated", ts(12), "c12", JSON.stringify({ id: "m", role: "assistant", text: FOOTER_ITEMS(1) }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(20, "thread", "A", 2, "run.updated", ts(20), "c20", JSON.stringify({ id: "r", status: "completed" }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(35, "thread", "A", 3, "runtime-request.updated", ts(35), "mcp:ans", JSON.stringify({ id: "req", status: "resolved" }));
+      let svc = createNeeds({ statev2: dbPath, persistFile: pFile });
+      try {
+        const s1 = await svc.tick();
+        assert.equal(s1.threads.A, undefined);
+        assert.equal(svc._persisted().liveCardMap.req?.conflict, true, "R3 B4: sequence conflict must be quarantined immediately");
+        db.exec("UPDATE orchestration_v2_projection_threads SET archived_at = '2026-12-01'");
+        await svc.tick();
+      } finally {
+        svc.dispose();
+      }
+      db.exec("DELETE FROM orchestration_events WHERE event_type = 'runtime-request.updated'; UPDATE orchestration_v2_projection_threads SET archived_at = NULL");
+      svc = createNeeds({ statev2: dbPath, persistFile: pFile });
+      try {
+        const s2 = await svc.tick();
+        assert.equal(s2.threads.A, undefined, "R3 B4: quarantined sequence conflict must survive archive, prune, restart, and unarchive");
+        assert.ok(s2.stats.cardConflicts >= 1);
       } finally {
         svc.dispose();
         db.close();
