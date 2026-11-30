@@ -328,6 +328,9 @@ const DIAG_KEYS = {
   bcAgree: COUNT, // of those: both readings agreed
   bcSent: COUNT, // /screen requests sent
   bcSend: (s) => s === "none" || s === "err" || /^[1-5]\d\d$/.test(s), // the last /screen status
+  needsN: COUNT, // threads currently marked Needs you by /needs
+  needsRows: COUNT, // sidebar rows currently wearing a Needs you pill
+  needsHdrs: COUNT, // hidden headers currently wearing a Needs you count pill
 };
 
 /** /diag stores counts, flags and a few fixed words only: never titles, paths or other text. */

@@ -1,0 +1,297 @@
+/**
+ * Real headless-Chrome verification of "Needs you" red pills (Rules 1-7):
+ *  - Dark (#dc2626 / #fff) & light (#b91c1c / #fff) colours.
+ *  - Nightly 5230 fixed-height h-9 folder row grows 36 -> 58 px (+22 px) without shifting title.
+ *  - Narrow 140 px row falls back to 10 px left inset without clipping the pill.
+ *  - Burn tell strip ends above the Needs you lane (bottom: 22px) and folder burn chip centers on main surface.
+ *  - Accessible role="img", aria-label, and non-destructive aria-describedby append/remove.
+ *  - Hover tooltip card & Escape close without blocking Escape when closed.
+ *  - Hidden header pill (inline vs 2-line wrap, aria-hidden, button aria-label append & restore).
+ *  - Clean W.t3xTeardown() removal of every node, attribute, and tooltip.
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const SRC = fileURLToPath(new URL("..", import.meta.url));
+const JS = fs.readFileSync(path.join(SRC, "public/extras.js"), "utf8");
+const CSS = fs.readFileSync(path.join(SRC, "public/extras.css"), "utf8");
+
+function newestHeadlessChrome() {
+  const root = path.join(os.homedir(), ".t3/tools/chrome-headless-shell/mac-arm64");
+  const versions = fs.existsSync(root) ? fs.readdirSync(root).filter((v) => /^\d+(\.\d+)+$/.test(v)) : [];
+  versions.sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+  return path.join(root, versions[0] ?? "missing", "chrome-headless-shell");
+}
+
+test("Needs you pills render cleanly in headless Chrome across dark/light, 5230 folder rows, narrow widths, burn, tooltip, headers & teardown", { timeout: 60_000 }, async () => {
+  const chromePath = newestHeadlessChrome();
+  assert.ok(fs.existsSync(chromePath), `headless Chrome missing: ${chromePath}`);
+
+  const envId = "env-local";
+  let needsPayload = {
+    ok: true,
+    asOf: Date.now(),
+    threads: {
+      "thr-folder": { n: 2, topics: ["1. Pick colour", "2. Confirm build"], more: 0, replyId: "m1", completedAt: "2026-11-30T10:00:00Z", shelf: "main", countsOnHidden: true, projectId: "proj-a" },
+      "thr-narrow": { n: 1, topics: ["1. Confirm"], more: 0, replyId: "m2", completedAt: "2026-11-30T10:00:00Z", shelf: "main", countsOnHidden: true, projectId: "proj-a" },
+      "thr-narrow-fallback": { n: 18, topics: ["1. First", "2. Second", "3. Third", "4. Fourth", "5. Fifth"], more: 13, replyId: "m3", completedAt: "2026-11-30T10:00:00Z", shelf: "main", countsOnHidden: true, projectId: "proj-a" },
+      "thr-hidden-settled": { n: 1, topics: ["1. Hidden settled"], more: 0, replyId: "m4", completedAt: "2026-11-30T10:05:00Z", shelf: "settled", countsOnHidden: true, projectId: "proj-a" },
+      "thr-settled-after": { n: 1, topics: ["1. Put away after"], more: 0, replyId: "m5", completedAt: "2026-11-30T10:05:00Z", shelf: "settled", countsOnHidden: false, projectId: "proj-a" },
+      "thr-hidden-folder": { n: 3, topics: ["1. In collapsed folder"], more: 0, replyId: "m6", completedAt: "2026-11-30T10:06:00Z", shelf: "main", countsOnHidden: true, projectId: "proj-collapsed" },
+    },
+  };
+
+  const server = http.createServer((req, res) => {
+    const p = new URL(req.url, "http://127.0.0.1").pathname;
+    const cors = { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" };
+    if (p === "/extras.css") { res.writeHead(200, { ...cors, "Content-Type": "text/css; charset=utf-8" }); return res.end(CSS); }
+    if (p === "/extras.js") {
+      // Redirect BASE in extras.js to this test server's port so /state, /needs, /burn hit our mock
+      const patched = JS.replace('const BASE = "http://127.0.0.1:8793/";', `const BASE = "http://127.0.0.1:${server.address().port}/";`);
+      res.writeHead(200, { ...cors, "Content-Type": "text/javascript; charset=utf-8" });
+      return res.end(patched);
+    }
+    if (p === "/state") {
+      res.writeHead(200, { ...cors, "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ now: Date.now(), localEnvironmentId: envId, usage: { fetchedAt: null, labs: [] }, tools: { labUsage: false, handover: false }, handover: { mode: null, chain: null } }));
+    }
+    if (p === "/needs") {
+      res.writeHead(200, { ...cors, "Content-Type": "application/json" });
+      return res.end(JSON.stringify(needsPayload));
+    }
+    if (p === "/burn") {
+      res.writeHead(200, { ...cors, "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ ok: true, threads: { "thr-folder": { tier: "warm", rate: 12, minutes: 15, recent: false } } }));
+    }
+    if (p === "/version") { res.writeHead(200, { ...cors, "Content-Type": "text/plain" }); return res.end("testv1"); }
+    if (p === "/diag" || p === "/screen") { res.writeHead(204, cors); return res.end(); }
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(`<!doctype html><html class="dark"><head><meta charset="utf-8"><style>
+      @layer utilities {
+        :root { --font-sans: Arial, sans-serif; --sidebar: #18181b; --sidebar-foreground: #eee; --popover: #222; --popover-foreground: #eee; --border: #333; }
+        body { margin: 0; font: 14px var(--font-sans); background: #18181b; color: #eee; }
+        ul { margin: 0; padding: 0; list-style: none; }
+        .flex { display: flex; } .items-center { align-items: center; } .gap-2\\.5 { gap: 10px; }
+        .flex-1 { flex: 1 1 0%; } .min-w-0 { min-width: 0; } .relative { position: relative; }
+        .w-full { width: 100%; } .overflow-hidden { overflow: hidden; }
+        .h-8 { height: 32px; } .h-9 { height: 36px; } .px-2\\.5 { padding-inline: 10px; } .ps-9 { padding-inline-start: 36px; } .ps-14 { padding-inline-start: 56px; }
+        .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      }
+      #side { width: 256px; }
+      #side-narrow { width: 140px; }
+      button[data-sidebar-row^="shelf:"], button[data-sidebar-row^="folder:"] { display: flex; align-items: center; width: 100%; gap: 6px; padding: 6px 10px; background: transparent; color: #eee; border: 0; box-sizing: border-box; font: 13px var(--font-sans); }
+    </style><link rel="stylesheet" href="/extras.css"></head><body>
+      <div id="side" data-slot="sidebar-content">
+        <ul>
+          <li data-thread-item="${envId}:thr-folder" class="list-none">
+            <div role="button" tabindex="0" aria-describedby="existing-desc" data-sidebar-row="${envId}:thr-folder" data-testid="sidebar-row-folder" class="relative flex h-9 w-full items-center gap-2.5 overflow-hidden px-2.5 ps-9">
+              <span id="folder-title" class="min-w-0 flex-1 text-start truncate">Folder thread</span>
+            </div>
+          </li>
+          <li data-thread-item="${envId}:thr-plain" class="list-none">
+            <div role="button" tabindex="0" data-sidebar-row="${envId}:thr-plain" data-testid="sidebar-row-folder" class="relative flex h-9 w-full items-center gap-2.5 overflow-hidden px-2.5 ps-9">
+              <span id="plain-title" class="min-w-0 flex-1 text-start truncate">Unmarked folder</span>
+            </div>
+          </li>
+          <li data-testid="sidebar-project-folder" class="list-none">
+            <button id="folder-hdr" type="button" data-sidebar-row="folder:proj-collapsed" aria-expanded="false">
+              <span id="folder-hdr-icon" style="width:16px;height:16px;flex:none;display:inline-block">F</span>
+              <span id="folder-hdr-label" class="min-w-0 flex-1 truncate">Collapsed project</span>
+              <span>3</span>
+              <span>›</span>
+            </button>
+          </li>
+          <li id="settled-hdr-li" class="h-8 list-none">
+            <button id="settled-hdr" type="button" data-sidebar-row="shelf:settled" aria-expanded="false" aria-label="Settled">
+              <span class="truncate">Settled threads</span>
+              <span aria-hidden="true" class="flex-1"></span>
+              <span>42</span>
+            </button>
+          </li>
+        </ul>
+      </div>
+      <div id="side-narrow">
+        <ul>
+          <li data-thread-item="${envId}:thr-narrow" class="list-none">
+            <div role="button" tabindex="0" data-sidebar-row="${envId}:thr-narrow" data-testid="sidebar-row-folder" class="relative flex h-9 w-full items-center gap-2.5 overflow-hidden px-2.5 ps-9">
+              <span id="narrow-title" class="min-w-0 flex-1 text-start truncate">Narrow thread</span>
+            </div>
+          </li>
+          <li data-thread-item="${envId}:thr-narrow-fallback" class="list-none">
+            <div role="button" tabindex="0" data-sidebar-row="${envId}:thr-narrow-fallback" data-testid="sidebar-row-folder" class="relative flex h-9 w-full items-center gap-2.5 overflow-hidden px-2.5 ps-14">
+              <span id="narrow-fb-title" class="min-w-0 flex-1 text-start truncate">Nested narrow</span>
+            </div>
+          </li>
+          <li id="settled-narrow-li" class="h-8 list-none">
+            <button id="settled-narrow-hdr" type="button" data-sidebar-row="shelf:settled" aria-expanded="false">
+              <span class="truncate">Settled threads long</span>
+              <span aria-hidden="true" class="flex-1"></span>
+              <span>42</span>
+            </button>
+          </li>
+        </ul>
+      </div>
+      <script src="/extras.js"></script>
+    </body></html>`);
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const tmp = path.join(SRC, "task-output/tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  const profile = fs.mkdtempSync(path.join(tmp, "needs-browser-"));
+  const chrome = spawn(chromePath, ["--headless", "--disable-gpu", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], { stdio: "ignore" });
+  const timer = setTimeout(() => chrome.kill("SIGKILL"), 55_000);
+  let ws;
+  try {
+    let wsUrl;
+    for (let i = 0; i < 100 && !wsUrl; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      try {
+        const [p] = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n");
+        wsUrl = (await (await fetch(`http://127.0.0.1:${p}/json/list`)).json()).find((x) => x.type === "page")?.webSocketDebuggerUrl;
+      } catch {}
+    }
+    assert.ok(wsUrl, "no debugger page");
+    ws = new WebSocket(wsUrl);
+    await new Promise((res, rej) => { ws.addEventListener("open", res, { once: true }); ws.addEventListener("error", rej, { once: true }); });
+    let id = 0;
+    const pending = new Map();
+    ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } });
+    const send = (method, params = {}) => new Promise((res) => { const n = ++id; pending.set(n, res); ws.send(JSON.stringify({ id: n, method, params })); });
+    const ev = async (expression) => {
+      const m = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+      assert.ok(!m.result?.exceptionDetails, JSON.stringify(m.result?.exceptionDetails));
+      return m.result?.result?.value;
+    };
+    await send("Runtime.enable");
+    await send("Page.enable");
+    await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
+
+    // Wait for pills to render
+    const ready = await ev(`(async () => {
+      for (let i = 0; i < 80; i++) {
+        if (document.querySelector('[data-t3x="needs"]') && document.querySelector('[data-t3x="needs-hdr"]')) return true;
+        await new Promise(r => setTimeout(r, 50));
+      }
+      return false;
+    })()`);
+    assert.equal(ready, true, "Needs you pills and header pills should render");
+
+    const check = await ev(`(() => {
+      const folderLi = document.querySelector('li[data-thread-item="${envId}:thr-folder"]');
+      const folderRow = folderLi.querySelector('[data-sidebar-row]');
+      const plainRow = document.querySelector('li[data-thread-item="${envId}:thr-plain"] [data-sidebar-row]');
+      const folderTitle = document.getElementById('folder-title');
+      const plainTitle = document.getElementById('plain-title');
+      const folderPill = folderLi.querySelector('[data-t3x="needs"]');
+      const narrowLi = document.querySelector('li[data-thread-item="${envId}:thr-narrow"]');
+      const narrowPill = narrowLi.querySelector('[data-t3x="needs"]');
+      const narrowFbLi = document.querySelector('li[data-thread-item="${envId}:thr-narrow-fallback"]');
+      const narrowFbPill = narrowFbLi.querySelector('[data-t3x="needs"]');
+      const hdrBtn = document.getElementById('settled-hdr');
+      const hdrPill = hdrBtn.querySelector('[data-t3x="needs-hdr"]');
+      const narrowHdrLi = document.getElementById('settled-narrow-li');
+      const narrowHdrBtn = document.getElementById('settled-narrow-hdr');
+      const folderHdrBtn = document.getElementById('folder-hdr');
+      const folderHdrPill = folderHdrBtn.querySelector('[data-t3x="needs-hdr"]');
+      const folderHdrIcon = document.getElementById('folder-hdr-icon');
+      const folderHdrLabel = document.getElementById('folder-hdr-label');
+      const burn = folderLi.querySelector('.t3x-burn');
+
+      const darkBg = getComputedStyle(folderPill).backgroundColor;
+      const darkInk = getComputedStyle(folderPill).color;
+      document.documentElement.classList.remove('dark');
+      const lightBg = getComputedStyle(folderPill).backgroundColor;
+      document.documentElement.classList.add('dark');
+
+      // Trigger hover tooltip & test Escape
+      folderPill.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      const tipText = document.querySelector('.t3x-needs-tip')?.textContent || '';
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      const tipAfterEsc = Boolean(document.querySelector('.t3x-needs-tip'));
+
+      return {
+        folderH: Math.round(folderRow.getBoundingClientRect().height),
+        plainH: Math.round(plainRow.getBoundingClientRect().height),
+        folderTitleOffset: Math.round(folderTitle.getBoundingClientRect().top - folderRow.getBoundingClientRect().top),
+        plainTitleOffset: Math.round(plainTitle.getBoundingClientRect().top - plainRow.getBoundingClientRect().top),
+        pillText: folderPill.textContent,
+        pillRole: folderPill.getAttribute('role'),
+        pillAria: folderPill.getAttribute('aria-label'),
+        describedBy: folderRow.getAttribute('aria-describedby'),
+        pillId: folderPill.id,
+        darkBg, darkInk, lightBg,
+        narrowX: parseInt(getComputedStyle(narrowLi).getPropertyValue('--t3x-needs-x'), 10),
+        narrowRightOk: narrowPill.getBoundingClientRect().right <= narrowLi.getBoundingClientRect().right,
+        narrowFbX: parseInt(getComputedStyle(narrowFbLi).getPropertyValue('--t3x-needs-x'), 10),
+        narrowFbRightOk: narrowFbPill.getBoundingClientRect().right <= narrowFbLi.getBoundingClientRect().right,
+        burnBottom: burn ? getComputedStyle(burn).bottom : null,
+        hdrPillText: hdrPill.textContent,
+        hdrPillAriaHidden: hdrPill.getAttribute('aria-hidden'),
+        hdrBtnAria: hdrBtn.getAttribute('aria-label'),
+        narrowHdr2Line: narrowHdrBtn.hasAttribute('data-t3x-needs-2line'),
+        narrowHdrLiH: Math.round(narrowHdrLi.getBoundingClientRect().height),
+        folderHdrPillText: folderHdrPill ? folderHdrPill.textContent : null,
+        folderHdrPillAfterLabel: folderHdrPill ? (folderHdrIcon.getBoundingClientRect().left < folderHdrLabel.getBoundingClientRect().left && folderHdrLabel.getBoundingClientRect().left < folderHdrPill.getBoundingClientRect().left) : false,
+        tipText,
+        tipAfterEsc,
+      };
+    })()`);
+
+    assert.equal(check.plainH, 36, "unmarked h-9 folder row stays 36 px");
+    assert.equal(check.folderH, 58, "marked h-9 folder row grows 36 -> 58 px (+22 px)");
+    assert.ok(Math.abs(check.folderTitleOffset - check.plainTitleOffset) <= 1, `title must stay in place (${check.folderTitleOffset} vs ${check.plainTitleOffset})`);
+    assert.equal(check.pillText, "Needs you · 2");
+    assert.equal(check.pillRole, "img");
+    assert.equal(check.pillAria, "Needs you, 2 open items");
+    assert.ok(check.describedBy.includes("existing-desc") && check.describedBy.includes(check.pillId), `aria-describedby preserved & appended: ${check.describedBy}`);
+    assert.equal(check.darkBg, "rgb(220, 38, 38)", "dark red #dc2626");
+    assert.equal(check.darkInk, "rgb(255, 255, 255)", "white text");
+    assert.equal(check.lightBg, "rgb(185, 28, 28)", "light red #b91c1c");
+    assert.equal(check.narrowX, 36, "140 px row with Needs you · 1 still fits at title offset 36 px");
+    assert.equal(check.narrowRightOk, true, "narrow pill must not overflow row");
+    assert.equal(check.narrowFbX, 10, "deeply indented narrow row falls back to 10 px inset");
+    assert.equal(check.narrowFbRightOk, true, "fallback pill must not overflow 140 px row");
+    assert.equal(check.burnBottom, "22px", "burn overlay stays above 22 px lane");
+    assert.equal(check.hdrPillText, "1 needs you");
+    assert.equal(check.hdrPillAriaHidden, "true");
+    assert.equal(check.hdrBtnAria, "Settled, 1 thread needs you");
+    assert.equal(check.narrowHdr2Line, true, "narrow truncated shelf header wraps pill to line 2");
+    assert.ok(check.narrowHdrLiH > 36, `parent h-8 li expands to hold 2-line wrapped header (got ${check.narrowHdrLiH})`);
+    assert.equal(check.folderHdrPillText, "1 needs you");
+    assert.equal(check.folderHdrPillAfterLabel, true, "project folder header pill sits after icon and label");
+    assert.ok(check.tipText.includes("Needs you · 2") && check.tipText.includes("1. Pick colour") && check.tipText.includes("2. Confirm build"), `tooltip text: ${check.tipText}`);
+    assert.equal(check.tipAfterEsc, false, "Escape hides tooltip");
+
+    // Verify clean teardown
+    const afterTd = await ev(`(() => {
+      window.t3xTeardown();
+      return {
+        pills: document.querySelectorAll('[data-t3x="needs"],[data-t3x="needs-hdr"],.t3x-needs-tip').length,
+        attrs: document.querySelectorAll('[data-t3x-needs],[data-t3x-needs-hdr]').length,
+        desc: document.querySelector('li[data-thread-item="${envId}:thr-folder"] [data-sidebar-row]').getAttribute('aria-describedby'),
+        hdrAria: document.getElementById('settled-hdr').getAttribute('aria-label'),
+        narrowHdrHasAria: document.getElementById('settled-narrow-hdr').hasAttribute('aria-label'),
+      };
+    })()`);
+    assert.equal(afterTd.pills, 0);
+    assert.equal(afterTd.attrs, 0);
+    assert.equal(afterTd.desc, "existing-desc", "existing aria-describedby restored cleanly");
+    assert.equal(afterTd.hdrAria, "Settled", "header aria-label restored cleanly");
+    assert.equal(afterTd.narrowHdrHasAria, false, "button that originally had no aria-label has aria-label removed on teardown");
+  } finally {
+    clearTimeout(timer);
+    try { ws?.close(); } catch {}
+    const exited = chrome.exitCode !== null || chrome.signalCode !== null ? Promise.resolve() : new Promise((r) => chrome.once("exit", r));
+    chrome.kill("SIGKILL");
+    server.close();
+    await Promise.race([exited, new Promise((r) => setTimeout(r, 3000))]);
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

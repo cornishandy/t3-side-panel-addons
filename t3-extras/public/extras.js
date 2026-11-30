@@ -56,6 +56,7 @@
     usageSidebar: true,
     usageSidebarShort: true, // one line per lab while the window is under SHORT_WINDOW px tall
     burnTells: true,
+    needsYou: true,
     handoverButton: true,
     chainPill: true,
     tighter: true,
@@ -118,7 +119,7 @@
     detailsMode: "locked", // DETAILS_MODES: while floating, "locked" keeps the card shown, "auto" tucks it until pointed at
     fontTargets: Object.freeze({ composer: true, quotes: true, projects: true, pills: true, headings: true, replies: true, mine: true, ...Object.fromEntries(INTERFACE_TARGETS.map(([key]) => [key, false])) }),
   });
-  const BOOL_KEYS = ["usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "footerMadePreviewAll", "footerMadeMoreOpen", "detailsFloat"];
+  const BOOL_KEYS = ["usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "needsYou", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "footerMadePreviewAll", "footerMadeMoreOpen", "detailsFloat"];
   const MARKERS = ["bar", "outline", "off"];
   const DETAILS_MODES = ["locked", "auto"];
   const TITLE_LINES = Object.freeze([2, 3, "unlimited"]);
@@ -1976,6 +1977,33 @@
     return out;
   }
 
+  /** Pure helpers for "Needs you" row and header pills (Rules 2, 6, 7). */
+  function needsTargets(lis, threads, localEnv, route) {
+    const out = [];
+    const local = new Set();
+    const compact = [];
+    if (!localEnv || !threads) return out;
+    for (const li of lis) {
+      const item = parseThreadItem(li.getAttribute("data-thread-item"));
+      if (item) {
+        if (normId(item.env) !== normId(localEnv)) continue;
+        local.add(item.threadId);
+        if (Object.hasOwn(threads, item.threadId)) out.push({ li, threadId: item.threadId });
+        continue;
+      }
+      const b = li.querySelector('[data-testid^="thread-row-"]');
+      const id = b?.getAttribute("data-testid")?.slice("thread-row-".length);
+      if (id) compact.push({ li, threadId: id });
+    }
+    const open = route?.kind === "thread" && normId(route.environmentId) === normId(localEnv) ? route.threadId : null;
+    for (const c of compact) if (Object.hasOwn(threads, c.threadId) && (local.has(c.threadId) || c.threadId === open)) out.push(c);
+    return out;
+  }
+  const needsPillText = (n) => `Needs you · ${n}`;
+  const needsAriaLabel = (n) => `Needs you, ${n} open item${n === 1 ? "" : "s"}`;
+  const needsHeaderPillText = (n) => `${n} need${n === 1 ? "s" : ""} you`;
+  const needsHeaderAriaSuffix = (n) => `, ${n} thread${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} you`;
+
   // ---------- reply footer: the team list and the Made so far list ----------
   // T3 renders <details> as its own collapsible (open state in React, attribute
   // data-markdown-details-open). Folding means clicking its summary button. The Made fold is the
@@ -1989,6 +2017,9 @@
   const footerControls = new WeakMap();
   let footerControlsActive = true; // Old direct listeners become inert on loader replacement.
   let suppressShelfCommit = false; // Declared before __T3X_TEST__ early-return so teardown-splice harnesses avoid TDZ.
+  let needsTipEl = null;
+  let needsTipOwner = null;
+  const needsNodes = new Map(); // li -> { pill, threadId }
   // Capture before T3's delegated handlers: preventing activation keeps the panel mounted
   // and its summary focused. A closed list must still accept our restoration click.
   function footerControl(el, btn, mode) {
@@ -3136,7 +3167,7 @@
     DEFAULTS, POP_KINDS, readSpots, spotFrom, clearSpot, LEGACY_PRESETS, INTERFACE_TARGETS, FONT_ROLES, HIST, bLegend, readSettings, fontVisible, fontUserHidden, fontListed, fontOptions, fontNeighbor, fontTags, T3_FONTS, parseRoute, widthPct, widthLines, screenBlock, storyBlock, fontMenuMark, fontMenuMarkAfterPill, hideFootCopy, fitSwapKeep,
     FONT_GROUPS, normalizeCatalog, FONT_TEXT, BOLD_SAME_CHECKED, firstFamily, usageSentence, fontAbout, creditText, besideSpot, normId, fmtPct, fmtAge, fmtReset, fmtWhen,
     effectiveFontPick, resolveFontGraph, fontLinkWouldCycle, FONT_SIMILAR_GROUPS, similarFontAreas, usagePageHash, usageContainerMatches,
-    FOOTER_TEAM, FOOTER_MADE_MODES, FOOTER_MADE_GROUPS, FOOTER_MADE_BADGES, FOOTER_MADE_PREVIEWS, FOOTER_CARD, FOOTER_MADE, FOOTER_DETAILS, footerPass, madePass, madeCount, holdMadeFromEl, isTailnetUrl, dayHeadingFor, computeFloatPos, isMiniPlayerStore, isRightPanelStore, isBrowserSurfaceStore, findMiniPlayerStores, hasMeasuredBrowserSurface, isAlreadyFloatingTab, activeBrowserTabIdFromRightPanel, tryFloatViaStores, findMarkdownPreviewCtx, resolvePreviewTarget, findPreviewPanelFloatAction, enhanceMadeLists, newestAssistantId, timelineFromFiber, readHostTimeline, hostNewestId, laneIsWide, macAppOn, readMacPlatform, rootAttrs, parseThreadItem, burnView, burnTargets, gateLabel, windowBounds, paceOf, projectT3Config, labsFromT3, mergeLabs, labView, views, visibleLabs, mostConstrained, composerSummary, compactLabel, bTooltip, bGeometry,
+    FOOTER_TEAM, FOOTER_MADE_MODES, FOOTER_MADE_GROUPS, FOOTER_MADE_BADGES, FOOTER_MADE_PREVIEWS, FOOTER_CARD, FOOTER_MADE, FOOTER_DETAILS, footerPass, madePass, madeCount, holdMadeFromEl, isTailnetUrl, dayHeadingFor, computeFloatPos, isMiniPlayerStore, isRightPanelStore, isBrowserSurfaceStore, findMiniPlayerStores, hasMeasuredBrowserSurface, isAlreadyFloatingTab, activeBrowserTabIdFromRightPanel, tryFloatViaStores, findMarkdownPreviewCtx, resolvePreviewTarget, findPreviewPanelFloatAction, enhanceMadeLists, newestAssistantId, timelineFromFiber, readHostTimeline, hostNewestId, laneIsWide, macAppOn, readMacPlatform, rootAttrs, parseThreadItem, burnView, burnTargets, needsTargets, needsPillText, needsAriaLabel, needsHeaderPillText, needsHeaderAriaSuffix, gateLabel, windowBounds, paceOf, projectT3Config, labsFromT3, mergeLabs, labView, views, visibleLabs, mostConstrained, composerSummary, compactLabel, bTooltip, bGeometry,
     forecast, seriesSegments, mergeSeries, dGeometry, fmtClock, lowRefills, compactParts, composerLabel, labUsageFailedSince, toolGates, labsForMerge, labFailure, handoverGate, HANDOVER_REQUEST, chainLabel, contrast, STALE_MS, T3_STALE_MS,
     DETAILS_MODES, detailsCorridor, inRect,
     wrapMatchMedia, refreshNarrowSidebar, sidebarCands, lineCands, lineGroups, lineLayout, fitParts, plain, forecastBlocks, fableForecast, fableLegend, scopedRowText, spokenUsage, shortBarText, scopedModelOf, resetsTogether, stopLeftOf, lowScoped,
@@ -4174,6 +4205,7 @@
     { id: "glyphs", name: "Header glyphs", plural: true, setting: "usageHeader", settingsLabel: "Header glyphs" },
     { id: "chain", name: "Handover chain pill", plural: false, setting: "chainPill", settingsLabel: "Handover chain pill" },
     { id: "burn", name: "Thread burn tells in the header", plural: true, setting: "burnTells", settingsLabel: "Thread burn tells" },
+    { id: "needs", name: "Needs you red pills", plural: true, setting: "needsYou", settingsLabel: "Mark threads that need you" },
     { id: "meter", name: "Tightest lab in composer", plural: false, setting: "usageComposer", settingsLabel: "Tightest lab in composer" },
     { id: "handover", name: "Prepare handover button", plural: false, setting: "handoverButton", settingsLabel: "Prepare handover button" },
     { id: "shortbars", name: null, plural: false, setting: "usageSidebarShort", settingsLabel: "Compact lab rows in a short window" },
@@ -5348,7 +5380,12 @@
     node.style.setProperty("--ey", px(S && S.height ? S.top - L.top + S.height / 2 - 3 : 10));
     const besideTime = () => {
       node.style.setProperty("--cr", px(S && S.width ? L.right - S.left + 4 : 10));
-      node.style.setProperty("--cy", px(S && S.height ? S.top - L.top + S.height / 2 : L.height / 2));
+      let mainH = L.height;
+      if (li.hasAttribute("data-t3x-needs")) {
+        const lane = parseFloat(getComputedStyle(li).getPropertyValue("--t3x-needs-add")) || 22;
+        mainH = Math.max(0, L.height - lane);
+      }
+      node.style.setProperty("--cy", px(S && S.height ? S.top - L.top + S.height / 2 : mainH / 2));
     };
     node.classList.toggle("t3x-burn-narrow", L.width <= 160);
     if (kind === "card" && I && I.width) {
@@ -5399,6 +5436,539 @@
     }
     burnCounts.rows = keep.size;
   }
+
+  // ---------- "Needs you" red pills: /needs every 15 s while visible (Rules 1-7) ----------
+
+  let needsData = null;
+  let needsInflight = null;
+  let needsSeq = 0;
+  let pendingNeedsScroll = null; // { threadId, at }
+  let pendingHeaderReveal = null; // { headerEl, shelf, targetIds: Set, at, loadsLeft }
+  const needsBaseCache = new WeakMap(); // li -> { key, base, pb, card }
+  const needsCounts = { rows: 0, hdrs: 0 };
+
+  function fetchNeeds() {
+    if (disposed || !settings.needsYou || needsInflight) return needsInflight;
+    const ctrl = new AbortController();
+    requests.add(ctrl);
+    const kill = setTimeout(() => ctrl.abort(), 10e3);
+    needsInflight = fetch(`${BASE}needs`, { cache: "no-store", signal: ctrl.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then(guarded("needs", (j) => {
+        if (disposed) return;
+        needsData = j && typeof j === "object" && j.threads && typeof j.threads === "object"
+          ? { at: Date.now(), threads: j.threads, ok: j.ok !== false }
+          : null;
+        render();
+      }), () => {
+        if (!disposed) needsData = null;
+      })
+      .finally(() => {
+        clearTimeout(kill);
+        requests.delete(ctrl);
+        needsInflight = null;
+      });
+    return needsInflight;
+  }
+
+  function hideNeedsTip() {
+    if (needsTipEl) {
+      needsTipEl.remove();
+      needsTipEl = null;
+    }
+    needsTipOwner = null;
+  }
+
+  function showNeedsTip(anchorEl, info) {
+    if (!anchorEl || !info || !info.n) return hideNeedsTip();
+    hideNeedsTip();
+    const topics = Array.isArray(info.topics) ? info.topics.slice(0, 5) : [];
+    const more = Number(info.more) > 0 ? Number(info.more) : Math.max(0, info.n - topics.length);
+    const tip = h("div", { [OWN]: "needs-tip", class: "t3x-needs-tip", role: "tooltip" },
+      h("span", { class: "t3x-needs-tip-ttl", text: needsPillText(info.n) }),
+      ...topics.map((t, i) => h("div", { class: "t3x-needs-tip-row", text: /^\d+\.\s/.test(t) ? t : `${i + 1}. ${t}` })),
+      more > 0 ? h("div", { class: "t3x-needs-tip-more", text: `+${more} more in the reply` }) : null,
+    );
+    D.body.append(tip);
+    const ar = anchorEl.getBoundingClientRect();
+    const tr = tip.getBoundingClientRect();
+    const vw = W.innerWidth || 1000;
+    const vh = W.innerHeight || 800;
+    const left = Math.max(8, Math.min(ar.left, vw - tr.width - 8));
+    const top = ar.bottom + 6 + tr.height <= vh - 8 ? ar.bottom + 6 : Math.max(8, ar.top - tr.height - 6);
+    tip.style.left = `${Math.round(left)}px`;
+    tip.style.top = `${Math.round(top)}px`;
+    needsTipEl = tip;
+    needsTipOwner = anchorEl;
+  }
+
+  function addDescribedBy(row, id) {
+    if (!row || !id) return;
+    const prevAdded = row.dataset.t3xNeedsDesc;
+    if (prevAdded === id) return;
+    let tokens = (row.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean);
+    if (prevAdded) tokens = tokens.filter((t) => t !== prevAdded);
+    if (!tokens.includes(id)) tokens.push(id);
+    row.setAttribute("aria-describedby", tokens.join(" "));
+    row.dataset.t3xNeedsDesc = id;
+  }
+
+  function removeDescribedBy(row) {
+    if (!row || !row.dataset.t3xNeedsDesc) return;
+    const id = row.dataset.t3xNeedsDesc;
+    const tokens = (row.getAttribute("aria-describedby") || "").split(/\s+/).filter((t) => t && t !== id);
+    if (tokens.length) row.setAttribute("aria-describedby", tokens.join(" "));
+    else row.removeAttribute("aria-describedby");
+    delete row.dataset.t3xNeedsDesc;
+  }
+
+  const NEEDS_ROW_SEL = '[data-sidebar-row], [data-testid^="sidebar-row-"], [data-testid^="thread-row-"]';
+  const NEEDS_TITLE_SEL = 'span.min-w-0.flex-1.text-start, span[aria-hidden].min-w-0.flex-1, span.text-start';
+
+  function folderHiddenFromFiber(node) {
+    let f = reactFiber(node);
+    for (let i = 0; f && i < 10; i++, f = f.return) {
+      const p = f.memoizedProps;
+      if (p && Array.isArray(p.hiddenThreads)) {
+        return { hiddenThreads: p.hiddenThreads, memberProjects: p.group?.memberProjects || null };
+      }
+    }
+    return null;
+  }
+
+  function clearNeedsRow(li, entry) {
+    if (entry?.pill) entry.pill.remove();
+    const row = li.querySelector(NEEDS_ROW_SEL);
+    removeDescribedBy(row);
+    li.removeAttribute("data-t3x-needs");
+    li.removeAttribute("data-t3x-needs-card");
+    li.style.removeProperty("--t3x-needs-base");
+    li.style.removeProperty("--t3x-needs-pb");
+    li.style.removeProperty("--t3x-needs-x");
+    if (needsTipOwner && (needsTipOwner === entry?.pill || needsTipOwner === row)) hideNeedsTip();
+    needsNodes.delete(li);
+  }
+
+  function tryScrollToNeedsRow() {
+    if (!pendingNeedsScroll) return;
+    if (Date.now() - pendingNeedsScroll.at > 4500) {
+      pendingNeedsScroll = null;
+      return;
+    }
+    if (route?.kind !== "thread" || route.threadId !== pendingNeedsScroll.threadId) return;
+    const findHit = (card) => {
+      const rows = [...card.querySelectorAll("tbody tr")];
+      return rows.find((tr) => {
+        const first = tr.querySelector("td");
+        return first && first.textContent.trim().toLowerCase() === "needs you";
+      });
+    };
+    if (pendingNeedsScroll.replyId) {
+      const msgEl = D.querySelector(`[data-message-id="${CSS.escape(pendingNeedsScroll.replyId)}"]`);
+      const card = msgEl?.querySelector(FOOTER_CARD);
+      const hit = card ? findHit(card) : null;
+      if (hit) {
+        hit.scrollIntoView({ block: "center", behavior: "smooth" });
+        pendingNeedsScroll = null;
+        return;
+      }
+    }
+    const cards = [...D.querySelectorAll(FOOTER_CARD)];
+    for (let i = cards.length - 1; i >= 0; i--) {
+      const hit = findHit(cards[i]);
+      if (hit) {
+        hit.scrollIntoView({ block: "center", behavior: "smooth" });
+        pendingNeedsScroll = null;
+        return;
+      }
+    }
+  }
+
+  function setHeaderPill(btn, n, targetIds, meta) {
+    let pill = btn.querySelector(':scope > [data-t3x="needs-hdr"]');
+    if (!n) {
+      if (pill) pill.remove();
+      btn.removeAttribute("data-t3x-needs-hdr");
+      btn.removeAttribute("data-t3x-needs-2line");
+      if (btn.dataset.t3xHadAria !== undefined) {
+        if (btn.dataset.t3xHadAria === "1") btn.setAttribute("aria-label", btn.dataset.t3xOrigAria || "");
+        else btn.removeAttribute("aria-label");
+        delete btn.dataset.t3xHadAria;
+        delete btn.dataset.t3xOrigAria;
+        delete btn.dataset.t3xSetAria;
+      }
+      delete btn._t3xNeedsHdr;
+      return false;
+    }
+    if (!pill) {
+      pill = h("span", { [OWN]: "needs-hdr", "aria-hidden": "true" });
+      btn.append(pill); // appended last so [label, count] = btn.children stays intact
+    }
+    const text = needsHeaderPillText(n);
+    if (pill.textContent !== text) pill.textContent = text;
+    btn.setAttribute("data-t3x-needs-hdr", "");
+    const suffix = needsHeaderAriaSuffix(n);
+    const curAria = btn.getAttribute("aria-label");
+    if (btn.dataset.t3xHadAria === undefined || curAria !== btn.dataset.t3xSetAria) {
+      btn.dataset.t3xHadAria = btn.hasAttribute("aria-label") ? "1" : "0";
+      btn.dataset.t3xOrigAria = (curAria || "").replace(/,\s*\d+\s+threads?\s+needs?\s+you$/i, "");
+    }
+    const labelText = btn.textContent.replace(text, "").replace(/\s+/g, " ").trim();
+    const baseAria = btn.dataset.t3xHadAria === "1" && btn.dataset.t3xOrigAria ? btn.dataset.t3xOrigAria : labelText;
+    const wantAria = `${baseAria}${suffix}`;
+    if (curAria !== wantAria) btn.setAttribute("aria-label", wantAria);
+    btn.dataset.t3xSetAria = wantAria;
+    // Inline when the label fits in full (divider shrinks to 0 via CSS first); else 2-line inside same button
+    btn.removeAttribute("data-t3x-needs-2line");
+    const lab = btn.querySelector(".t3x-older-label, .t3x-shelf-more-label, span.truncate, span.min-w-0") || btn.firstElementChild;
+    if ((lab && lab.scrollWidth > lab.clientWidth + 0.5) || btn.scrollWidth > btn.clientWidth + 0.5) {
+      btn.setAttribute("data-t3x-needs-2line", "");
+    }
+    btn._t3xNeedsHdr = { targetIds, btn, ...meta };
+    return true;
+  }
+
+  function tryRevealFromHeader() {
+    if (!pendingHeaderReveal) return;
+    if (Date.now() - pendingHeaderReveal.at > 6000) {
+      pendingHeaderReveal = null;
+      return;
+    }
+    const { shelf, targetIds, btn } = pendingHeaderReveal;
+    const localEnv = lastState?.localEnvironmentId;
+    if (!localEnv) return;
+    // Stop if Andy collapsed the shelf or folder again
+    if (shelf === "older" && !settings.olderOpen) { pendingHeaderReveal = null; return; }
+    if ((shelf === "snoozed" || shelf === "settled") && findShelfToggle(shelf)?.getAttribute("aria-expanded") === "false") {
+      pendingHeaderReveal = null;
+      return;
+    }
+    if (shelf === "folder" && btn?.isConnected && btn.getAttribute("aria-expanded") === "false") {
+      pendingHeaderReveal = null;
+      return;
+    }
+    const lis = [...D.querySelectorAll("li[data-thread-item]")];
+    for (const li of lis) {
+      const item = parseThreadItem(li.getAttribute("data-thread-item"));
+      if (!item || normId(item.env) !== normId(localEnv) || !targetIds.has(item.threadId)) continue;
+      // If still behind our shelf cap, open the shelf cap automatically
+      const foldedShelf = li.getAttribute("data-t3x-shelf-folded");
+      if (foldedShelf && !shelfExpandedAll[foldedShelf]) {
+        shelfExpandedAll[foldedShelf] = true;
+        scheduleShelfSync({ user: true });
+        return;
+      }
+      const r = li.getBoundingClientRect();
+      if (r.height > 0) {
+        const scroller = li.closest('[data-slot="sidebar-content"], [class*="overflow-y-auto"]') || li.parentElement;
+        const sr = scroller?.getBoundingClientRect();
+        const visible = sr ? (r.top >= sr.top && r.bottom <= sr.bottom) : (r.top >= 0 && r.bottom <= (W.innerHeight || 800));
+        if (!visible) {
+          // Minimal scroll that reveals the row, keeping the clicked header in view whenever both fit (Rule 7)
+          if (scroller && sr && btn?.isConnected) {
+            const hr = btn.getBoundingClientRect();
+            const needDown = r.bottom > sr.bottom ? (r.bottom - sr.bottom + 8) : 0;
+            const maxKeepHdr = Math.max(0, hr.top - sr.top);
+            if (needDown > 0 && r.bottom - hr.top <= sr.height - 8) {
+              scroller.scrollBy({ top: Math.min(needDown, maxKeepHdr > 0 ? Math.max(needDown, 0) : needDown), behavior: "smooth" });
+            } else {
+              li.scrollIntoView({ block: "nearest", behavior: "smooth" });
+            }
+          } else {
+            li.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          }
+        }
+        pendingHeaderReveal = null;
+        return;
+      }
+    }
+    // If settled thread isn't loaded yet, click T3's settled:more (bounded & paced)
+    if (shelf === "settled" && pendingHeaderReveal.loadsLeft > 0) {
+      const now = Date.now();
+      if (pendingHeaderReveal.lastLoadAt && now - pendingHeaderReveal.lastLoadAt < 250) return;
+      const moreBtn = D.querySelector('button[data-sidebar-row="settled:more"]');
+      if (moreBtn && !moreBtn.disabled && moreBtn.getAttribute("aria-disabled") !== "true") {
+        pendingHeaderReveal.loadsLeft--;
+        pendingHeaderReveal.lastLoadAt = now;
+        moreBtn.click();
+        later(300, tryRevealFromHeader);
+      }
+    }
+  }
+
+  function decorateNeeds() {
+    const keep = new Set();
+    const threads = settings.needsYou && needsData?.threads && lastState?.localEnvironmentId ? needsData.threads : null;
+    const localEnv = lastState?.localEnvironmentId || null;
+    const settingKey = `${settings.compactThreads}|${settings.tighter}|${settings.oneRowTitles}|${settings.titleLines}|${settings.fontThreadtitles?.family}|${settings.fontThreadtitles?.size}|${settings.fontSidebar?.family}|${settings.fontSidebar?.size}`;
+
+    if (threads) {
+      const lis = [...D.querySelectorAll("li[data-thread-item]")].slice(0, 800);
+      const targets = needsTargets(lis, threads, localEnv, route);
+
+      // Phase 1: identify rows whose unmarked base layout needs fresh measurement (Rule 1: never read already-marked height!)
+      const needMeasure = [];
+      for (const { li, threadId } of targets) {
+        const row = li.querySelector(NEEDS_ROW_SEL);
+        if (!row) continue;
+        const w = Math.round(li.getBoundingClientRect().width);
+        if (!w) continue;
+        const title = row.querySelector(NEEDS_TITLE_SEL);
+        const key = `${w}|${settingKey}|${row.className}|${title?.textContent?.length ?? 0}`;
+        const cached = needsBaseCache.get(li);
+        if (!cached || cached.key !== key) needMeasure.push({ li, row, key, threadId });
+      }
+      // Temporarily unmark only rows needing re-measurement in one write batch, read in one read batch
+      if (needMeasure.length) {
+        for (const m of needMeasure) {
+          m.li.removeAttribute("data-t3x-needs");
+          m.li.removeAttribute("data-t3x-needs-card");
+        }
+        for (const m of needMeasure) {
+          const rect = m.row.getBoundingClientRect();
+          const pb = getComputedStyle(m.row).paddingBottom;
+          const card = m.row.getAttribute("data-testid") !== "sidebar-row-folder" && rect.height > 48;
+          needsBaseCache.set(m.li, { key: m.key, base: `${rect.height}px`, pb, card });
+        }
+      }
+
+      // Phase 2: apply marks, pills, accessible descriptions, and fit-based x inset
+      for (const { li, threadId } of targets) {
+        const info = threads[threadId];
+        if (!info || !info.n) continue;
+        const row = li.querySelector(NEEDS_ROW_SEL);
+        const base = needsBaseCache.get(li);
+        if (!row || !base) continue;
+
+        li.style.setProperty("--t3x-needs-base", base.base);
+        li.style.setProperty("--t3x-needs-pb", base.pb);
+        li.setAttribute("data-t3x-needs", String(info.n));
+        if (base.card) li.setAttribute("data-t3x-needs-card", "");
+        else li.removeAttribute("data-t3x-needs-card");
+
+        let entry = needsNodes.get(li);
+        if (!entry) {
+          const pillId = `t3x-needs-${++needsSeq}`;
+          const pill = h("span", { [OWN]: "needs", id: pillId, role: "img" });
+          pill.addEventListener("mouseenter", guarded("needs-hover", () => {
+            const cur = needsNodes.get(li);
+            const curInfo = cur && needsData?.threads?.[cur.threadId];
+            if (curInfo) showNeedsTip(pill, curInfo);
+          }));
+          pill.addEventListener("mouseleave", guarded("needs-leave", () => {
+            if (needsTipOwner === pill) hideNeedsTip();
+          }));
+          pill.addEventListener("click", guarded("needs-click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            hideNeedsTip();
+            const cur = needsNodes.get(li);
+            const curInfo = cur && needsData?.threads?.[cur.threadId];
+            if (cur) pendingNeedsScroll = { threadId: cur.threadId, replyId: curInfo?.replyId || null, at: Date.now() };
+            row.click();
+            later(120, tryScrollToNeedsRow);
+          }));
+          entry = { pill, threadId };
+          needsNodes.set(li, entry);
+        }
+        entry.threadId = threadId;
+        if (entry.pill.parentElement !== li) li.append(entry.pill);
+        const labelText = needsPillText(info.n);
+        if (entry.pill.textContent !== labelText) entry.pill.textContent = labelText;
+        const aria = needsAriaLabel(info.n);
+        if (entry.pill.getAttribute("aria-label") !== aria) entry.pill.setAttribute("aria-label", aria);
+        addDescribedBy(row, entry.pill.id);
+
+        // Position x aligned with title's first letter, falling back to 10 px inset when it wouldn't fit
+        const L = li.getBoundingClientRect();
+        const title = row.querySelector(NEEDS_TITLE_SEL);
+        const tr = title ? title.getBoundingClientRect() : null;
+        const tx = tr && tr.width > 0 ? Math.round(tr.left - L.left) : 36;
+        const pw = Math.ceil(entry.pill.getBoundingClientRect().width);
+        const x = base.card ? 10 : (tx + pw + 8 <= L.width ? tx : 10);
+        li.style.setProperty("--t3x-needs-x", `${x}px`);
+        keep.add(li);
+      }
+    }
+
+    for (const [li, entry] of [...needsNodes.entries()]) {
+      if (!keep.has(li)) clearNeedsRow(li, entry);
+    }
+    needsCounts.rows = keep.size;
+
+    // Phase 3: hidden-thread header pills (Rule 7) — reading the exact same `threads` map
+    let hdrCount = 0;
+    const allHdrBtns = new Set([
+      ...D.querySelectorAll('.t3x-older-btn, .t3x-shelf-more-btn, button[data-sidebar-row="shelf:snoozed"], button[data-sidebar-row="shelf:settled"], button[data-sidebar-row="settled:more"], button[data-sidebar-row^="folder:"], button[data-sidebar-row^="project:"], button[data-testid^="sidebar-folder-"]'),
+      ...D.querySelectorAll("[data-t3x-needs-hdr]"),
+    ]);
+
+    if (!threads) {
+      for (const btn of allHdrBtns) setHeaderPill(btn, 0, new Set(), {});
+    } else {
+      const domThreadIds = new Set();
+      const visibleDomIds = new Set();
+      for (const li of D.querySelectorAll("li[data-thread-item]")) {
+        const item = parseThreadItem(li.getAttribute("data-thread-item"));
+        if (!item || normId(item.env) !== normId(localEnv)) continue;
+        domThreadIds.add(item.threadId);
+        if (li.getBoundingClientRect().height > 0) visibleDomIds.add(item.threadId);
+      }
+
+      for (const btn of allHdrBtns) {
+        if (!btn.isConnected) continue;
+        // 1. Older fold header
+        if (btn.classList.contains("t3x-older-btn")) {
+          const ids = new Set();
+          if (!settings.olderOpen) {
+            for (const li of D.querySelectorAll("li[data-t3x-older]")) {
+              const item = parseThreadItem(li.getAttribute("data-thread-item"));
+              if (item && normId(item.env) === normId(localEnv) && threads[item.threadId]?.n > 0) ids.add(item.threadId);
+            }
+          }
+          if (setHeaderPill(btn, ids.size, ids, { shelf: "older" })) hdrCount++;
+          continue;
+        }
+        // 2. Snoozed & Settled collapsed shelf headers
+        const srow = btn.getAttribute("data-sidebar-row") || "";
+        if (srow === "shelf:snoozed" || srow === "shelf:settled") {
+          const shelf = srow.slice("shelf:".length);
+          const collapsed = btn.getAttribute("aria-expanded") === "false";
+          const ids = new Set();
+          if (collapsed) {
+            for (const [tid, info] of Object.entries(threads)) {
+              if (info?.n > 0 && info.shelf === shelf && info.countsOnHidden) ids.add(tid);
+            }
+          }
+          if (setHeaderPill(btn, ids.size, ids, { shelf })) hdrCount++;
+          continue;
+        }
+        // 3. Capped shelf "Show N more" button
+        if (btn.classList.contains("t3x-shelf-more-btn")) {
+          const shelf = btn.getAttribute("data-t3x-shelf-toggle") || (btn.closest("ul")?.querySelector('[data-t3x-shelf-folded]')?.getAttribute("data-t3x-shelf-folded")) || "";
+          const collapsed = btn.getAttribute("aria-expanded") === "false";
+          const ids = new Set();
+          if (collapsed && shelf) {
+            for (const li of D.querySelectorAll(`li[data-t3x-shelf-folded="${shelf}"]`)) {
+              const item = parseThreadItem(li.getAttribute("data-thread-item"));
+              if (item && normId(item.env) === normId(localEnv) && threads[item.threadId]?.n > 0 && threads[item.threadId].countsOnHidden) {
+                ids.add(item.threadId);
+              }
+            }
+            if (shelf === "settled") {
+              for (const [tid, info] of Object.entries(threads)) {
+                if (info?.n > 0 && info.shelf === "settled" && info.countsOnHidden && !domThreadIds.has(tid)) ids.add(tid);
+              }
+            }
+          }
+          if (setHeaderPill(btn, ids.size, ids, { shelf })) hdrCount++;
+          continue;
+        }
+        // 4. T3's own settled:more button
+        if (srow === "settled:more") {
+          const ids = new Set();
+          if (btn.getBoundingClientRect().height > 0) {
+            for (const [tid, info] of Object.entries(threads)) {
+              if (info?.n > 0 && info.shelf === "settled" && info.countsOnHidden && !domThreadIds.has(tid)) ids.add(tid);
+            }
+          }
+          if (setHeaderPill(btn, ids.size, ids, { shelf: "settled" })) hdrCount++;
+          continue;
+        }
+        // 5. T3 Nightly project folder "Show N more" cap button (`folder:<key>:more`)
+        if (srow.startsWith("folder:") && srow.endsWith(":more")) {
+          const parentRow = btn.getAttribute("data-sidebar-parent") || srow.slice(0, -":more".length);
+          const ids = new Set();
+          if (!/^show\s+less/i.test(btn.textContent.trim())) {
+            const hdr = parentRow ? D.querySelector(`button[data-sidebar-row="${CSS.escape(parentRow)}"]`) : null;
+            const fib = hdr ? (folderHiddenFromFiber(hdr) || folderHiddenFromFiber(hdr.parentElement)) : null;
+            if (fib?.hiddenThreads) {
+              for (const t of fib.hiddenThreads) {
+                if (t && normId(t.environmentId) === normId(localEnv) && !visibleDomIds.has(t.id) && threads[t.id]?.n > 0 && threads[t.id].countsOnHidden) {
+                  ids.add(t.id);
+                }
+              }
+            }
+          }
+          if (setHeaderPill(btn, ids.size, ids, { shelf: "folder" })) hdrCount++;
+          continue;
+        }
+        // 6. Collapsed project folders (Nightly `folder:<projectKey>`, plus legacy `project:` / `sidebar-folder-`)
+        if ((srow.startsWith("folder:") || srow.startsWith("project:") || btn.getAttribute("data-testid")?.startsWith("sidebar-folder-")) && btn.getAttribute("aria-expanded") === "false") {
+          const ids = new Set();
+          const fib = folderHiddenFromFiber(btn) || folderHiddenFromFiber(btn.parentElement);
+          if (fib?.hiddenThreads) {
+            for (const t of fib.hiddenThreads) {
+              if (t && normId(t.environmentId) === normId(localEnv) && !visibleDomIds.has(t.id) && threads[t.id]?.n > 0 && threads[t.id].countsOnHidden) {
+                ids.add(t.id);
+              }
+            }
+          } else {
+            const pids = new Set();
+            if (fib?.memberProjects) for (const mp of fib.memberProjects) if (mp?.id) pids.add(mp.id);
+            const attrPid = btn.getAttribute("data-project-id");
+            if (attrPid) pids.add(attrPid);
+            if (srow.startsWith("project:")) pids.add(srow.slice("project:".length));
+            else if (srow.startsWith("folder:")) pids.add(srow.slice("folder:".length));
+            for (const [tid, info] of Object.entries(threads)) {
+              if (info?.n > 0 && info.shelf === "main" && info.countsOnHidden && pids.has(info.projectId) && !visibleDomIds.has(tid)) {
+                ids.add(tid);
+              }
+            }
+          }
+          if (setHeaderPill(btn, ids.size, ids, { shelf: "folder" })) hdrCount++;
+          continue;
+        }
+        setHeaderPill(btn, 0, new Set(), {});
+      }
+    }
+    needsCounts.hdrs = hdrCount;
+    tryScrollToNeedsRow();
+    tryRevealFromHeader();
+  }
+
+  // Rule 6: keyboard :focus-visible on the row itself shows the tooltip; Escape hides it only when open
+  listen(D, "focusin", (e) => {
+    const t = e.target;
+    if (!(t instanceof Element) || !t.matches(NEEDS_ROW_SEL)) return;
+    const li = t.closest("li[data-thread-item]");
+    const entry = li ? needsNodes.get(li) : null;
+    if (!entry) return;
+    let focusVis = false;
+    try { focusVis = t.matches(":focus-visible"); } catch {}
+    if (!focusVis) return;
+    const info = needsData?.threads?.[entry.threadId];
+    if (info) showNeedsTip(t, info);
+  });
+  listen(D, "focusout", (e) => {
+    if (needsTipOwner && (e.target === needsTipOwner || (e.target instanceof Element && needsTipOwner.contains?.(e.target)))) {
+      hideNeedsTip();
+    }
+  });
+  listen(D, "keydown", (e) => {
+    if (e.key === "Escape" && needsTipEl) {
+      e.preventDefault();
+      e.stopPropagation();
+      hideNeedsTip();
+    }
+    // Rule 7: opening a header carrying a Needs you pill via Enter or Space triggers scroll-to-first-counted-thread
+    if (e.key === "Enter" || e.key === " ") {
+      const btn = e.target?.closest?.("[data-t3x-needs-hdr]");
+      if (btn?._t3xNeedsHdr?.targetIds?.size) {
+        pendingHeaderReveal = { ...btn._t3xNeedsHdr, at: Date.now(), loadsLeft: 5, lastLoadAt: 0 };
+        later(120, tryRevealFromHeader);
+      }
+    }
+  }, true);
+  listen(D, "click", (e) => {
+    const btn = e.target?.closest?.("[data-t3x-needs-hdr]");
+    if (btn?._t3xNeedsHdr?.targetIds?.size) {
+      pendingHeaderReveal = { ...btn._t3xNeedsHdr, at: Date.now(), loadsLeft: 5, lastLoadAt: 0 };
+      later(120, tryRevealFromHeader);
+    }
+  }, true);
+  listen(D, "wheel", () => { pendingHeaderReveal = null; pendingNeedsScroll = null; }, { passive: true });
+  listen(D, "touchstart", () => { pendingHeaderReveal = null; pendingNeedsScroll = null; }, { passive: true });
 
   function styleForLane(node) {
     const view = node && node.ownerDocument && node.ownerDocument.defaultView;
@@ -5897,6 +6467,11 @@
       syncShelfLimits(opts);
     } catch (e) {
       noteError("shelves", e);
+    }
+    try {
+      decorateNeeds();
+    } catch (e) {
+      noteError("needs", e);
     }
     try {
       decorateBurn();
@@ -7303,6 +7878,7 @@
         sw(addonSettingLabel("handoverButton"), "handoverButton", toolGates(lastState).handover ? "Adds a request to your message; you send it." : "needs the handover tool"),
         sw(addonSettingLabel("chainPill"), "chainPill", toolGates(lastState).handover ? (mode ? `Handover mode: ${mode}` : null) : "needs the handover tool")),
       h("section", {}, h("h3", { text: "Sidebar" }),
+        sw(addonSettingLabel("needsYou"), "needsYou", "Shows a red Needs you pill on threads whose latest reply footer lists open items for you."),
         sw(addonSettingLabel("compactThreads"), "compactThreads", "Project icon and title on one line; hover the icon for the project and branch."),
         sw(addonSettingLabel("oneRowTitles"), "oneRowTitles", "Long titles end in \u2026 but keep a trailing number like (2). Off: titles wrap only as needed, "
           + (settings.compactThreads ? "up to the lines picked below." : "in full (pick a limit with compact threads on).")),
@@ -7412,6 +7988,8 @@
     if (patchTouchesFonts(patch)) applyFonts();
     if (settings.burnTells) fetchBurn();
     else burnData = null;
+    if (settings.needsYou) fetchNeeds();
+    else needsData = null;
     render({ user: true });
     // Rebuilding the panel throws away an open font menu. The pill has already updated that row; the
     // menu's blur applies the rebuild once it has closed.
@@ -8818,7 +9396,10 @@
   every(30e3, () => {
     if (D.visibilityState === "visible") fetchBurn();
   });
-  listen(W, "focus", () => { fetchBurn(); checkCancel("focus"); fetchState().then(() => {checkWake(); checkSeen();}); });
+  every(15e3, () => {
+    if (D.visibilityState === "visible") fetchNeeds();
+  });
+  listen(W, "focus", () => { fetchBurn(); fetchNeeds(); checkCancel("focus"); fetchState().then(() => {checkWake(); checkSeen();}); });
   listen(W, "blur", () => checkCancel("focus"));
   listen(D, "visibilitychange", () => { checkCancel("focus"); if (D.visibilityState === "visible") checkWake(); });
   // A pair begun while fonts were loading can never be read; start again once they finish.
@@ -8828,6 +9409,7 @@
     if (D.visibilityState === "visible") {
       fetchState();
       fetchBurn();
+      fetchNeeds();
     }
   });
 
@@ -8859,6 +9441,9 @@
     p.set("burnHot", String(bt.filter((e) => ["warm", "hot", "blazing"].includes(e.tier)).length));
     p.set("burnEmber", String(bt.filter((e) => e.tier === "burst").length));
     p.set("burnRows", String(burnCounts.rows));
+    p.set("needsN", String(Object.keys(needsData?.threads ?? {}).length));
+    p.set("needsRows", String(needsCounts.rows));
+    p.set("needsHdrs", String(needsCounts.hdrs));
     p.set("fh", String(D.documentElement.hasAttribute("data-t3x-fh")));
     p.set("fb", String(D.documentElement.hasAttribute("data-t3x-fb")));
     p.set("fm", String(D.documentElement.hasAttribute("data-t3x-fm")));
@@ -8944,6 +9529,11 @@
     endInspector();
     closeFontWorkspace(false);
     closeFontPreviews();
+    if (needsTipEl) { needsTipEl.remove(); needsTipEl = null; }
+    needsTipOwner = null;
+    if (typeof clearNeedsRow === "function") for (const [li, entry] of [...needsNodes.entries()]) clearNeedsRow(li, entry);
+    else needsNodes.clear();
+    if (typeof setHeaderPill === "function") for (const btn of D.querySelectorAll("[data-t3x-needs-hdr]")) setHeaderPill(btn, 0, new Set(), {});
     for (const f of Object.values(features)) f.node?.remove();
     D.querySelectorAll(`[${OWN}]`).forEach((n) => n.remove());
     for (const a of ROOT_ATTRS) D.documentElement.removeAttribute(a);
@@ -8980,4 +9570,5 @@
   ensure();
   fetchState();
   fetchBurn();
+  fetchNeeds();
 })();

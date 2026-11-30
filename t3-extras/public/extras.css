@@ -1037,6 +1037,118 @@ li[data-thread-item]:has(> [data-t3x="burn"]) { position: relative; }
 .t3x-burn-hdr[data-t3x-burn="blazing"] { --t3x-heat: #ef4444; }
 @media (prefers-reduced-motion: reduce) { .t3x-burn-strip { animation: none !important; } }
 
+/* ---------- needs you pill ----------
+ * Our own <span data-t3x="needs"> inside T3's row <li> on a reserved lane under the row's text
+ * (T3's own nodes untouched). Marked rows keep their base height & title position (--t3x-needs-base
+ * and --t3x-needs-pb read from the unmarked layout) and grow by the lane below it. */
+:root { --t3x-needs-bg: #b91c1c; --t3x-needs-ink: #fff; --t3x-needs-lane: 22px; }
+:root.dark { --t3x-needs-bg: #dc2626; --t3x-needs-ink: #fff; }
+li[data-thread-item][data-t3x-needs] { position: relative; --t3x-needs-add: var(--t3x-needs-lane); }
+li[data-thread-item][data-t3x-needs][data-t3x-needs-card] { --t3x-needs-add: calc(var(--t3x-needs-lane) + 2px); }
+li[data-thread-item][data-t3x-needs] > :is([data-sidebar-row], [data-testid^="sidebar-row-"], [data-testid^="thread-row-"]) {
+  box-sizing: border-box !important;
+  height: auto !important;
+  min-height: calc(var(--t3x-needs-base) + var(--t3x-needs-add)) !important;
+  padding-bottom: calc(var(--t3x-needs-pb) + var(--t3x-needs-add)) !important;
+}
+[data-t3x="needs"] {
+  position: absolute;
+  left: var(--t3x-needs-x, 36px);
+  bottom: 5px;
+  z-index: 26;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: 999px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  background: var(--t3x-needs-bg);
+  color: var(--t3x-needs-ink);
+  font: 600 10.5px/16px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .01em;
+  white-space: nowrap;
+  pointer-events: auto;
+  cursor: pointer;
+}
+/* Burn strip and tint stay on the main row surface, above the Needs you lane (Rule 5). */
+li[data-thread-item][data-t3x-needs] > .t3x-burn { bottom: var(--t3x-needs-add); }
+
+/* Hidden-thread header pill: inline after the label when it fits; 2-line inside the same button when cut. */
+[data-t3x="needs-hdr"] {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: 999px;
+  box-sizing: border-box;
+  background: var(--t3x-needs-bg);
+  color: var(--t3x-needs-ink);
+  font: 600 10.5px/16px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .01em;
+  white-space: nowrap;
+}
+[data-t3x-needs-hdr] > * { order: 2; }
+[data-t3x-needs-hdr] > :first-child { order: 0; }
+[data-t3x-needs-hdr] > [data-t3x="needs-hdr"] { order: 1; }
+[data-t3x-needs-hdr] > span[aria-hidden="true"].flex-1 { min-width: 0 !important; }
+/* T3 Nightly project folder header: icon (:nth-child(1)) + label (:nth-child(2)) stay before the pill */
+[data-t3x-needs-hdr][data-sidebar-row^="folder:"]:not([data-sidebar-row$=":more"]) > :nth-child(1),
+[data-t3x-needs-hdr][data-sidebar-row^="folder:"]:not([data-sidebar-row$=":more"]) > :nth-child(2) { order: 0; }
+[data-t3x-needs-hdr][data-sidebar-row^="folder:"]:not([data-sidebar-row$=":more"]) > :nth-child(2) { flex: 0 1 auto; }
+[data-t3x-needs-hdr][data-sidebar-row^="folder:"]:not([data-sidebar-row$=":more"]) > [data-t3x="needs-hdr"] { order: 1; margin-right: auto; }
+/* T3 settled:more and folder:*:more: icon + raw text node stay before the pill */
+[data-t3x-needs-hdr]:is([data-sidebar-row="settled:more"], [data-sidebar-row$=":more"]) > * { order: 0; }
+[data-t3x-needs-hdr]:is([data-sidebar-row="settled:more"], [data-sidebar-row$=":more"]) > [data-t3x="needs-hdr"] { order: 1; }
+li:has(> [data-t3x-needs-hdr][data-t3x-needs-2line]) { height: auto !important; min-height: 2rem; }
+[data-t3x-needs-hdr][data-t3x-needs-2line] {
+  flex-wrap: wrap;
+  height: auto !important;
+  min-height: 2rem;
+  padding-top: 7px !important;
+  padding-bottom: 7px !important;
+  row-gap: 5px;
+}
+[data-t3x-needs-hdr][data-t3x-needs-2line]::after { content: ""; order: 9; flex-basis: 100%; height: 0; }
+[data-t3x-needs-hdr][data-t3x-needs-2line] > [data-t3x="needs-hdr"] { order: 10; }
+[data-t3x-needs-hdr][data-t3x-needs-2line] > :first-child { flex: 1000 1 0%; max-width: max-content; }
+[data-t3x-needs-hdr][data-t3x-needs-2line][data-sidebar-row^="folder:"]:not([data-sidebar-row$=":more"]) > :first-child { flex: 0 0 auto; max-width: none; }
+[data-t3x-needs-hdr][data-t3x-needs-2line][data-sidebar-row^="folder:"]:not([data-sidebar-row$=":more"]) > :nth-child(2) { flex: 1 1 0%; max-width: none; }
+[data-t3x-needs-hdr][data-t3x-needs-2line][data-sidebar-row^="folder:"]:not([data-sidebar-row$=":more"]) > [data-t3x="needs-hdr"] { order: 10; margin-left: 26px; margin-right: 0; }
+[data-t3x-needs-hdr][data-t3x-needs-2line]:is([data-sidebar-row="settled:more"], [data-sidebar-row$=":more"]) > :first-child { flex: 0 0 auto; max-width: none; }
+[data-t3x-needs-hdr][data-t3x-needs-2line]:is([data-sidebar-row="settled:more"], [data-sidebar-row$=":more"]) > [data-t3x="needs-hdr"] { order: 10; margin-left: 26px; }
+
+/* Hover / :focus-visible tooltip card for Needs you items (Rule 6). */
+.t3x-needs-tip {
+  position: fixed;
+  z-index: 9999;
+  max-width: 300px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--popover, #1f1f1f);
+  color: var(--popover-foreground, #eee);
+  border: 1px solid var(--border, #333);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .35);
+  font: 12px/1.45 var(--font-sans);
+  pointer-events: none;
+}
+.t3x-needs-tip-ttl {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--t3x-needs-bg);
+  color: var(--t3x-needs-ink);
+  font: 600 10.5px/16px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 4px;
+}
+.t3x-needs-tip-row { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t3x-needs-tip-more { color: var(--muted-foreground, #999); margin-top: 2px; }
+
 /* Action words (<ins>) underline in the browser by default. Quiet them in the reply, then
  * the footer card below puts the line back on one layer: the verb in an open item. */
 .chat-markdown ins { text-decoration: none; }

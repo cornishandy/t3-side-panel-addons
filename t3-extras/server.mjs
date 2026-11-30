@@ -73,6 +73,40 @@ setInterval(() => {
   if (Date.now() - burnAskedAt < ACTIVE_FOR_MS) burnTick();
 }, BURN_EVERY_MS).unref();
 
+// ---------- "Needs you" sidebar pills: loaded when needs.mjs sits beside this file ----------
+const NEEDS_EVERY_MS = Number(process.env.T3X_NEEDS_EVERY_MS || 15_000);
+let needsAskedAt = 0;
+let needsTicking = null;
+let needsLoad = null;
+function loadNeeds() {
+  if (!needsLoad) {
+    needsLoad = (async () => {
+      const file = path.join(DIR, "needs.mjs");
+      if (!fs.existsSync(file)) return null;
+      const mod = await import(pathToFileURL(file).href);
+      return mod.createNeeds({
+        log,
+        home: process.env.T3X_HOME || undefined,
+        statev2: process.env.T3X_STATEV2 || undefined,
+        persistFile: process.env.T3X_NEEDS_STATE || path.join(DIR, "needs-state.json"),
+      });
+    })();
+  }
+  return needsLoad;
+}
+function needsTick() {
+  needsTicking ??= loadNeeds().then((api) => (api ? api.tick() : null)).catch(() => {}).finally(() => {
+    needsTicking = null;
+  });
+  return needsTicking;
+}
+function needsSnapshot() {
+  return loadNeeds().then((api) => (api ? api.snapshot() : { ok: false, asOf: null, error: "missing", threads: {}, stats: null }));
+}
+setInterval(() => {
+  if (Date.now() - needsAskedAt < ACTIVE_FOR_MS) needsTick();
+}, NEEDS_EVERY_MS).unref();
+
 const USAGE_EVERY_MS = Number(process.env.T3X_USAGE_EVERY_MS || 180_000); // Codex is read every 3 min while T3 polls
 const FRESH_FLOOR_MS = 30_000; // a popover may ask for a fresh read, at most every 30 s
 const ACTIVE_FOR_MS = 5 * 60_000; // T3 counts as open for 5 min after its last /state poll
@@ -429,6 +463,16 @@ export function handler(req, res) {
     burnAskedAt = Date.now();
     const answer = () => send(res, 200, JSON.stringify(burn.snapshot()), { ...cors, "Content-Type": "application/json" });
     return first ? Promise.race([burnTick(), new Promise((r) => setTimeout(r, 3_000))]).then(answer, answer) : answer();
+  }
+  if (p === "/needs") {
+    const first = needsAskedAt === 0;
+    needsAskedAt = Date.now();
+    const answer = () => needsSnapshot().then((snap) => {
+      if (!res.headersSent) send(res, 200, JSON.stringify(snap), { ...cors, "Content-Type": "application/json" });
+    }, () => {
+      if (!res.headersSent) send(res, 200, JSON.stringify({ ok: false, asOf: null, error: "read", threads: {} }), { ...cors, "Content-Type": "application/json" });
+    });
+    return first ? Promise.race([needsTick(), new Promise((r) => setTimeout(r, 2_500))]).then(answer, answer) : answer();
   }
   if (p === "/font-catalog") return send(res, 200, FONT_CATALOG, { ...cors, "Content-Type": "application/json" });
   if (p === "/font-about") return send(res, 200, FONT_ABOUT, { ...cors, "Content-Type": "application/json" });

@@ -1,0 +1,1641 @@
+/**
+ * Pure core for "Needs you" sidebar pills (no I/O, deterministic):
+ *  - Exact JS port of Rule 8's 479-line exact-feasibility step/mark definition (c29-c32).
+ *  - Strict plan-table footer parser (column-1 Needs you label + continuations only).
+ *  - Fail-safe 3-pass card-answer authorship matcher (resolveCardAuthorship: live & kept
+ *    1-to-1 reservations, conflict quarantine defaulting to 'andy', kept opening/pending/resolve
+ *    sequence compatibility filter before bidirectional 1 s pruned fallback).
+ *  - Thread event extractor & Rule 7 shelf visibility evaluator.
+ */
+
+const INF = Infinity;
+const KIND = Object.freeze({ clear: 0, items: 1, action: 2 });
+export const COMP = Object.freeze({
+  message: 0,
+  delivery: 0,
+  "own-run cancel": 1,
+  "run start": 2,
+  "receiving run start": 2,
+  resolve: 3,
+});
+
+// ==================== 1. Exact Rule 8 core (SCENARIOS c29-c32) ====================
+
+export function E(
+  id,
+  kind,
+  seq,
+  t,
+  n = 0,
+  lb = null,
+  rec = null,
+  ub = null,
+  own = null,
+  after = [],
+  comp = 0,
+  ds = null,
+  run = null,
+) {
+  const ev = Object.freeze({
+    id,
+    kind,
+    seq: seq ?? null,
+    t,
+    n: n ?? 0,
+    lb: lb ?? null,
+    rec: rec ?? null,
+    ub: ub ?? null,
+    own: own ?? null,
+    after: Object.freeze(Array.isArray(after) ? [...after] : []),
+    comp: comp ?? 0,
+    ds: ds ?? null,
+    run: run ?? null,
+  });
+  if (ev.seq !== null && (ev.lb !== null || ev.ub !== null)) {
+    throw new Error(`E(${id}): seq cannot coexist with lb/ub`);
+  }
+  if (ev.ds !== null && (ev.seq !== null || ev.kind === "action" || ev.lb === null || ev.lb < ev.ds)) {
+    throw new Error(`E(${id}): invalid ds`);
+  }
+  return ev;
+}
+
+export function R(id, cands, run = null) {
+  return Object.freeze({
+    _isR: true,
+    id,
+    cands: Object.freeze(cands.map((c) => Object.freeze([...c]))),
+    run: run ?? null,
+  });
+}
+
+export function components(r) {
+  const out = [];
+  for (const c of r.cands) {
+    const lab = c[0];
+    const s = c[1] ?? null;
+    const t = c[2];
+    const lb = c.length > 3 ? (c[3] ?? null) : null;
+    const ub = c.length > 4 ? (c[4] ?? null) : null;
+    const comp = COMP[lab];
+    out.push(E(`${r.id}/${lab}`, "action", s, t, 0, lb, r.id, ub, r.id, [], comp, null, comp === 2 ? r.run : null));
+  }
+  return out;
+}
+
+export function resolve(evs) {
+  const out = [];
+  for (const e of evs) {
+    if (e && e._isR) out.push(...components(e));
+    else out.push(e);
+  }
+  return out;
+}
+
+export function label(e) {
+  return e.own !== null ? e.own : e.id;
+}
+
+function cmpStr(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function cmpKey(a, b) {
+  const ka = KIND[a.kind], kb = KIND[b.kind];
+  if (ka !== kb) return ka - kb;
+  const na = a.seq === null ? 1 : 0, nb = b.seq === null ? 1 : 0;
+  if (na !== nb) return na - nb;
+  const ra = a.rec || a.id, rb = b.rec || b.id;
+  const cr = cmpStr(ra, rb);
+  if (cr !== 0) return cr;
+  return a.comp - b.comp;
+}
+
+function cmpCanon(a, b) {
+  const c = cmpKey(a, b);
+  return c !== 0 ? c : cmpStr(a.id, b.id);
+}
+
+function cmpLead(la, lb) {
+  const c = cmpKey(la[0], lb[0]);
+  return c !== 0 ? c : cmpKey(la[1], lb[1]);
+}
+
+export function records(pool) {
+  const canon = [...pool].sort(cmpCanon);
+  const idx = new Map(canon.map((e, i) => [e, i]));
+  const ids = new Map(canon.map((e) => [e.id, e]));
+  const rep = new Map(canon.map((e) => [e, e]));
+  const find = (e) => {
+    while (rep.get(e) !== e) e = rep.get(e);
+    return e;
+  };
+  const join = (a, b) => {
+    let ra = find(a), rb = find(b);
+    if (ra === rb) return;
+    if (idx.get(ra) > idx.get(rb)) [ra, rb] = [rb, ra];
+    rep.set(rb, ra);
+  };
+  const first = new Map();
+  for (const e of canon) {
+    if (e.kind === "action" && e.comp === 2 && e.run !== null) {
+      if (!first.has(e.run)) first.set(e.run, e);
+      join(first.get(e.run), e);
+    }
+  }
+  for (const w of canon) {
+    const named = [];
+    for (const s of w.after) if (ids.has(s)) named.push(ids.get(s));
+    for (let i = 1; i < named.length; i++) join(named[0], named[i]);
+  }
+  const out = new Map();
+  for (const e of canon) out.set(e, find(e));
+  return out;
+}
+
+class MinHeap {
+  constructor() {
+    this.a = [];
+  }
+  get size() {
+    return this.a.length;
+  }
+  push(item) {
+    const a = this.a;
+    a.push(item);
+    let i = a.length - 1;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (a[p][0] < a[i][0] || (a[p][0] === a[i][0] && a[p][1] <= a[i][1])) break;
+      [a[p], a[i]] = [a[i], a[p]];
+      i = p;
+    }
+  }
+  pop() {
+    const a = this.a;
+    const top = a[0];
+    const last = a.pop();
+    if (a.length > 0) {
+      a[0] = last;
+      let i = 0;
+      const n = a.length;
+      while (true) {
+        const l = i * 2 + 1, r = l + 1;
+        let m = i;
+        if (l < n && (a[l][0] < a[m][0] || (a[l][0] === a[m][0] && a[l][1] < a[m][1]))) m = l;
+        if (r < n && (a[r][0] < a[m][0] || (a[r][0] === a[m][0] && a[r][1] < a[m][1]))) m = r;
+        if (m === i) break;
+        [a[i], a[m]] = [a[m], a[i]];
+        i = m;
+      }
+    }
+    return top;
+  }
+}
+
+export function carry(units, loIn, hiIn, before, free) {
+  const lo = new Map(loIn);
+  const hi = new Map(hiIn);
+  const up = free.up || null;
+  const dn = free.dn || null;
+  for (let iter = 0; iter < units.length + 2; iter++) {
+    let moved = false;
+    for (const u of units) {
+      let a = lo.get(u), b = hi.get(u);
+      if (up !== null) {
+        a = up(a);
+        b = dn(b);
+      } else {
+        while (a <= b && !free(a)) a++;
+        while (b >= a && !free(b)) b--;
+      }
+      if (a > b) return null;
+      if (a !== lo.get(u) || b !== hi.get(u)) moved = true;
+      lo.set(u, a);
+      hi.set(u, b);
+    }
+    for (const [a, b] of before) {
+      if (lo.get(b) <= lo.get(a)) {
+        lo.set(b, lo.get(a) + 1);
+        moved = true;
+      }
+      if (hi.get(a) >= hi.get(b)) {
+        hi.set(a, hi.get(b) - 1);
+        moved = true;
+      }
+    }
+    if (!moved) return [lo, hi];
+  }
+  return null;
+}
+
+export function placement(units, loIn, hiIn, before, free) {
+  const got = carry(units, loIn, hiIn, before, free);
+  if (got === null) return null;
+  const [lo, hi] = got;
+  const up = free.up || null;
+  const rank = new Map(units.map((u, i) => [u, i]));
+  const todo = [...units].sort((a, b) => (lo.get(a) - lo.get(b)) || (rank.get(a) - rank.get(b)));
+  const heap = new MinHeap();
+  const out = new Map();
+  let i = 0;
+  let t = null;
+  while (i < todo.length || heap.size > 0) {
+    if (heap.size === 0) {
+      t = t === null ? lo.get(todo[i]) : Math.max(t, lo.get(todo[i]));
+    }
+    while (i < todo.length && lo.get(todo[i]) <= t) {
+      const u = todo[i++];
+      heap.push([hi.get(u), rank.get(u), u]);
+    }
+    if (up !== null) {
+      const nt = up(t);
+      if (nt !== t) {
+        t = nt;
+        continue;
+      }
+    } else if (!free(t)) {
+      t++;
+      continue;
+    }
+    const [d, , u] = heap.pop();
+    if (d < t) return null;
+    out.set(u, t);
+    t++;
+  }
+  return out;
+}
+
+export function relations(poolIn) {
+  const canon = [...poolIn].sort(cmpCanon);
+  const ids = new Map(canon.map((e) => [e.id, e]));
+  const rawLo = new Map(canon.map((e) => [e, e.seq !== null ? e.seq : (e.lb !== null ? e.lb + 1 : -INF)]));
+  const rawHi = new Map(canon.map((e) => [e, e.seq !== null ? e.seq : (e.ub !== null ? e.ub : INF)]));
+  const rec = records(canon);
+  const units = canon.filter((e) => rec.get(e) === e);
+  const unitIdx = new Map(units.map((u, i) => [u, i]));
+  const finite = [];
+  for (const e of canon) {
+    const a = rawLo.get(e), b = rawHi.get(e);
+    if (Number.isFinite(a)) finite.push(a);
+    if (Number.isFinite(b)) finite.push(b);
+    if (e.ds !== null) finite.push(e.ds);
+  }
+  const minF = finite.length ? finite.reduce((m, v) => (v < m ? v : m), finite[0]) : 0;
+  const maxF = finite.length ? finite.reduce((m, v) => (v > m ? v : m), finite[0]) : 0;
+  const bottom = minF - units.length - 2;
+  const top = maxF + units.length + 2;
+
+  const lo = new Map();
+  const hi = new Map();
+  const members = new Map(units.map((u) => [u, []]));
+  for (const e of canon) members.get(rec.get(e)).push(e);
+  let runClash = false;
+  for (const u of units) {
+    const mem = members.get(u);
+    let a = bottom, b = top;
+    const runs = new Set();
+    for (const e of mem) {
+      if (rawLo.get(e) > a) a = rawLo.get(e);
+      if (rawHi.get(e) < b) b = rawHi.get(e);
+      if (e.run) runs.add(e.run);
+    }
+    if (runs.size > 1) runClash = true;
+    lo.set(u, a);
+    hi.set(u, b);
+  }
+
+  const draftOwner = new Map();
+  let dupDraft = false;
+  for (const e of canon) {
+    if (e.ds !== null) {
+      if (draftOwner.has(e.ds) && draftOwner.get(e.ds) !== rec.get(e)) dupDraft = true;
+      draftOwner.set(e.ds, rec.get(e));
+    }
+  }
+  const drafts = new Set(draftOwner.keys());
+  const sortedDrafts = [...drafts].sort((a, b) => a - b);
+  const nxtFree = new Map();
+  const prvFree = new Map();
+  for (let i = sortedDrafts.length - 1; i >= 0; i--) {
+    const v = sortedDrafts[i];
+    nxtFree.set(v, nxtFree.has(v + 1) ? nxtFree.get(v + 1) : v + 1);
+  }
+  for (let i = 0; i < sortedDrafts.length; i++) {
+    const v = sortedDrafts[i];
+    prvFree.set(v, prvFree.has(v - 1) ? prvFree.get(v - 1) : v - 1);
+  }
+  const free = (v) => !drafts.has(v);
+  free.up = (v) => (nxtFree.has(v) ? nxtFree.get(v) : v);
+  free.dn = (v) => (prvFree.has(v) ? prvFree.get(v) : v);
+  const freeNeg = (v) => !drafts.has(-v);
+  freeNeg.up = (v) => -(prvFree.has(-v) ? prvFree.get(-v) : -v);
+  freeNeg.dn = (v) => -(nxtFree.has(-v) ? nxtFree.get(-v) : -v);
+
+  const named = [];
+  for (const w of canon) {
+    for (const sid of w.after) {
+      const s = ids.get(sid);
+      if (s && rec.get(s) !== rec.get(w)) named.push([s, w]);
+    }
+  }
+
+  const facts = (pairs) => {
+    const h = new Map(hi);
+    const before = [];
+    const seenB = new Set();
+    for (const [s, w] of pairs) {
+      const rs = rec.get(s), rw = rec.get(w);
+      if (w.ds !== null) h.set(rs, Math.min(h.get(rs), w.ds - 1));
+      const ek = `${unitIdx.get(rs)}:${unitIdx.get(rw)}`;
+      if (!seenB.has(ek)) {
+        seenB.add(ek);
+        before.push([rs, rw]);
+      }
+    }
+    return [h, before];
+  };
+
+  const counts = { base: 0, ident: 0, order: 0 };
+  const runPlace = (phase, ...args) => {
+    counts[phase]++;
+    return placement(...args);
+  };
+
+  const kept = [];
+  let loCur = lo, hiCur = hi, beforeCur = [];
+  const seen = [];
+  const broken = dupDraft || runClash || runPlace("base", units, lo, hi, [], free) === null;
+  if (!broken) {
+    const idOk = new Map();
+    for (const pair of named) {
+      const [s, w] = pair;
+      const k = `${unitIdx.get(rec.get(s))}:${unitIdx.get(rec.get(w))}:${w.ds ?? ""}`;
+      if (!idOk.has(k)) {
+        const [h, bef] = facts([...kept, pair]);
+        idOk.set(k, runPlace("ident", units, lo, h, bef, free) !== null);
+      }
+      if (idOk.get(k)) kept.push(pair);
+    }
+    [hiCur, beforeCur] = facts(kept);
+    [loCur, hiCur] = carry(units, lo, hiCur, beforeCur, free);
+    seen.push(runPlace("base", units, loCur, hiCur, beforeCur, free));
+    const negLo = new Map(units.map((u) => [u, -hiCur.get(u)]));
+    const negHi = new Map(units.map((u) => [u, -loCur.get(u)]));
+    const revBefore = beforeCur.map(([a, b]) => [b, a]);
+    const late = runPlace("base", units, negLo, negHi, revBefore, freeNeg);
+    const latePos = new Map();
+    for (const [u, v] of late) latePos.set(u, -v);
+    seen.push(latePos);
+  }
+
+  const cant = new Set();
+  const can = (a, b, cap = null) => {
+    const bound = cap === null ? hiCur.get(b) : cap;
+    const ck = `${unitIdx.get(a)}:${b === null ? "" : unitIdx.get(b)}:${cap ?? ""}`;
+    if (loCur.get(a) >= bound || cant.has(ck)) return false;
+    for (const p of seen) {
+      if (p.get(a) < (cap === null ? p.get(b) : cap)) return true;
+    }
+    let p;
+    if (cap === null) {
+      p = runPlace("order", units, loCur, hiCur, [...beforeCur, [a, b]], free);
+    } else {
+      const h2 = new Map(hiCur);
+      h2.set(a, Math.min(h2.get(a), cap - 1));
+      p = runPlace("order", units, loCur, h2, beforeCur, free);
+    }
+    if (p !== null) seen.push(p);
+    else cant.add(ck);
+    return p !== null;
+  };
+
+  let hard;
+  if (broken) {
+    const first = new Map();
+    for (const x of canon) {
+      const m = new Map();
+      const xValid = rawLo.get(x) <= rawHi.get(x);
+      for (const y of canon) {
+        if (x === y) continue;
+        m.set(y, xValid && rawLo.get(y) <= rawHi.get(y) && rawHi.get(x) < rawLo.get(y));
+      }
+      first.set(x, m);
+    }
+    hard = (u, e) => u !== e && Boolean(first.get(u)?.get(e));
+  } else {
+    const first = new Map();
+    for (const x of units) {
+      const m = new Map();
+      for (const y of units) {
+        if (x === y) continue;
+        m.set(y, !can(y, x));
+      }
+      first.set(x, m);
+    }
+    hard = (u, e) => rec.get(u) !== rec.get(e) && Boolean(first.get(rec.get(u))?.get(rec.get(e)));
+  }
+
+  const succ = new Map();
+  for (const u of canon) succ.set(u, canon.filter((e) => e !== u && hard(u, e)));
+  const reach = new Map();
+  for (const u of canon) {
+    const got = new Set();
+    const todo = [...succ.get(u)];
+    while (todo.length) {
+      const x = todo.pop();
+      if (!got.has(x)) {
+        got.add(x);
+        for (const nx of succ.get(x)) todo.push(nx);
+      }
+    }
+    reach.set(u, got);
+  }
+
+  const past = (e, ds) => (broken ? rawLo.get(e) >= ds : !can(rec.get(e), null, ds));
+  const span = (u, e) => {
+    if (u.kind === "action" || u.seq !== null || e.kind !== "action" || reach.get(e).has(u)) return false;
+    return e.t >= u.t || (u.ds !== null && past(e, u.ds));
+  };
+
+  const keptSet = new Set(kept);
+  hard.contra = kept.filter(([s, w]) => s.t > w.t);
+  hard.dropped = named.filter((p) => !keptSet.has(p));
+  hard.broken = broken;
+  hard.past = past;
+  hard.counts = counts;
+  return { hard, span, reach };
+}
+
+export function step(poolIn) {
+  const pool = [...poolIn];
+  const { hard, span, reach } = relations(pool);
+  const contra = hard.contra;
+  const tm = new Map();
+  for (const e of pool) {
+    let m = e.t;
+    for (const x of reach.get(e)) if (x.t < m) m = x.t;
+    tm.set(e, m);
+  }
+  const lead = new Map();
+  for (const e of pool) {
+    const t = tm.get(e);
+    let best = null;
+    if (e.t === t) best = e;
+    for (const x of reach.get(e)) {
+      if (x.t === t && (best === null || cmpKey(x, best) < 0)) best = x;
+    }
+    lead.set(e, [best, e]);
+  }
+
+  const placed = [];
+  const dropped = [];
+  while (pool.length) {
+    const r = pool.filter((e) => !pool.some((u) => u !== e && hard(u, e)));
+    if (!r.length) throw new Error("no event allowed next");
+    let s = r.filter((e) => !pool.some((u) => u !== e && span(u, e)));
+    if (s.length < r.length) {
+      const anc = new Map();
+      for (const v of pool) {
+        const a = new Set([v]);
+        for (const u of pool) if (u !== v && (hard(u, v) || span(u, v))) a.add(u);
+        anc.set(v, a);
+      }
+      for (const via of pool) {
+        const ancVia = anc.get(via);
+        for (const v of pool) {
+          const av = anc.get(v);
+          if (av.has(via)) for (const x of ancVia) av.add(x);
+        }
+      }
+      s = r.filter((v) => {
+        for (const u of anc.get(v)) if (!anc.get(u).has(v)) return false;
+        return true;
+      });
+    }
+    let minT = INF;
+    for (const e of s) if (tm.get(e) < minT) minT = tm.get(e);
+    const tied = s.filter((e) => tm.get(e) === minT);
+    const allAct = tied.every((e) => e.kind === "action");
+    let nxt = tied[0];
+    for (let i = 1; i < tied.length; i++) {
+      const cand = tied[i];
+      const cmp = allAct ? cmpLead(lead.get(cand), lead.get(nxt)) : cmpKey(cand, nxt);
+      if (cmp < 0) nxt = cand;
+    }
+    const dropHere = pool.filter((u) => u !== nxt && span(u, nxt)).sort(cmpKey);
+    for (const u of dropHere) dropped.push([u, nxt]);
+    pool.splice(pool.indexOf(nxt), 1);
+    placed.push(nxt);
+  }
+
+  const replies = placed.filter((e) => e.kind !== "action");
+  const ties = [];
+  for (const x of replies) {
+    for (const y of replies) {
+      if (x !== y && tm.get(y) >= tm.get(x) && !reach.get(y).has(x) && !reach.get(x).has(y)) {
+        ties.push([x, y]);
+      }
+    }
+  }
+  const last = replies.filter((r) => placed.every((e) => e === r || reach.get(e).has(r)));
+
+  placed.dropped = dropped;
+  placed.contra = contra;
+  placed.unkept = hard.dropped;
+  placed.broken = hard.broken;
+  placed.counts = { ...hard.counts };
+  placed.tests = hard.counts.order;
+  placed.ties = ties;
+  placed.last = last;
+  return placed;
+}
+
+export function fold(placed) {
+  const last = new Map();
+  for (const e of placed) if (e.own !== null) last.set(e.own, e);
+  return placed.filter((e) => e.own === null || last.get(e.own) === e);
+}
+
+export function mark(placed, pending = false, unfinished = false) {
+  const lost = new Set((placed.dropped || []).filter(([, v]) => v.kind === "action").map(([u]) => u.id));
+  const contra = placed.contra || [];
+  const ties = placed.ties || [];
+  const proven = new Set((placed.last || []).map((e) => e.id));
+  const broken = Boolean(placed.broken);
+  const raw = [...placed];
+  const folded = fold(placed);
+  let j = -1;
+  for (let i = folded.length - 1; i >= 0; i--) {
+    if (folded[i].kind !== "action") {
+      j = i;
+      break;
+    }
+  }
+  if (j < 0) return [0, 0, null];
+  const r = folded[j];
+  const pos = new Map(raw.map((e, i) => [e.id, i]));
+  const clash = !proven.has(r.id) && contra.some(([s, w]) => r.id === w.id || (pos.get(r.id) > pos.get(s.id) && r.t <= s.t));
+  const tied = ties.some(([x]) => x.id === r.id);
+  const on = r.kind === "items" && j === folded.length - 1 && !pending && !unfinished && !lost.has(r.id) && !clash && !tied && !broken;
+  return [on ? r.n : 0, on ? 1 : 0, r.id];
+}
+
+export function order(placed) {
+  return fold(placed).map(label);
+}
+
+// ==================== 2. Strict footer plan-table parser ====================
+
+function splitTableRow(line) {
+  let s = line.trim();
+  if (!s.includes("|")) return null;
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+  const cells = [];
+  let cur = "";
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === "\\" && i + 1 < s.length && s[i + 1] === "|") {
+      cur += "|";
+      i++;
+    } else if (s[i] === "|") {
+      cells.push(cur.trim());
+      cur = "";
+    } else {
+      cur += s[i];
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function isSeparatorRow(cells) {
+  return Boolean(cells && cells.length >= 2 && cells.every((c) => /^:?-{1,}:?$/.test(c.trim())));
+}
+
+function stripInlineMarkup(s) {
+  return String(s || "")
+    .replace(/<[^>]+>/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractTopic(cell) {
+  const plain = stripInlineMarkup(cell);
+  if (!plain) return "";
+  // Prefer leading "N. Topic" before a middle dot or long explanation, falling back to clean snippet.
+  const dotIdx = plain.indexOf(" · ");
+  let head = dotIdx > 0 && dotIdx <= 64 ? plain.slice(0, dotIdx).trim() : plain;
+  head = head.replace(/\s*\(still open\)\s*$/i, "").trim();
+  if (head.length > 72) head = `${head.slice(0, 69).trimEnd()}…`;
+  return head;
+}
+
+function isVerdictHeader(headerCells) {
+  if (!headerCells || headerCells.length < 3) return false;
+  const h0 = headerCells[0];
+  return /itemprop\s*=\s*["'][^"']*\bsettle-(?:yes|no)\b/i.test(h0)
+    || /\b(?:Safe to settle|Don['’]t settle yet)\b/i.test(stripInlineMarkup(h0));
+}
+
+function isNeedsYouLabel(cell) {
+  const plain = stripInlineMarkup(cell).toLowerCase();
+  return plain === "needs you";
+}
+
+function parseTableItemsFromLines(lines, startIdx) {
+  const items = [];
+  let inNeeds = false;
+  let i = startIdx;
+  for (; i < lines.length; i++) {
+    const raw = lines[i].trim();
+    if (!raw) break;
+    if (/^<sub\b/i.test(raw)) break;
+    if (/^<\/?details\b|^<summary\b/i.test(raw)) break;
+    const cells = splitTableRow(raw);
+    if (!cells || cells.length < 2) break;
+    const labRaw = stripInlineMarkup(cells[0]);
+    if (labRaw) {
+      inNeeds = isNeedsYouLabel(cells[0]);
+    }
+    if (inNeeds) {
+      const stepCell = cells[1] ?? "";
+      // Handle a single Needs you row that packs a <details> list of items or a single numbered item.
+      const detailMatches = [...stepCell.matchAll(/(?:^|<br\s*\/?>|\n)\s*\*\*(\d+)\.\s*([^*<]+?)\*\*/gi)];
+      if (detailMatches.length > 1) {
+        for (const m of detailMatches) {
+          const topic = extractTopic(`${m[1]}. ${m[2]}`);
+          if (topic) items.push(topic);
+        }
+      } else {
+        const topic = extractTopic(stepCell);
+        if (topic) items.push(topic);
+      }
+    }
+  }
+  return { items, endIdx: i };
+}
+
+/**
+ * Parse a reply's footer plan table (strictly after the last top-level horizontal rule `---`,
+ * matching a 3-column verdict header table and column-1 `Needs you` label + continuation rows).
+ * Returns `{ kind: "none" }`, `{ kind: "clear" }`, or `{ kind: "items", n, topics, more }`.
+ */
+export function parseNeedsFooter(text) {
+  if (typeof text !== "string" || !text.trim()) return { kind: "none", n: 0, topics: [], more: 0 };
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  let fence = null;
+  let lastHr = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    const fm = /^(`{3,}|~{3,})/.exec(t);
+    if (fm) {
+      if (!fence) fence = fm[1][0];
+      else if (t[0] === fence && t.length >= 3) fence = null;
+      continue;
+    }
+    if (fence) continue;
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(t)) lastHr = i;
+  }
+  if (lastHr < 0) return { kind: "none", n: 0, topics: [], more: 0 };
+
+  // Find the first non-blank line after the last HR; it must begin the 3-column verdict plan table.
+  let idx = lastHr + 1;
+  while (idx < lines.length && !lines[idx].trim()) idx++;
+  if (idx + 1 >= lines.length) return { kind: "none", n: 0, topics: [], more: 0 };
+
+  const headerCells = splitTableRow(lines[idx]);
+  const sepCells = splitTableRow(lines[idx + 1]);
+  if (!isVerdictHeader(headerCells) || !isSeparatorRow(sepCells)) {
+    return { kind: "none", n: 0, topics: [], more: 0 };
+  }
+
+  const { items, endIdx } = parseTableItemsFromLines(lines, idx + 2);
+
+  // Also allow an immediately following <details> whose summary explicitly names Needs you items
+  // (e.g., long Thread health watch lists folded under a Needs you <details> block after the table).
+  let tailIdx = endIdx;
+  while (tailIdx < lines.length && !lines[tailIdx].trim()) tailIdx++;
+  if (tailIdx < lines.length && /^<details\b/i.test(lines[tailIdx].trim())) {
+    const summaryLine = lines[tailIdx].trim();
+    if (/needs\s+you/i.test(stripInlineMarkup(summaryLine)) && !/itemprop\s*=\s*["']made["']/i.test(summaryLine)) {
+      let j = tailIdx + 1;
+      while (j < lines.length && !/^<\/details>/i.test(lines[j].trim())) {
+        const line = lines[j].trim();
+        const cells = splitTableRow(line);
+        if (cells && cells.length >= 2 && !isSeparatorRow(cells)) {
+          if (isNeedsYouLabel(cells[0]) || /^\d+\.\s+/.test(stripInlineMarkup(cells[0])) || /^\*\*\d+\./.test(cells[1])) {
+            const topic = extractTopic(isNeedsYouLabel(cells[0]) ? cells[1] : `${cells[0]} ${cells[1]}`);
+            if (topic) items.push(topic);
+          }
+        }
+        j++;
+      }
+    }
+  }
+
+  if (items.length === 0) return { kind: "clear", n: 0, topics: [], more: 0 };
+  return {
+    kind: "items",
+    n: items.length,
+    topics: items.slice(0, 5),
+    more: Math.max(0, items.length - 5),
+  };
+}
+
+// ==================== 3. Fail-safe card-answer authorship (c32 run_intervals) ====================
+
+export function parseIsoSec(iso) {
+  if (typeof iso !== "string" || !iso) return null;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms / 1000 : null;
+}
+
+/**
+ * Shared 3-pass fail-safe 1-to-1 card authorship resolver (exact port of c32 run_intervals.py):
+ *  - Pass 1 (liveMap): live-recorded request_id -> command_id links (persisted across restarts).
+ *  - Pass 2 (keptEvents): kept `runtime-request.updated` (status === 'resolved') links.
+ *    Validates resolved request, accepted `runtime-request.respond` receipt, non-null IDs,
+ *    all 3 thread IDs equal, and sequence compatibility against kept opening/pending/resolve seqs.
+ *    Any invalid/malformed/cross-thread/duplicate/conflicting link quarantines BOTH sides and
+ *    drops conflicted bindings -> fails safe to `'andy'`.
+ *  - Pass 3 (pruned 1 s fallback): over untouched unreserved & unconflicted pairs ONLY, FIRST
+ *    excluding any `(req, rec)` violating a kept opening/pending (`open_sq >= rec_rs`) or resolve
+ *    (`res_sq > rec_rs`) sequence BEFORE testing strict bidirectional uniqueness (<= 1.0 s).
+ */
+export function resolveCardAuthorship({ requests = [], receipts = [], keptEvents = [], liveMap = null }) {
+  const reqInfo = new Map(); // rrid -> { tid, tSec }
+  for (const r of requests) {
+    if (r.status === "resolved" && typeof r.runtime_request_id === "string" && r.runtime_request_id) {
+      reqInfo.set(r.runtime_request_id, { tid: r.thread_id, tSec: parseIsoSec(r.resolved_at) });
+    }
+  }
+  const recInfo = new Map(); // cid -> { tid, tSec, rs }
+  for (const rc of receipts) {
+    if (
+      rc.command_type === "runtime-request.respond"
+      && rc.status === "accepted"
+      && rc.aggregate_kind === "thread"
+      && typeof rc.command_id === "string"
+      && rc.command_id
+    ) {
+      recInfo.set(rc.command_id, {
+        tid: rc.aggregate_id,
+        tSec: parseIsoSec(rc.accepted_at),
+        rs: Number.isInteger(rc.result_sequence) ? rc.result_sequence : null,
+      });
+    }
+  }
+
+  const keptResolved = [];
+  const reqOpenSeqs = new Map(); // `${tid}\0${rrid}` -> number[]
+  const reqResSeqs = new Map();
+  const pushSeq = (map, tid, rrid, sq) => {
+    const k = `${tid}\0${rrid}`;
+    let arr = map.get(k);
+    if (!arr) { arr = []; map.set(k, arr); }
+    arr.push(sq);
+  };
+  for (const ev of keptEvents) {
+    if (ev.event_type !== "runtime-request.updated") continue;
+    const rrid = ev.requestId ?? null;
+    const sq = Number.isInteger(ev.sequence) ? ev.sequence : null;
+    const evTid = ev.stream_id;
+    if (ev.status === "resolved") {
+      keptResolved.push({ sq, rrid, cid: ev.command_id ?? null, tid: evTid });
+      if (rrid && sq !== null) pushSeq(reqResSeqs, evTid, rrid, sq);
+    } else if (rrid && sq !== null) {
+      pushSeq(reqOpenSeqs, evTid, rrid, sq);
+    }
+  }
+
+  const bindings = new Map(); // rrid -> [cid, source]
+  const recOwner = new Map(); // cid -> rrid
+  const reservedReqs = new Set();
+  const reservedRecs = new Set();
+  const conflictedReqs = new Set();
+  const conflictedRecs = new Set();
+  const conflicts = [];
+
+  const quarantine = (rrid, cid) => {
+    if (rrid != null) {
+      conflictedReqs.add(rrid);
+      reservedReqs.delete(rrid);
+      const old = bindings.get(rrid);
+      if (old) {
+        bindings.delete(rrid);
+        const oldCid = old[0];
+        conflictedRecs.add(oldCid);
+        reservedRecs.delete(oldCid);
+        if (recOwner.get(oldCid) === rrid) recOwner.delete(oldCid);
+      }
+    }
+    if (cid != null) {
+      conflictedRecs.add(cid);
+      reservedRecs.delete(cid);
+      const oldRr = recOwner.get(cid);
+      if (oldRr != null) {
+        recOwner.delete(cid);
+        conflictedReqs.add(oldRr);
+        reservedReqs.delete(oldRr);
+        bindings.delete(oldRr);
+      }
+    }
+  };
+
+  const seqCompatible = (tid, rrid, recRs) => {
+    if (recRs === null) return true;
+    const k = `${tid}\0${rrid}`;
+    const opens = reqOpenSeqs.get(k);
+    if (opens && opens.some((s) => s >= recRs)) return false;
+    const ress = reqResSeqs.get(k);
+    if (ress && ress.some((s) => s > recRs)) return false;
+    return true;
+  };
+
+  // Pass 1: live-recorded map
+  if (liveMap) {
+    const entries = liveMap instanceof Map ? [...liveMap.entries()] : Object.entries(liveMap);
+    entries.sort(([a], [b]) => cmpStr(a, b));
+    for (const [rrid, cid] of entries) {
+      if (!reqInfo.has(rrid)) {
+        conflicts.push(["live_request_missing_or_unresolved", rrid, cid]);
+        quarantine(rrid, cid);
+        continue;
+      }
+      if (!recInfo.has(cid)) {
+        conflicts.push(["live_receipt_missing_or_unaccepted", rrid, cid]);
+        quarantine(rrid, cid);
+        continue;
+      }
+      const rq = reqInfo.get(rrid), rc = recInfo.get(cid);
+      if (rq.tid !== rc.tid || !seqCompatible(rq.tid, rrid, rc.rs)) {
+        conflicts.push(["live_receipt_foreign_or_seq", cid, rrid]);
+        quarantine(rrid, cid);
+        continue;
+      }
+      if (recOwner.has(cid) && recOwner.get(cid) !== rrid) {
+        const prev = recOwner.get(cid);
+        conflicts.push(["live_receipt_reused", cid, prev, rrid]);
+        quarantine(prev, cid);
+        quarantine(rrid, cid);
+        continue;
+      }
+      if (conflictedRecs.has(cid) || conflictedReqs.has(rrid)) {
+        conflicts.push(["live_receipt_reused", cid, null, rrid]);
+        quarantine(rrid, cid);
+        continue;
+      }
+      bindings.set(rrid, [cid, "live"]);
+      recOwner.set(cid, rrid);
+      reservedReqs.add(rrid);
+      reservedRecs.add(cid);
+    }
+  }
+
+  // Pass 2: kept runtime-request.updated (resolved) links
+  const keptByReq = new Map();
+  const keptByRec = new Map();
+  const addSet = (m, k, v) => {
+    let s = m.get(k);
+    if (!s) { s = new Set(); m.set(k, s); }
+    s.add(v);
+  };
+  for (const row of keptResolved) {
+    if (!row.rrid || !row.cid) {
+      conflicts.push(["kept_resolve_missing_id", row.sq, row.tid, row.cid, row.rrid]);
+      quarantine(row.rrid, row.cid);
+      continue;
+    }
+    const rq = reqInfo.get(row.rrid);
+    const rc = recInfo.get(row.cid);
+    if (!rq || !rc || rq.tid !== row.tid || rc.tid !== row.tid || !seqCompatible(row.tid, row.rrid, rc.rs)) {
+      conflicts.push(["kept_resolve_invalid_or_cross_thread", row.sq, row.rrid, row.cid, row.tid]);
+      quarantine(row.rrid, row.cid);
+      continue;
+    }
+    addSet(keptByReq, row.rrid, row.cid);
+    addSet(keptByRec, row.cid, row.rrid);
+  }
+  for (const [cid, rrids] of [...keptByRec.entries()].sort(([a], [b]) => cmpStr(a, b))) {
+    if (rrids.size > 1) {
+      conflicts.push(["kept_receipt_reused", cid, [...rrids].sort()]);
+      for (const rr of rrids) quarantine(rr, cid);
+    }
+  }
+  for (const [rrid, cids] of [...keptByReq.entries()].sort(([a], [b]) => cmpStr(a, b))) {
+    if (cids.size > 1) {
+      conflicts.push(["kept_request_multi_receipt", rrid, [...cids].sort()]);
+      for (const cid of cids) quarantine(rrid, cid);
+    }
+  }
+  for (const [rrid, cids] of [...keptByReq.entries()].sort(([a], [b]) => cmpStr(a, b))) {
+    if (cids.size !== 1) continue;
+    const cid = [...cids][0];
+    if (conflictedReqs.has(rrid) || conflictedRecs.has(cid)) {
+      quarantine(rrid, cid);
+      continue;
+    }
+    if (reservedReqs.has(rrid)) {
+      if (bindings.get(rrid)?.[0] !== cid) {
+        conflicts.push(["live_kept_mismatch", rrid, bindings.get(rrid)?.[0], cid]);
+        quarantine(rrid, cid);
+      }
+      continue;
+    }
+    if (reservedRecs.has(cid)) {
+      const prev = recOwner.get(cid);
+      conflicts.push(["live_kept_receipt_collision", cid, prev, rrid]);
+      quarantine(prev, cid);
+      quarantine(rrid, cid);
+      continue;
+    }
+    bindings.set(rrid, [cid, "kept"]);
+    recOwner.set(cid, rrid);
+    reservedReqs.add(rrid);
+    reservedRecs.add(cid);
+  }
+
+  // Pass 3: pruned time-window fallback ONLY over untouched unreserved & unconflicted pairs
+  const freeReqsByTid = new Map();
+  for (const [rrid, { tid, tSec }] of reqInfo) {
+    if (!reservedReqs.has(rrid) && !conflictedReqs.has(rrid) && tSec !== null) {
+      let arr = freeReqsByTid.get(tid);
+      if (!arr) { arr = []; freeReqsByTid.set(tid, arr); }
+      arr.push([rrid, tSec]);
+    }
+  }
+  const freeRecsByTid = new Map();
+  for (const [cid, { tid, tSec, rs }] of recInfo) {
+    if (!reservedRecs.has(cid) && !conflictedRecs.has(cid) && tSec !== null) {
+      let arr = freeRecsByTid.get(tid);
+      if (!arr) { arr = []; freeRecsByTid.set(tid, arr); }
+      arr.push([cid, tSec, rs]);
+    }
+  }
+  const candReqs = new Map();
+  const candRecs = new Map();
+  for (const [tid, recs] of freeRecsByTid) {
+    const reqs = freeReqsByTid.get(tid) || [];
+    for (const [cid, tA, rs] of recs) {
+      const s = new Set();
+      for (const [rrid, tR] of reqs) {
+        if (Math.abs(tA - tR) <= 1.0 && seqCompatible(tid, rrid, rs)) s.add(rrid);
+      }
+      candReqs.set(cid, s);
+    }
+  }
+  for (const [tid, reqs] of freeReqsByTid) {
+    const recs = freeRecsByTid.get(tid) || [];
+    for (const [rrid, tR] of reqs) {
+      const s = new Set();
+      for (const [cid, tA, rs] of recs) {
+        if (Math.abs(tA - tR) <= 1.0 && seqCompatible(tid, rrid, rs)) s.add(cid);
+      }
+      candRecs.set(rrid, s);
+    }
+  }
+  for (const [cid, reqs] of [...candReqs.entries()].sort(([a], [b]) => cmpStr(a, b))) {
+    if (reqs.size === 1) {
+      const rrid = [...reqs][0];
+      if (candRecs.get(rrid)?.size === 1) {
+        bindings.set(rrid, [cid, "unique_time"]);
+        recOwner.set(cid, rrid);
+      }
+    }
+  }
+
+  return {
+    bindings,
+    conflicts,
+    recInfo,
+    reqOpenSeqs,
+    authorOf(rrid) {
+      const b = bindings.get(rrid);
+      return b && b[0].startsWith("mcp:") ? "agent" : "andy";
+    },
+    receiptSeqOf(rrid) {
+      const b = bindings.get(rrid);
+      if (!b) return null;
+      return recInfo.get(b[0])?.rs ?? null;
+    },
+  };
+}
+
+// ==================== 4. Thread event extraction & Rule 7/8 evaluator ====================
+
+const UNFINISHED_RUN_STATUSES = new Set(["queued", "preparing", "starting", "running", "waiting"]);
+const NO_TURN_SLASH = /^\/(?:compact|model|clear|help|status|login|logout|cost|config|permissions|doctor|bug|exit|quit)\b/i;
+
+function safeJson(raw) {
+  if (typeof raw !== "string" || !raw) return null;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+function isoMs(iso) {
+  if (typeof iso !== "string" || !iso) return null;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** Check whether a resolved user_input request has at least one real (non-"Not now") answer. */
+export function hasRealCardAnswer(reqPayload, kind) {
+  if (!reqPayload || typeof reqPayload !== "object") return false;
+  if (kind === "command") {
+    const dec = reqPayload.decision ?? reqPayload.response?.decision;
+    return typeof dec === "string" && dec.length > 0 && dec !== "cancel";
+  }
+  const dec = reqPayload.decision ?? reqPayload.response?.decision;
+  if (dec === "cancel") return false;
+  const ans = reqPayload.answers ?? reqPayload.response?.answers;
+  if (!ans || typeof ans !== "object") return false;
+  const vals = Array.isArray(ans) ? ans : Object.values(ans);
+  const texts = [];
+  for (const v of vals) {
+    if (typeof v === "string") texts.push(v.trim());
+    else if (Array.isArray(v)) for (const x of v) if (typeof x === "string") texts.push(x.trim());
+    else if (v && typeof v === "object") {
+      if (typeof v.label === "string") texts.push(v.label.trim());
+      else if (typeof v.value === "string") texts.push(v.value.trim());
+      else if (typeof v.answer === "string") texts.push(v.answer.trim());
+    }
+  }
+  const nonEmpty = texts.filter(Boolean);
+  if (!nonEmpty.length) return false;
+  return nonEmpty.some((t) => !/^not\s+now\b/i.test(t));
+}
+
+/** Match an async-answer:* message_id to its paired runtime_request_id. */
+function matchAsyncAnswerReqId(messageId, reqIds) {
+  if (typeof messageId !== "string" || !messageId.startsWith("async-answer:")) return null;
+  const rest = messageId.slice("async-answer:".length);
+  if (reqIds.has(rest)) return rest;
+  // T3 appends `:<uuid>` after the runtime_request_id
+  const lastColon = rest.lastIndexOf(":");
+  if (lastColon > 0) {
+    const base = rest.slice(0, lastColon);
+    if (reqIds.has(base)) return base;
+  }
+  for (const rid of reqIds) {
+    if (rest === rid || rest.startsWith(`${rid}:`)) return rid;
+  }
+  return null;
+}
+
+/**
+ * Evaluate one top-level thread under Rule 8 + Rule 7.
+ * All timestamps are passed into Rule 8 as integer milliseconds (`Math.round(ms)`).
+ */
+/**
+ * Provably-exact suffix reduction for long threads (e.g. 500+ historical runs):
+ * Finds a sequence cut `cutSeq` strictly below the newest plan-table reply's window such that:
+ *  - every kept event has finite `rawLo >= cutSeq` (and `ds >= cutSeq` if present),
+ *  - every dropped event has finite `rawHi < cutSeq` AND `t < minT(kept)`,
+ *  - no `own`, `run`, or `after` link crosses between dropped and kept events.
+ * Whenever that holds, every placement splits cleanly at `cutSeq`, so `step(kept)` produces the
+ * exact same `mark()` result as `step(resolvedPool)` in O(1) time.
+ */
+function trimExactPrefix(pool) {
+  if (pool.length <= 24) return pool;
+  const rawLo = (e) => (e.seq !== null ? e.seq : (e.lb !== null ? e.lb + 1 : -INF));
+  const rawHi = (e) => (e.seq !== null ? e.seq : (e.ub !== null ? e.ub : INF));
+  const replies = pool.filter((e) => e.kind !== "action");
+  if (replies.length <= 4) return pool;
+
+  // Pick a candidate cut from the 3rd-newest reply's finite rawLo
+  const sortedReplies = [...replies].sort((a, b) => (rawLo(a) - rawLo(b)) || (a.t - b.t));
+  const anchor = sortedReplies[Math.max(0, sortedReplies.length - 3)];
+  let cutSeq = rawLo(anchor);
+  if (!Number.isFinite(cutSeq)) return pool;
+
+  // Expand kept set to closure over rawHi >= cutSeq, infinite rawLo/rawHi, own, run, after, and t >= minT
+  const kept = new Set();
+  for (const e of pool) {
+    if (rawHi(e) >= cutSeq || !Number.isFinite(rawLo(e)) || !Number.isFinite(rawHi(e))) kept.add(e);
+  }
+  const byId = new Map(pool.map((e) => [e.id, e]));
+  let changed = true;
+  while (changed) {
+    changed = false;
+    let minKeptLo = INF;
+    let minKeptT = INF;
+    const keptOwns = new Set();
+    const keptRuns = new Set();
+    for (const e of kept) {
+      const lo = rawLo(e);
+      if (lo < minKeptLo) minKeptLo = lo;
+      if (e.ds !== null && e.ds < minKeptLo) minKeptLo = e.ds;
+      if (e.t < minKeptT) minKeptT = e.t;
+      if (e.own !== null) keptOwns.add(e.own);
+      if (e.run !== null) keptRuns.add(e.run);
+      for (const sid of e.after) {
+        const s = byId.get(sid);
+        if (s && !kept.has(s)) { kept.add(s); changed = true; }
+      }
+    }
+    if (!Number.isFinite(minKeptLo)) return pool;
+    for (const e of pool) {
+      if (kept.has(e)) continue;
+      if (
+        rawHi(e) >= minKeptLo
+        || e.t >= minKeptT
+        || (e.own !== null && keptOwns.has(e.own))
+        || (e.run !== null && keptRuns.has(e.run))
+        || e.after.some((sid) => kept.has(byId.get(sid)))
+      ) {
+        kept.add(e);
+        changed = true;
+      }
+    }
+  }
+  if (kept.size >= pool.length || kept.size === 0) return pool;
+  return pool.filter((e) => kept.has(e));
+}
+
+export function evaluateThread({
+  thread,
+  runs = [],
+  attempts = [],
+  messages = [],
+  turnItems = [],
+  requests = [],
+  receipts = [],
+  keptEvents = [],
+  persisted = null,
+}) {
+  const tid = thread.thread_id;
+  const runMap = new Map();
+  for (const r of runs) {
+    const p = safeJson(r.payload_json) || {};
+    runMap.set(r.run_id, {
+      id: r.run_id,
+      ordinal: r.ordinal,
+      status: r.status,
+      requestedAt: r.requested_at || p.requestedAt || null,
+      completedAt: r.completed_at || p.completedAt || null,
+      startedAtRun: p.startedAt || null,
+      userMessageId: p.userMessageId || null,
+      checkpointId: p.checkpointId || null,
+      activeAttemptId: p.activeAttemptId || null,
+    });
+  }
+
+  // First-attempt startedAt from orchestration_v2_projection_run_attempts (attempt_ordinal = 1)
+  const att1Start = new Map(); // run_id -> { iso, ms }
+  for (const a of attempts) {
+    if (a.attempt_ordinal !== 1) continue;
+    const p = safeJson(a.payload_json) || {};
+    const iso = p.startedAt || null;
+    const ms = isoMs(iso);
+    if (ms !== null) att1Start.set(a.run_id, { iso, ms });
+  }
+
+  // Index kept orchestration_events for this thread
+  const runStartSeq = new Map(); // run_id -> { seq, ms } (proven first-attempt running update)
+  const runLaterRunSeq = new Map(); // run_id -> min seq of later running update (ub = seq - 1)
+  const runCompletedSeq = new Map(); // run_id -> min seq of completed update (ub = seq - 1)
+  const runCancelledSeq = new Map(); // run_id -> { seq, ms }
+  const msgCreatedSeq = new Map(); // message_id -> { seq, ms }
+  const msgTextEvents = new Map(); // message_id -> [{ seq, ms, text }]
+  const reqOpenSeq = new Map(); // rrid -> max opening/pending seq
+  const reqResolveSeq = new Map(); // rrid -> { seq, ms }
+  const keptReqEvents = [];
+  const keptStreamVersions = [];
+
+  for (const ev of keptEvents) {
+    const p = safeJson(ev.payload_json) || {};
+    const sq = Number.isInteger(ev.sequence) ? ev.sequence : null;
+    const ms = isoMs(ev.occurred_at);
+    if (Number.isInteger(ev.stream_version)) keptStreamVersions.push({ sq, sv: ev.stream_version, ms });
+
+    if (ev.event_type === "run.updated") {
+      const rid = p.id || p.runId;
+      const st = p.status;
+      if (!rid || sq === null) continue;
+      if (st === "running") {
+        const activeAtt = typeof p.activeAttemptId === "string" ? p.activeAttemptId : "";
+        const att1 = att1Start.get(rid);
+        const isFirst = activeAtt.endsWith(":attempt:1") && p.startedAt && att1 && ev.occurred_at === att1.iso;
+        if (isFirst) {
+          if (!runStartSeq.has(rid) || sq < runStartSeq.get(rid).seq) runStartSeq.set(rid, { seq: sq, ms });
+        } else {
+          if (!runLaterRunSeq.has(rid) || sq < runLaterRunSeq.get(rid)) runLaterRunSeq.set(rid, sq);
+        }
+      } else if (st === "completed") {
+        if (!runCompletedSeq.has(rid) || sq < runCompletedSeq.get(rid)) runCompletedSeq.set(rid, sq);
+      } else if (st === "cancelled") {
+        if (!runCancelledSeq.has(rid) || sq < runCancelledSeq.get(rid).seq) runCancelledSeq.set(rid, { seq: sq, ms });
+      }
+    } else if (ev.event_type === "message.updated") {
+      const mid = p.id || p.messageId;
+      if (!mid || sq === null) continue;
+      if (!msgCreatedSeq.has(mid) || sq < msgCreatedSeq.get(mid).seq) msgCreatedSeq.set(mid, { seq: sq, ms });
+      if (typeof p.text === "string") {
+        let arr = msgTextEvents.get(mid);
+        if (!arr) { arr = []; msgTextEvents.set(mid, arr); }
+        arr.push({ seq: sq, ms, text: p.text });
+      }
+    } else if (ev.event_type === "turn-item.updated") {
+      if (p.type === "assistant_message" && sq !== null) {
+        const mid = p.messageId || (typeof p.nodeId === "string" && p.nodeId.startsWith("node:") ? `message:${p.nodeId.slice(5)}` : null);
+        if (mid && typeof p.text === "string") {
+          let arr = msgTextEvents.get(mid);
+          if (!arr) { arr = []; msgTextEvents.set(mid, arr); }
+          arr.push({ seq: sq, ms, text: p.text });
+        }
+      }
+    } else if (ev.event_type === "runtime-request.updated") {
+      const rrid = p.id || p.requestId || null;
+      const st = p.status || null;
+      keptReqEvents.push({
+        event_type: ev.event_type,
+        sequence: sq,
+        stream_id: ev.stream_id || tid,
+        command_id: ev.command_id || null,
+        requestId: rrid,
+        status: st,
+      });
+      if (rrid && sq !== null) {
+        if (st === "resolved") {
+          if (!reqResolveSeq.has(rrid) || sq < reqResolveSeq.get(rrid).seq) reqResolveSeq.set(rrid, { seq: sq, ms });
+        } else {
+          if (!reqOpenSeq.has(rrid) || sq > reqOpenSeq.get(rrid)) reqOpenSeq.set(rrid, sq);
+        }
+      }
+    }
+  }
+
+  // Checkpoint receipts: command_type === 'checkpoint.capture' (command_id = 'command:effect:checkpoint.capture:<run_id>') -> ub = rs - 1
+  const checkpointByRun = new Map(); // run_id -> min result_sequence
+  const CK_PREFIX = "command:effect:checkpoint.capture:";
+  for (const rc of receipts) {
+    if (rc.status !== "accepted" || !Number.isInteger(rc.result_sequence)) continue;
+    if (typeof rc.command_id === "string" && rc.command_id.startsWith(CK_PREFIX)) {
+      const rid = rc.command_id.slice(CK_PREFIX.length);
+      if (rid && (!checkpointByRun.has(rid) || rc.result_sequence < checkpointByRun.get(rid))) {
+        checkpointByRun.set(rid, rc.result_sequence);
+      }
+    }
+  }
+
+  // Authorship resolution for all resolved requests on this thread (shared 3-pass fail-safe matcher)
+  const cardAuth = resolveCardAuthorship({
+    requests,
+    receipts,
+    keptEvents: keptReqEvents,
+    liveMap: persisted?.liveCardMap || null,
+  });
+
+  // Index turn_items ordinals for assistant messages per run (Rule 8: order by item order, not updated_at!)
+  const tiOrdinalByNode = new Map();
+  const tiOrdinalByMsg = new Map();
+  for (const ti of turnItems) {
+    if (ti.type !== "assistant_message") continue;
+    if (ti.node_id) tiOrdinalByNode.set(`${ti.run_id}\0${ti.node_id}`, ti.ordinal);
+    const tiMid = ti.message_id || safeJson(ti.payload_json)?.messageId;
+    if (tiMid) tiOrdinalByMsg.set(`${ti.run_id}\0${tiMid}`, ti.ordinal);
+  }
+
+  // Group assistant messages by run_id and pick each completed run's LAST assistant message by item order
+  const asstByRun = new Map();
+  const userMsgs = [];
+  for (const m of messages) {
+    const p = m.payload_json ? safeJson(m.payload_json) || {} : {};
+    if (m.role === "assistant") {
+      if (!m.run_id) continue;
+      let arr = asstByRun.get(m.run_id);
+      if (!arr) { arr = []; asstByRun.set(m.run_id, arr); }
+      const ord = tiOrdinalByMsg.get(`${m.run_id}\0${m.message_id}`)
+        ?? (m.node_id ? tiOrdinalByNode.get(`${m.run_id}\0${m.node_id}`) : undefined)
+        ?? null;
+      const text = typeof m.text === "string" ? m.text : (typeof p.text === "string" ? p.text : "");
+      arr.push({
+        id: m.message_id,
+        runId: m.run_id,
+        createdAt: m.created_at,
+        updatedAt: m.updated_at,
+        ord,
+        text,
+      });
+    } else if (m.role === "user") {
+      const text = typeof m.text === "string" ? m.text : (typeof p.text === "string" ? p.text : "");
+      userMsgs.push({
+        id: m.message_id,
+        runId: m.run_id || null,
+        createdAt: m.created_at,
+        createdBy: m.created_by ?? p.createdBy ?? null,
+        creationSource: m.creation_source ?? p.creationSource ?? null,
+        text,
+      });
+    }
+  }
+
+  // Map message_id -> cancelled-unstarted own run (for promoted steers)
+  const ownCancelledRun = new Map();
+  for (const r of runMap.values()) {
+    if (r.status === "cancelled" && r.userMessageId && !att1Start.has(r.id) && !r.startedAtRun) {
+      ownCancelledRun.set(r.userMessageId, r);
+    }
+  }
+
+  // Build request lookup
+  const reqMap = new Map();
+  for (const req of requests) {
+    reqMap.set(req.runtime_request_id, {
+      id: req.runtime_request_id,
+      kind: req.kind,
+      status: req.status,
+      createdAt: req.created_at,
+      resolvedAt: req.resolved_at,
+      payload: safeJson(req.payload_json) || {},
+    });
+  }
+  const reqIdSet = new Set(reqMap.keys());
+
+  // 1. Identify Andy's actions & pending/unfinished state
+  const pool = [];
+  const startEventByRun = new Map(); // run_id -> action start event IDs (for reply.after)
+  const pairedReqIds = new Set();
+  let pending = false;
+  let unfinished = false;
+
+  const minUb = (...vals) => {
+    const nums = vals.filter((v) => Number.isInteger(v));
+    return nums.length ? Math.min(...nums) : null;
+  };
+  const maxLb = (...vals) => {
+    const nums = vals.filter((v) => Number.isInteger(v));
+    return nums.length ? Math.max(...nums) : null;
+  };
+
+  for (const um of userMsgs) {
+    // Only user-created messages; exclude limit-resume, idle-compact, /compact, no-turn slash cmds
+    if (um.createdBy !== "user") continue;
+    if (um.id.startsWith("limit-resume:") || um.id.startsWith("idle-compact:")) continue;
+    const trimmed = um.text.trim();
+    if (!um.id.startsWith("async-answer:") && NO_TURN_SLASH.test(trimmed)) continue;
+
+    // If async-answer:*, check paired request for all-"Not now" and agent mcp: authorship
+    const pairedRid = matchAsyncAnswerReqId(um.id, reqIdSet);
+    if (pairedRid) {
+      pairedReqIds.add(pairedRid);
+      const req = reqMap.get(pairedRid);
+      if (req && (!hasRealCardAnswer(req.payload, req.kind) || cardAuth.authorOf(pairedRid) === "agent")) {
+        continue;
+      }
+    }
+
+    const msgMs = isoMs(um.createdAt);
+    if (msgMs === null) continue; // unreadable time -> counts as not his
+
+    // Determine run taking up this message
+    const run = um.runId ? runMap.get(um.runId) : null;
+    if (!run) {
+      // Legacy no-run message (18 Sep - 2 Oct 2026) -> reaches at its own created_at
+      const mSeq = msgCreatedSeq.get(um.id);
+      pool.push(E(`M:${um.id}`, "action", mSeq?.seq ?? null, mSeq?.ms ?? msgMs, 0, null, um.id, null, null, [], 0));
+      continue;
+    }
+
+    if (UNFINISHED_RUN_STATUSES.has(run.status)) {
+      if (run.status === "queued" && !att1Start.has(run.id)) pending = true;
+      else unfinished = true;
+      continue;
+    }
+
+    // Did the run ever start? First attempt startedAt (attempt_ordinal=1) or proven run start event
+    const att1 = att1Start.get(run.id);
+    const rsEv = runStartSeq.get(run.id);
+    const startMs = rsEv?.ms ?? att1?.ms ?? isoMs(run.startedAtRun);
+    if (startMs === null) {
+      // Run ended (cancelled/failed/interrupted) WITHOUT ever starting -> undelivered, NO action!
+      continue;
+    }
+
+    const cands = [];
+    // Delivery candidate
+    const mSeq = msgCreatedSeq.get(um.id);
+    const delivT = mSeq?.ms ?? msgMs;
+    cands.push(["message", mSeq?.seq ?? null, delivT]);
+
+    // Promoted steer: own cancelled-unstarted run cancel candidate
+    const ownCanc = ownCancelledRun.get(um.id);
+    if (ownCanc && ownCanc.id !== run.id) {
+      const cEv = runCancelledSeq.get(ownCanc.id);
+      const cMs = cEv?.ms ?? isoMs(ownCanc.completedAt);
+      if (cMs !== null) cands.push(["own-run cancel", cEv?.seq ?? null, cMs]);
+    }
+
+    // Receiving / own run start candidate (comp = 2)
+    const laterRunSq = runLaterRunSeq.get(run.id);
+    const compSq = runCompletedSeq.get(run.id);
+    const cpSq = checkpointByRun.get(run.id);
+    const startUb = rsEv
+      ? null
+      : minUb(
+          laterRunSq !== undefined ? laterRunSq - 1 : null,
+          compSq !== undefined ? compSq - 1 : null,
+          cpSq !== undefined ? cpSq - 1 : null,
+        );
+    cands.push(["run start", rsEv?.seq ?? null, startMs, null, startUb]);
+
+    const actId = `A:${um.id}`;
+    pool.push(R(actId, cands, run.id));
+    let arr = startEventByRun.get(run.id);
+    if (!arr) { arr = []; startEventByRun.set(run.id, arr); }
+    arr.push(`${actId}/run start`);
+  }
+
+  // 2. Live cards (resolved, no paired async-answer:* message) & command approvals
+  for (const req of reqMap.values()) {
+    if (req.status !== "resolved") continue;
+    if (pairedReqIds.has(req.id)) continue;
+    if (!hasRealCardAnswer(req.payload, req.kind)) continue;
+    if (cardAuth.authorOf(req.id) === "agent") continue;
+    const resEv = reqResolveSeq.get(req.id);
+    const resMs = resEv?.ms ?? isoMs(req.resolvedAt);
+    if (resMs === null) continue;
+    if (resEv) {
+      pool.push(E(`C:${req.id}`, "action", resEv.seq, resMs, 0, null, req.id, null, null, [], 3));
+    } else {
+      const lb = reqOpenSeq.get(req.id) ?? null;
+      const ub = cardAuth.receiptSeqOf(req.id);
+      pool.push(E(`C:${req.id}`, "action", null, resMs, 0, lb, req.id, ub, null, [], 3));
+    }
+  }
+
+  // Also check provably-exact lower bound for each reply: a completed run with a strictly earlier
+  // previous completed run's checkpoint_receipt cannot precede that earlier run (10(e) non-overlap),
+  // AND any reply whose run started at rsEv has lb >= rsEv.seq.
+  const orderedCompletedRuns = [...runMap.values()]
+    .filter((r) => r.status === "completed")
+    .sort((a, b) => a.ordinal - b.ordinal);
+  const prevCkByRun = new Map();
+  let lastCk = null;
+  for (const r of orderedCompletedRuns) {
+    if (lastCk !== null) prevCkByRun.set(r.id, lastCk);
+    const ck = checkpointByRun.get(r.id);
+    if (ck !== undefined && (lastCk === null || ck > lastCk)) lastCk = ck;
+  }
+
+  // 3. Finished replies with a plan table (last assistant message of each completed run)
+  const replyMeta = new Map(); // `W:${msg.id}` -> { parsed, runId, completedAt, messageId }
+  for (const r of runMap.values()) {
+    if (r.status !== "completed") continue;
+    const msgs = asstByRun.get(r.id);
+    if (!msgs || !msgs.length) continue;
+    // Order by turn_items.ordinal (when present), else created_at, else message_id
+    msgs.sort((a, b) => {
+      if (a.ord !== null && b.ord !== null && a.ord !== b.ord) return a.ord - b.ord;
+      const ca = isoMs(a.createdAt) ?? 0, cb = isoMs(b.createdAt) ?? 0;
+      if (ca !== cb) return ca - cb;
+      return cmpStr(a.id, b.id);
+    });
+    const lastMsg = msgs[msgs.length - 1];
+    const parsed = parseNeedsFooter(lastMsg.text);
+    if (parsed.kind === "none") continue; // no plan table -> neither sets nor clears
+
+    const wid = `W:${lastMsg.id}`;
+    const afterIds = startEventByRun.get(r.id) || [];
+    const compSq = runCompletedSeq.get(r.id);
+    const cpSq = checkpointByRun.get(r.id);
+    const rsEv = runStartSeq.get(r.id);
+
+    // Check positive final-write evidence (live persisted observation OR kept consecutive text change through completion)
+    const liveObs = persisted?.finalWrites?.[lastMsg.id] || null;
+    let finalSeq = null;
+    let finalMs = null;
+    let ds = null;
+    let spanLb = null;
+    let spanT = isoMs(lastMsg.createdAt);
+
+    if (liveObs && Number.isInteger(liveObs.seq) && Number.isFinite(liveObs.ms)) {
+      finalSeq = liveObs.seq;
+      finalMs = liveObs.ms;
+    } else {
+      const tevs = (msgTextEvents.get(lastMsg.id) || []).slice().sort((a, b) => a.seq - b.seq);
+      if (tevs.length >= 2 && compSq !== undefined) {
+        // Find last text-changing event before completion
+        let lastChange = null;
+        for (let i = 1; i < tevs.length; i++) {
+          if (tevs[i].seq < compSq && tevs[i].text !== tevs[i - 1].text) lastChange = tevs[i];
+        }
+        if (lastChange && tevs[tevs.length - 1].text === lastMsg.text) {
+          finalSeq = lastChange.seq;
+          finalMs = lastChange.ms;
+        }
+      }
+      // If no proven exact final write, check for any earlier kept draft with different text
+      if (finalSeq === null && tevs.length >= 1) {
+        let latestDiff = null;
+        for (const ev of tevs) {
+          if (ev.text !== lastMsg.text) latestDiff = ev;
+        }
+        if (latestDiff) {
+          ds = latestDiff.seq;
+          spanT = latestDiff.ms ?? spanT;
+          spanLb = latestDiff.seq;
+        }
+      }
+      if (finalSeq === null && liveObs && Number.isInteger(liveObs.draftSeq)) {
+        if (ds === null || liveObs.draftSeq > ds) {
+          ds = liveObs.draftSeq;
+          spanT = liveObs.draftMs ?? spanT;
+          spanLb = maxLb(spanLb, liveObs.draftSeq, liveObs.unchangedThroughSeq);
+        }
+      }
+    }
+
+    if (finalSeq !== null && finalMs !== null) {
+      pool.push(E(wid, parsed.kind, finalSeq, finalMs, parsed.n, null, lastMsg.id, null, null, afterIds, 0, null));
+    } else {
+      if (spanT === null) continue;
+      const prevCk = prevCkByRun.get(r.id) ?? null;
+      const lb = maxLb(spanLb, rsEv?.seq ?? null, prevCk);
+      const ub = minUb(
+        compSq !== undefined ? compSq - 1 : null,
+        cpSq !== undefined ? cpSq - 1 : null,
+      );
+      // Ensure E's invariant: if ds !== null, lb >= ds
+      const effLb = ds !== null ? maxLb(lb, ds) : lb;
+      pool.push(E(wid, parsed.kind, null, spanT, parsed.n, effLb, lastMsg.id, ub, null, afterIds, 0, ds));
+    }
+
+    replyMeta.set(wid, {
+      parsed,
+      runId: r.id,
+      completedAt: r.completedAt,
+      messageId: lastMsg.id,
+    });
+  }
+
+  // Fast exit: no plan-table replies at all
+  if (replyMeta.size === 0) {
+    return {
+      threadId: tid,
+      on: false,
+      n: 0,
+      topics: [],
+      more: 0,
+      replyId: null,
+      completedAt: null,
+      countsOnHidden: false,
+      broken: false,
+      dropped: 0,
+      contra: 0,
+      ties: 0,
+      unkept: 0,
+      cardConflicts: cardAuth.conflicts.length,
+    };
+  }
+
+  const resolvedPool = resolve(pool);
+  // Provably-exact suffix window for long threads: drop strictly earlier events whose rawHi < cutSeq
+  // and t < minT(suffix) when every kept event has rawLo >= cutSeq and no own/run/after edge crosses.
+  const evalPool = trimExactPrefix(resolvedPool);
+  const placed = step(evalPool);
+  const [n, onInt, rid] = mark(placed, pending, unfinished);
+  const on = onInt === 1;
+  const meta = rid ? replyMeta.get(rid) : null;
+
+  // Rule 7: settled/snoozed header count rule (put away BEFORE marked reply's producing run completed -> counts)
+  const tp = safeJson(thread.payload_json) || {};
+  const settledAtMs = isoMs(tp.settledAt);
+  const snoozedAtMs = isoMs(tp.snoozedAt);
+  const snoozedUntilMs = isoMs(tp.snoozedUntil);
+  const isSettled = tp.settledOverride === "settled" || tp.settledOverride === true || (tp.settledOverride == null && Boolean(tp.settledAt));
+  const isSnoozed = Boolean(snoozedUntilMs !== null && snoozedUntilMs > Date.now());
+  const shelf = isSnoozed ? "snoozed" : isSettled ? "settled" : "main";
+  const compMs = isoMs(meta?.completedAt);
+
+  let countsOnHidden = on;
+  if (on && shelf === "settled") {
+    countsOnHidden = settledAtMs === null || compMs === null ? true : settledAtMs < compMs;
+  } else if (on && shelf === "snoozed") {
+    countsOnHidden = snoozedAtMs === null || compMs === null ? true : snoozedAtMs < compMs;
+  }
+
+  return {
+    threadId: tid,
+    projectId: thread.project_id || null,
+    shelf,
+    on,
+    n: on ? n : 0,
+    topics: on && meta ? meta.parsed.topics : [],
+    more: on && meta ? meta.parsed.more : 0,
+    replyId: on && meta ? meta.messageId : null,
+    completedAt: on && meta ? meta.completedAt : null,
+    countsOnHidden,
+    broken: Boolean(placed.broken),
+    dropped: placed.dropped.length,
+    contra: placed.contra.length,
+    ties: placed.ties.length,
+    unkept: placed.unkept.length,
+    cardConflicts: cardAuth.conflicts.length,
+  };
+}
