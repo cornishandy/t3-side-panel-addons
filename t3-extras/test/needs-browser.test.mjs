@@ -142,9 +142,7 @@ test("Needs you pills render cleanly in headless Chrome across dark/light, 5230 
   });
 
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  const tmp = path.join(SRC, "task-output/tmp");
-  fs.mkdirSync(tmp, { recursive: true });
-  const profile = fs.mkdtempSync(path.join(tmp, "needs-browser-"));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-needs-browser-"));
   const chrome = spawn(chromePath, ["--headless", "--disable-gpu", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], { stdio: "ignore" });
   const timer = setTimeout(() => chrome.kill("SIGKILL"), 55_000);
   let ws;
@@ -444,9 +442,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
   });
 
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  const tmp = path.join(SRC, "task-output/tmp");
-  fs.mkdirSync(tmp, { recursive: true });
-  const profile = fs.mkdtempSync(path.join(tmp, "needs-browser2-"));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-needs-browser2-"));
   const chrome = spawn(chromePath, ["--headless", "--disable-gpu", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], { stdio: "ignore" });
   const timer = setTimeout(() => chrome.kill("SIGKILL"), 55_000);
   let ws;
@@ -669,12 +665,58 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       document.getElementById('late-needs-tr-2').scrollIntoView = () => { window.__lateScrolled = true; };
       await new Promise(r => setTimeout(r, 200));
       const scrolledAfterCompactClick = window.__lateScrolled;
-      return { oldBeforeMount, oldAfterMount, lateAfterMount, scrolledAfterCompactClick };
+
+      // R4 B4a: remote environment row with the SAME threadId cancels armed scroll on click, Enter, and Space
+      const remoteRes = [];
+      for (const act of ['click', 'Enter', ' ']) {
+        late2.remove();
+        window.__lateScrolled = false;
+        pill.click();
+        await new Promise(r => setTimeout(r, 60));
+        const rLi = document.createElement('li');
+        rLi.setAttribute('data-thread-item', 'env-other:thr-card');
+        const rBtn = document.createElement('button');
+        rLi.append(rBtn);
+        document.getElementById('list').append(rLi);
+        if (act === 'click') rBtn.click();
+        else rBtn.dispatchEvent(new KeyboardEvent('keydown', { key: act, bubbles: true }));
+        document.getElementById('chat').append(late2);
+        document.getElementById('late-needs-tr-2').scrollIntoView = () => { window.__lateScrolled = true; };
+        await new Promise(r => setTimeout(r, 140));
+        remoteRes.push({ act, scrolled: window.__lateScrolled });
+        rLi.remove();
+      }
+
+      // R4 B4b: marked compact row (data-thread-item="true" + thread-row-<id>, no data-sidebar-row) forwards click once and still scrolls its reply
+      const cardRow = document.getElementById('card-row');
+      const cardLi = cardRow.parentNode;
+      const origItem = cardLi.getAttribute('data-thread-item');
+      const origSrow = cardRow.getAttribute('data-sidebar-row');
+      const origTid = cardRow.getAttribute('data-testid');
+      cardLi.setAttribute('data-thread-item', 'true');
+      cardRow.removeAttribute('data-sidebar-row');
+      cardRow.setAttribute('data-testid', 'thread-row-thr-card');
+      const marker2 = document.createElement('span');
+      document.getElementById('side').append(marker2);
+      await new Promise(r => setTimeout(r, 180));
+      marker2.remove();
+      window.__rowClicked = 0;
+      window.__lateScrolled = false;
+      const compactPill = cardLi.querySelector('[data-t3x="needs"]');
+      compactPill.click();
+      await new Promise(r => setTimeout(r, 180));
+      const compactScroll = { forwarded: window.__rowClicked, scrolled: window.__lateScrolled };
+      cardLi.setAttribute('data-thread-item', origItem);
+      cardRow.setAttribute('data-sidebar-row', origSrow);
+      cardRow.setAttribute('data-testid', origTid);
+      return { oldBeforeMount, oldAfterMount, lateAfterMount, scrolledAfterCompactClick, remoteRes, compactScroll };
     })()`);
     assert.equal(lateScroll.oldBeforeMount, false, "B6: must NOT fall back to older Needs you footer while target replyId is loading");
     assert.equal(lateScroll.oldAfterMount, false, "B6: older footer must stay untouched even after target mounts");
     assert.equal(lateScroll.lateAfterMount, true, "B6: scrolls exact target replyId once it mounts");
     assert.equal(lateScroll.scrolledAfterCompactClick, false, "R3 B5: clicking another compact thread-row-* cancels armed late scroll");
+    assert.deepEqual(lateScroll.remoteRes.filter((x) => x.scrolled), [], "R4 B4a: remote-env same-ID row cancels scroll on click, Enter, and Space");
+    assert.deepEqual(lateScroll.compactScroll, { forwarded: 1, scrolled: true }, "R4 B4b: marked compact row forwards click once and reaches its reply");
 
     // 9. S-C: transient ok:false with fresh asOf (<60s) holds pills steady (no flash); stale asOf (>60s) clears pills
     needsPayload = { ...needsPayload, ok: false, error: "timeout", asOf: Date.now() - 5000 };

@@ -233,23 +233,13 @@ export function foldObservationsInto(persisted, { liveCardLinks = [], quarantine
     }
   };
 
-  // R2 B4 fix: never evict liveCardMap on archive (eligibleIds); protect confirmed conflicts first when trimming.
-  const lcKeys = Object.keys(persisted.liveCardMap);
-  if (lcKeys.length > MAX_LIVE_CARDS) {
-    let over = lcKeys.length - MAX_LIVE_CARDS;
-    for (const k of lcKeys) {
-      if (over <= 0) break;
-      if (!persisted.liveCardMap[k]?.conflict) {
-        delete persisted.liveCardMap[k];
-        over--;
-        dirty = true;
-      }
-    }
-    if (over > 0) {
-      for (const k of Object.keys(persisted.liveCardMap).slice(0, over)) {
-        delete persisted.liveCardMap[k];
-        dirty = true;
-      }
+  // R2 B4 & R4 B3 fix: never evict liveCardMap on archive (eligibleIds), and NEVER evict
+  // confirmed conflicts (`conflict: true`) during ordinary capacity trimming.
+  const normalLcKeys = Object.keys(persisted.liveCardMap).filter((k) => !persisted.liveCardMap[k]?.conflict);
+  if (normalLcKeys.length > MAX_LIVE_CARDS) {
+    for (const k of normalLcKeys.slice(0, normalLcKeys.length - MAX_LIVE_CARDS)) {
+      delete persisted.liveCardMap[k];
+      dirty = true;
     }
   }
   pruneObj(persisted.finalWrites, MAX_FINAL_WRITES);

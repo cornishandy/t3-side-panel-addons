@@ -12,12 +12,13 @@ import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import {
-  E, R, resolve, step, fold, mark, order, trimExactPrefix, ThreadBudgetError,
+  E, R, resolve, relations, step, fold, mark, order, trimExactPrefix, ThreadBudgetError,
   parseNeedsFooter, resolveCardAuthorship, hasRealCardAnswer, evaluateThread,
   foldObservationsInto, sha16, pickLastAssistantMessage,
 } from "../needs-core.mjs";
 import { scanDatabase } from "../needs-sql-worker.mjs";
 import { createNeeds } from "../needs.mjs";
+import { build10hBuckets, audit10h, run49MutationControls } from "./needs-10h.mjs";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 
@@ -1079,7 +1080,7 @@ test("Astra R1 gate regressions (B1-B5 + Should 1)", async () => {
   }
 });
 
-test("Astra R2 gate regressions (B1 2001 tool_call events, B2 cold foreign/null/empty resolve, B3 incremental foreign resolve, B4 archive/prune/restart quarantine)", async () => {
+test("Astra R2-R4 gate regressions (2001 tool_call events, cold/incremental foreign resolves, deferral quarantine, unlimited conflict retention)", async () => {
   const ts = (n) => new Date(Date.UTC(2026, 10, 30, 12, 0, n)).toISOString();
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-needs-r2g-"));
   try {
@@ -1315,7 +1316,130 @@ test("Astra R2 gate regressions (B1 2001 tool_call events, B2 cold foreign/null/
         db.close();
       }
     }
+
+    // ---- R4 B1: Cold scan catches foreign-aggregate resolve linked by request ID alone (different command_id) ----
+    {
+      const dbPath = path.join(tmp, "r4b1.sqlite");
+      const db = new DatabaseSync(dbPath);
+      db.exec(BASE_SCHEMA);
+      db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)").run("A", "p", "A", ts(0), ts(50), null, null, "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)").run("r", "A", 1, "completed", ts(1), ts(20), "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)").run("r:a1", "A", "r", 1, JSON.stringify({ startedAt: ts(1) }));
+      db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)").run("m", "A", "r", "nm", "assistant", ts(10), ts(12), JSON.stringify({ text: FOOTER_ITEMS(1) }));
+      db.prepare("INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?,?,?,?,?,?,?)").run("req", "A", "user_input", "resolved", ts(3), ts(30), JSON.stringify({ answers: { q: "yes" } }));
+      db.prepare("INSERT INTO orchestration_command_receipts VALUES (?,?,?,?,?,?,?)").run("mcp:ans", "thread", "A", ts(30), 32, "accepted", "runtime-request.respond");
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(10, "thread", "A", 0, "message.updated", ts(10), "c10", JSON.stringify({ id: "m", role: "assistant", text: "draft" }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(12, "thread", "A", 1, "message.updated", ts(12), "c12", JSON.stringify({ id: "m", role: "assistant", text: FOOTER_ITEMS(1) }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(20, "thread", "A", 2, "run.updated", ts(20), "c20", JSON.stringify({ id: "r", status: "completed" }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(31, "project", "A", 0, "runtime-request.updated", ts(31), "other-cmd", JSON.stringify({ id: "req", status: "resolved" }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(2100, "thread", "Z", 0, "other", ts(50), "filler", "{}");
+      db.close();
+      const cold = scanDatabase({ file: dbPath });
+      const warm = scanDatabase({ file: dbPath, sinceSeq: 0 });
+      assert.equal(cold.ok && warm.ok, true);
+      assert.equal(cold.updates.A, null, "R4 B1: cold scan must quarantine request-only foreign-aggregate resolve");
+      assert.equal(warm.updates.A, null, "R4 B1: warm scan must quarantine request-only foreign-aggregate resolve");
+      assert.ok(cold.stats.cardConflicts >= 1);
+    }
+
+    // ---- R4 B2: Deferred poll observing sequence conflict (resolve 35 > receipt 32) persists conflict:true immediately ----
+    {
+      const dbPath = path.join(tmp, "r4b2.sqlite");
+      const pFile = path.join(tmp, "r4b2.json");
+      const db = new DatabaseSync(dbPath);
+      db.exec(BASE_SCHEMA);
+      db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)").run("A", "p", "A", ts(0), ts(50), null, null, "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)").run("r", "A", 1, "completed", ts(1), ts(20), "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)").run("r:a1", "A", "r", 1, JSON.stringify({ startedAt: ts(1) }));
+      db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)").run("m", "A", "r", "nm", "assistant", ts(10), ts(12), JSON.stringify({ text: FOOTER_ITEMS(1) }));
+      db.prepare("INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?,?,?,?,?,?,?)").run("req", "A", "user_input", "resolved", ts(3), ts(30), JSON.stringify({ answers: { q: "yes" } }));
+      db.prepare("INSERT INTO orchestration_command_receipts VALUES (?,?,?,?,?,?,?)").run("mcp:ans", "thread", "A", ts(30), 32, "accepted", "runtime-request.respond");
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(10, "thread", "A", 0, "message.updated", ts(10), "c10", JSON.stringify({ id: "m", role: "assistant", text: "draft" }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(12, "thread", "A", 1, "message.updated", ts(12), "c12", JSON.stringify({ id: "m", role: "assistant", text: FOOTER_ITEMS(1) }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(20, "thread", "A", 2, "run.updated", ts(20), "c20", JSON.stringify({ id: "r", status: "completed" }));
+      const wrapPath = path.join(tmp, "r4b2-defer-worker.mjs");
+      fs.writeFileSync(wrapPath, `
+        import { parentPort, Worker } from "node:worker_threads";
+        const inner = new Worker(new URL(${JSON.stringify(new URL("../needs-sql-worker.mjs", import.meta.url).href)}));
+        let calls = 0;
+        inner.on("message", (r) => parentPort.postMessage(r));
+        parentPort.on("message", (m) => inner.postMessage({ ...m, deadlineMs: ++calls === 2 ? 100 : m.deadlineMs }));
+      `);
+      let svc = createNeeds({ statev2: dbPath, persistFile: pFile, workerUrl: new URL(`file://${wrapPath}`) });
+      try {
+        assert.equal((await svc.tick()).threads.A?.n, 1);
+        db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(35, "thread", "A", 3, "runtime-request.updated", ts(35), "mcp:ans", JSON.stringify({ id: "req", status: "resolved" }));
+        const deferred = await svc.tick();
+        assert.equal(deferred.ok, true);
+        assert.equal(deferred.threads.A, undefined);
+        assert.equal(svc._persisted().liveCardMap.req?.conflict, true, "R4 B2: deferred observing poll must immediately persist conflict:true");
+        db.exec("UPDATE orchestration_v2_projection_threads SET archived_at = 'archived'");
+        await svc.tick();
+      } finally {
+        svc.dispose();
+      }
+      db.exec("DELETE FROM orchestration_events WHERE sequence = 35; UPDATE orchestration_v2_projection_threads SET archived_at = NULL");
+      svc = createNeeds({ statev2: dbPath, persistFile: pFile });
+      try {
+        const after = await svc.tick();
+        assert.equal(after.ok, true);
+        assert.equal(after.threads.A, undefined, "R4 B2: deferred sequence conflict must survive archive, prune, restart, and unarchive");
+      } finally {
+        svc.dispose();
+        db.close();
+      }
+    }
+
+    // ---- R4 B3: Capacity trimming never evicts confirmed conflicts (4,001+ conflicts survive trim & reload) ----
+    {
+      const p = {};
+      foldObservationsInto(p, { quarantinedCards: [["first", "A", ["mcp:first"]]] });
+      foldObservationsInto(p, {
+        quarantinedCards: Array.from({ length: 4000 }, (_, i) => [`req_${i}`, "A", [`cmd_${i}`]]),
+        liveCardLinks: Array.from({ length: 4010 }, (_, i) => [`norm_${i}`, `u:${i}`, "A", "thread"]),
+      });
+      assert.equal(p.liveCardMap.first?.conflict, true, "R4 B3: first confirmed conflict must survive 4,000+ additional conflicts");
+      const normCount = Object.values(p.liveCardMap).filter((v) => !v?.conflict).length;
+      assert.equal(normCount, 4000, "R4 B3: non-conflict links remain capped at 4,000");
+      const pFile = path.join(tmp, "r4b3-state.json");
+      fs.writeFileSync(pFile, JSON.stringify({ lastSeq: 1, liveCardMap: p.liveCardMap, finalWrites: {}, actionSeqs: {}, threadSv: {}, cleanFps: {} }));
+      const svc = createNeeds({ statev2: path.join(tmp, "unused.sqlite"), persistFile: pFile });
+      try {
+        assert.equal(svc._persisted().liveCardMap.first?.conflict, true, "R4 B3: confirmed conflict survives reload from disk");
+      } finally {
+        svc.dispose();
+      }
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("Frozen acceptance check 10(h): three-bucket soundness/completeness across all 4 gates + all 49 mutation controls caught", () => {
+  const fixturePath = path.join(SRC, "test/fixtures/needs-rule8-128.json");
+  const { rows } = JSON.parse(fs.readFileSync(fixturePath, "utf8"));
+
+  // 1. Three-bucket soundness, completeness, and 4-gate differential against independent placement oracle
+  const buckets = build10hBuckets(E, { feasibleTarget: 320, mixedTarget: 100, brokenTarget: 100, seed: 2225 });
+  const baseAudit = audit10h({ relations, step, mark }, buckets, null);
+  assert.equal(
+    baseAudit.failures,
+    0,
+    `10(h) audit must have 0 failures across feasible(${buckets.feasible.length}), mixed(${buckets.mixed.length}), broken(${buckets.broken.length}): ${JSON.stringify(baseAudit.counts)}`,
+  );
+  assert.ok(baseAudit.counts.pairs > 3000, `checked ${baseAudit.counts.pairs} hard pairs`);
+  assert.ok(baseAudit.counts.pastPairs > 150, `checked ${baseAudit.counts.pastPairs} past() pairs`);
+
+  // 2. All 49 named mutation controls from CANDIDATE-c31.md §10(f)/§10(h) caught programmatically
+  const smallBuckets = {
+    feasible: buckets.feasible.slice(0, 40),
+    mixed: buckets.mixed.slice(0, 15),
+    broken: buckets.broken.slice(0, 15),
+  };
+  const smallBase = audit10h({ relations, step, mark }, smallBuckets, null).outputs;
+  const ctrlRes = run49MutationControls(rows, smallBuckets, smallBase);
+  assert.equal(ctrlRes.total, 49, "must verify all 49 named mutation controls");
+  assert.deepEqual(ctrlRes.uncaught, [], `all 49 controls must be caught (uncaught: ${ctrlRes.uncaught.join(", ")})`);
+  assert.equal(ctrlRes.caught, 49);
+  assert.ok(ctrlRes.details.filter((d) => d.hFail).length >= 30, "10(h) differential catches semantic mutants independently");
 });

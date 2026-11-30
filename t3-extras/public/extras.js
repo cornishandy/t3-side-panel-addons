@@ -5444,7 +5444,8 @@
   let needsData = null;
   let needsInflight = null;
   let needsSeq = 0;
-  let pendingNeedsScroll = null; // { threadId, replyId, at }
+  let pendingNeedsScroll = null; // { env, threadId, replyId, liEl, at, seenRoute }
+  let forwardingNeedsClick = false;
   let pendingHeaderReveal = null; // { btn, shelf, targetIds: Set, at, loadsLeft, lastLoadAt }
   const needsBaseCache = new WeakMap(); // li -> { key, base, pb, card }
   const needsCounts = { rows: 0, hdrs: 0, err: "none", budget: 0 };
@@ -5566,9 +5567,21 @@
     needsNodes.delete(li);
   }
 
+  function isSamePendingNeedsRow(target) {
+    if (!pendingNeedsScroll || forwardingNeedsClick) return true;
+    const li = target.closest("li[data-thread-item]");
+    if (pendingNeedsScroll.liEl && li === pendingNeedsScroll.liEl) return true;
+    const item = li ? parseThreadItem(li.getAttribute("data-thread-item")) : null;
+    if (!item || item.threadId !== pendingNeedsScroll.threadId) return false;
+    if (pendingNeedsScroll.env && normId(item.env) !== normId(pendingNeedsScroll.env)) return false;
+    return true;
+  }
+
   function tryScrollToNeedsRow() {
     if (!pendingNeedsScroll) return;
-    const onTarget = route?.kind === "thread" && route.threadId === pendingNeedsScroll.threadId;
+    const onTarget = route?.kind === "thread"
+      && route.threadId === pendingNeedsScroll.threadId
+      && (!pendingNeedsScroll.env || normId(route.environmentId) === normId(pendingNeedsScroll.env));
     if (onTarget) {
       pendingNeedsScroll.seenRoute = true;
     } else {
@@ -5793,14 +5806,18 @@
             const cur = needsNodes.get(li);
             const curInfo = cur && needsData?.threads?.[cur.threadId];
             if (cur) {
+              const env = lastState?.localEnvironmentId || null;
               pendingNeedsScroll = {
+                env,
                 threadId: cur.threadId,
                 replyId: curInfo?.replyId || null,
+                liEl: li,
                 at: Date.now(),
-                seenRoute: route?.kind === "thread" && route.threadId === cur.threadId,
+                seenRoute: route?.kind === "thread" && route.threadId === cur.threadId && (!env || normId(route.environmentId) === normId(env)),
               };
             }
-            row.click();
+            forwardingNeedsClick = true;
+            try { row.click(); } finally { forwardingNeedsClick = false; }
             later(120, tryScrollToNeedsRow);
           }));
           entry = { pill, threadId };
@@ -6002,9 +6019,7 @@
     // Rule 7: opening a header carrying a Needs you pill via Enter or Space triggers scroll-to-first-counted-thread
     if (e.key === "Enter" || e.key === " ") {
       if (pendingNeedsScroll && e.target instanceof Element && e.target.closest(`${NEEDS_ROW_SEL}, li[data-thread-item]`) && !e.target.closest('[data-t3x="needs"]')) {
-        const li = e.target.closest("li[data-thread-item]");
-        const item = li ? parseThreadItem(li.getAttribute("data-thread-item")) : null;
-        if (!item || item.threadId !== pendingNeedsScroll.threadId) pendingNeedsScroll = null;
+        if (!isSamePendingNeedsRow(e.target)) pendingNeedsScroll = null;
       }
       const btn = e.target?.closest?.("[data-t3x-needs-hdr]");
       if (btn?._t3xNeedsHdr?.targetIds?.size) {
@@ -6015,9 +6030,7 @@
   }, true);
   listen(D, "click", (e) => {
     if (pendingNeedsScroll && e.target instanceof Element && e.target.closest(`${NEEDS_ROW_SEL}, li[data-thread-item]`) && !e.target.closest('[data-t3x="needs"]')) {
-      const li = e.target.closest("li[data-thread-item]");
-      const item = li ? parseThreadItem(li.getAttribute("data-thread-item")) : null;
-      if (!item || item.threadId !== pendingNeedsScroll.threadId) pendingNeedsScroll = null;
+      if (!isSamePendingNeedsRow(e.target)) pendingNeedsScroll = null;
     }
     const btn = e.target?.closest?.("[data-t3x-needs-hdr]");
     if (btn?._t3xNeedsHdr?.targetIds?.size) {

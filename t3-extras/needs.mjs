@@ -26,19 +26,11 @@ function trimMapObj(obj, maxEntries) {
 
 function trimLiveCardMap(obj, maxEntries) {
   const keys = Object.keys(obj);
-  if (keys.length <= maxEntries) return obj;
-  const conflicts = [];
-  const normal = [];
-  for (const k of keys) {
-    if (obj[k] && typeof obj[k] === "object" && obj[k].conflict) conflicts.push(k);
-    else normal.push(k);
-  }
-  const keepConflicts = conflicts.length > maxEntries ? conflicts.slice(conflicts.length - maxEntries) : conflicts;
-  const rem = maxEntries - keepConflicts.length;
-  const keepNormal = rem > 0 ? normal.slice(Math.max(0, normal.length - rem)) : [];
-  const keepSet = new Set([...keepConflicts, ...keepNormal]);
+  const normal = keys.filter((k) => !(obj[k] && typeof obj[k] === "object" && obj[k].conflict));
+  if (normal.length <= maxEntries) return obj;
+  const drop = new Set(normal.slice(0, normal.length - maxEntries));
   const out = {};
-  for (const k of keys) if (keepSet.has(k)) out[k] = obj[k];
+  for (const k of keys) if (!drop.has(k)) out[k] = obj[k];
   return out;
 }
 
@@ -77,7 +69,7 @@ export function createNeeds(opts = {}) {
     if (!persistFile) return;
     try {
       const st = fs.lstatSync(persistFile);
-      if (!st.isFile() || st.size > 4 * 1024 * 1024) return;
+      if (!st.isFile() || st.size > 16 * 1024 * 1024) return;
       const raw = JSON.parse(fs.readFileSync(persistFile, "utf8"));
       if (raw && typeof raw === "object") {
         persisted = {
