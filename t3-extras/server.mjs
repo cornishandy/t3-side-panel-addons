@@ -94,8 +94,19 @@ function loadNeeds() {
   }
   return needsLoad;
 }
+let needsCatchupTimer = null;
 function needsTick() {
-  needsTicking ??= loadNeeds().then((api) => (api ? api.tick() : null)).catch(() => {}).finally(() => {
+  if (needsCatchupTimer) { clearTimeout(needsCatchupTimer); needsCatchupTimer = null; }
+  needsTicking ??= loadNeeds().then((api) => (api ? api.tick() : null)).then((snap) => {
+    if (snap?.stats?.partial && Date.now() - needsAskedAt < ACTIVE_FOR_MS && !needsCatchupTimer) {
+      needsCatchupTimer = setTimeout(() => {
+        needsCatchupTimer = null;
+        if (Date.now() - needsAskedAt < ACTIVE_FOR_MS) needsTick();
+      }, 300);
+      needsCatchupTimer.unref();
+    }
+    return snap;
+  }).catch(() => {}).finally(() => {
     needsTicking = null;
   });
   return needsTicking;

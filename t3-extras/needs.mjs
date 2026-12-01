@@ -369,7 +369,7 @@ export function createNeeds(opts = {}) {
 
         const brokenIds = Array.isArray(res.brokenIds) ? res.brokenIds : [];
         for (const tid of brokenIds) seenBroken.add(tid);
-        lastStats = res.stats ? { ...res.stats, brokenTotal: seenBroken.size } : null;
+        lastStats = res.stats ? { ...res.stats, partial: Boolean(res.partial), brokenTotal: seenBroken.size } : null;
 
         if (brokenIds.length > 0) {
           log(`needs: broken pool(s) on [${brokenIds.join(", ")}] (kept off; running total ${seenBroken.size})`);

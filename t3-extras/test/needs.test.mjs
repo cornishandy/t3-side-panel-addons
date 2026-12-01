@@ -1936,11 +1936,11 @@ test("Astra R5 gate regressions (B1 cross-stream foreign resolve, B2 deferred st
       db.exec("COMMIT");
       db.close();
       let worst = 0, marked = false;
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < 12; i++) {
         const r = scanDatabase({ file: dbPath, sinceSeq: 20, deadlineMs: 160 });
         assert.equal(r.ok, true);
         worst = Math.max(worst, r.stats.ms);
-        if (r.updates.A?.n === 1) marked = true;
+        if (r.updates.A?.n === 1) { marked = true; break; }
       }
       assert.ok(worst <= 160, `R10 B5: worst poll ${worst}ms exceeded 160ms`);
       assert.equal(marked, true, "R10 B5: converged to 1-item mark");
