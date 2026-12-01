@@ -375,41 +375,54 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       }
     }
 
-    // R8 B3, R9 B2 & R10 B3 fix: when incremental catch-up yielded to stay within deadlineMs, advance any
-    // in-progress/cached cmdReqScanCache across the observed slice and return cleanly before thread evaluation.
-    if (inc.incomplete) {
-      const cached = cmdReqScanCache.get(file);
-      if (
-        cached
-        && cached.dbMinSeq === inc.dbMinSeq
-        && Number.isInteger(sinceSeq)
-        && sinceSeq <= cached.trackedSeq
-        && inc.nextSeq >= cached.trackedSeq
-      ) {
-        for (const e of inc.allReqEvents) {
-          if (e.sequence > cached.trackedSeq && !cached.seenSeqs.has(e.sequence)) {
-            cached.seenSeqs.add(e.sequence);
-            if (typeof e.stream_id === "string" && e.stream_id) {
-              let arr = cached.byStreamId.get(e.stream_id);
-              if (!arr) { arr = []; cached.byStreamId.set(e.stream_id, arr); }
-              arr.push(e);
-            }
-            if (typeof e.command_id === "string" && e.command_id) {
-              let arr = cached.byCmdId.get(e.command_id);
-              if (!arr) { arr = []; cached.byCmdId.set(e.command_id, arr); }
-              arr.push(e);
-            }
-            const ep = safeJson(e.payload_json);
-            const rid = extractReqId(ep);
-            if (typeof rid === "string" && rid) {
-              let arr = cached.byReqId.get(rid);
-              if (!arr) { arr = []; cached.byReqId.set(rid, arr); }
-              arr.push(e);
-            }
-          }
-        }
-        cached.trackedSeq = inc.nextSeq;
+    const indexReqEv = (c, e) => {
+      if (c.seenSeqs.has(e.sequence)) return;
+      c.seenSeqs.add(e.sequence);
+      if (typeof e.stream_id === "string" && e.stream_id) {
+        let arr = c.byStreamId.get(e.stream_id);
+        if (!arr) { arr = []; c.byStreamId.set(e.stream_id, arr); }
+        arr.push(e);
       }
+      if (typeof e.command_id === "string" && e.command_id) {
+        let arr = c.byCmdId.get(e.command_id);
+        if (!arr) { arr = []; c.byCmdId.set(e.command_id, arr); }
+        arr.push(e);
+      }
+      const ep = safeJson(e.payload_json);
+      const rid = extractReqId(ep);
+      if (typeof rid === "string" && rid) {
+        let arr = c.byReqId.get(rid);
+        if (!arr) { arr = []; c.byReqId.set(rid, arr); }
+        arr.push(e);
+      }
+    };
+
+    // Always advance any cached cmdReqScanCache across this poll's incremental slice BEFORE thread evaluation
+    // so an intervening poll that yields in stream/assistant paging never breaks contiguous trackedSeq.
+    {
+      const cached = cmdReqScanCache.get(file);
+      if (cached) {
+        const sameMin = cached.dbMinSeq === inc.dbMinSeq;
+        const contiguous = sameMin
+          && inc.dbMaxSeq >= cached.trackedSeq
+          && Number.isInteger(sinceSeq)
+          && sinceSeq <= cached.trackedSeq
+          && inc.nextSeq >= cached.trackedSeq;
+        if (contiguous) {
+          if (inc.nextSeq > cached.trackedSeq) {
+            for (const e of inc.allReqEvents) {
+              if (e.sequence > cached.trackedSeq) indexReqEv(cached, e);
+            }
+            cached.trackedSeq = inc.nextSeq;
+          }
+        } else if (!(sameMin && inc.dbMaxSeq === cached.trackedSeq)) {
+          cmdReqScanCache.delete(file);
+        }
+      }
+    }
+
+    // R8 B3, R9 B2 & R10 B3 fix: when incremental catch-up yielded to stay within deadlineMs, return cleanly before thread evaluation.
+    if (inc.incomplete) {
       const eligibleIdsEarly = [];
       const keepFps = {};
       const deferEarly = [];
@@ -606,45 +619,15 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       ORDER BY sequence ASC
       LIMIT ?
     `);
-    const indexReqEv = (c, e) => {
-      if (c.seenSeqs.has(e.sequence)) return;
-      c.seenSeqs.add(e.sequence);
-      if (typeof e.stream_id === "string" && e.stream_id) {
-        let arr = c.byStreamId.get(e.stream_id);
-        if (!arr) { arr = []; c.byStreamId.set(e.stream_id, arr); }
-        arr.push(e);
-      }
-      if (typeof e.command_id === "string" && e.command_id) {
-        let arr = c.byCmdId.get(e.command_id);
-        if (!arr) { arr = []; c.byCmdId.set(e.command_id, arr); }
-        arr.push(e);
-      }
-      const ep = safeJson(e.payload_json);
-      const rid = extractReqId(ep);
-      if (typeof rid === "string" && rid) {
-        let arr = c.byReqId.get(rid);
-        if (!arr) { arr = []; c.byReqId.set(rid, arr); }
-        arr.push(e);
-      }
-    };
     const advanceCmdReqCache = (stopAt) => {
+      const largeBudget = deadlineMs >= 500;
+      const initLim = largeBudget ? 128 : 16;
+      const rampMs = largeBudget ? 20 : 4;
+      const slowMs = largeBudget ? 50 : 15;
+      const maxReqLim = largeBudget ? 256 : 160;
+      const maxOtherLim = largeBudget ? 1024 : 512;
       let c = cmdReqScanCache.get(file);
-      const sameMin = Boolean(c && c.dbMinSeq === inc.dbMinSeq);
-      const unchangedHead = Boolean(sameMin && inc.dbMaxSeq === c.trackedSeq);
-      const contiguousAppend = Boolean(
-        sameMin
-        && inc.dbMaxSeq >= c.trackedSeq
-        && Number.isInteger(sinceSeq)
-        && sinceSeq <= c.trackedSeq
-        && inc.nextSeq >= c.trackedSeq
-      );
-      if (c && (unchangedHead || contiguousAppend)) {
-        if (contiguousAppend && inc.nextSeq > c.trackedSeq) {
-          for (const e of inc.allReqEvents) {
-            if (e.sequence > c.trackedSeq) indexReqEv(c, e);
-          }
-          c.trackedSeq = inc.nextSeq;
-        }
+      if (c) {
         if (c.doneCmd && c.doneNull) return c;
       } else {
         c = {
@@ -655,7 +638,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
           cursorCid: "",
           cursorSeq: -1,
           nullSeq: -1,
-          chunkLim: 16,
+          chunkLim: initLim,
           byReqId: new Map(),
           byStreamId: new Map(),
           byCmdId: new Map(),
@@ -665,7 +648,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       }
       while (!c.doneCmd) {
         if (Date.now() >= stopAt) return null;
-        const lim = c.chunkLim || 16;
+        const lim = c.chunkLim || initLim;
         const t0 = performance.now();
         const chunk = stmtCmdReqEventsChunk.all(c.cursorCid, c.cursorSeq, lim);
         const dt = performance.now() - t0;
@@ -673,9 +656,9 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         for (const e of chunk) {
           if (e.payload_json !== null) { sawReq = true; indexReqEv(c, e); }
         }
-        const maxLim = sawReq ? 160 : 512;
-        if (dt <= 4 && lim < maxLim) c.chunkLim = Math.min(maxLim, lim * 2);
-        else if (dt > 15 && lim > 4) c.chunkLim = Math.max(4, Math.floor(lim / 2));
+        const maxLim = sawReq ? maxReqLim : maxOtherLim;
+        if (dt <= rampMs && lim < maxLim) c.chunkLim = Math.min(maxLim, lim * 2);
+        else if (dt > slowMs && lim > 4) c.chunkLim = Math.max(4, Math.floor(lim / 2));
         else if (sawReq && c.chunkLim > maxLim) c.chunkLim = maxLim;
         if (chunk.length < lim) {
           c.doneCmd = true;
@@ -687,7 +670,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       }
       while (!c.doneNull) {
         if (Date.now() >= stopAt) return null;
-        const lim = c.chunkLim || 16;
+        const lim = c.chunkLim || initLim;
         const t0 = performance.now();
         const chunk = stmtNullCmdReqEventsChunk.all(null, c.nullSeq, lim);
         const dt = performance.now() - t0;
@@ -695,9 +678,9 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         for (const e of chunk) {
           if (e.payload_json !== null) { sawReq = true; indexReqEv(c, e); }
         }
-        const maxLim = sawReq ? 160 : 512;
-        if (dt <= 4 && lim < maxLim) c.chunkLim = Math.min(maxLim, lim * 2);
-        else if (dt > 15 && lim > 4) c.chunkLim = Math.max(4, Math.floor(lim / 2));
+        const maxLim = sawReq ? maxReqLim : maxOtherLim;
+        if (dt <= rampMs && lim < maxLim) c.chunkLim = Math.min(maxLim, lim * 2);
+        else if (dt > slowMs && lim > 4) c.chunkLim = Math.max(4, Math.floor(lim / 2));
         else if (sawReq && c.chunkLim > maxLim) c.chunkLim = maxLim;
         if (chunk.length < lim) {
           c.doneNull = true;
@@ -1012,7 +995,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         for (;;) {
           if (Date.now() >= pollStopAt) {
             saveAsstCache(true);
-            setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: false }, 8);
+            setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: false }, 16);
             delete nextFingerprints[tid];
             partial = true;
             if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
@@ -1034,7 +1017,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
           else if (dt > 15 && winLim > 4) winLim = Math.max(4, Math.floor(winLim / 2));
           if (Date.now() >= pollStopAt) {
             saveAsstCache(true);
-            setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: false }, 8);
+            setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: false }, 16);
             delete nextFingerprints[tid];
             partial = true;
             if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
@@ -1046,7 +1029,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       if (streamYielded) continue;
       if (pollStopAt - Date.now() < Math.min(60, Math.max(20, Math.floor(deadlineMs * 0.15)))) {
         saveAsstCache(true);
-        setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: true }, 8);
+        setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: true }, 16);
         delete nextFingerprints[tid];
         partial = true;
         if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
@@ -1059,7 +1042,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         const cmdReqCache = advanceCmdReqCache(pollStopAt);
         if (!cmdReqCache) {
           saveAsstCache(true);
-          setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: true }, 8);
+          setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: true }, 16);
           delete nextFingerprints[tid];
           partial = true;
           if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
@@ -1126,8 +1109,8 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         throw err;
       }
       asstResumeCache.delete(resumeKey);
-      if (winEvents.length <= 2000) {
-        setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: true }, 8);
+      if (winEvents.length <= 16000) {
+        setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: true }, 16);
       } else {
         streamResumeCache.delete(resumeKey);
       }
