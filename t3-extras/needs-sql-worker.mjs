@@ -145,6 +145,13 @@ function scanIncrementalEvents(db, sinceSeq, prevThreadSv = null, prevLiveCardMa
     FROM orchestration_v2_projection_runtime_requests
     WHERE runtime_request_id = ?
   `);
+  // R11 B1 fix: PK lookup when message.updated omits `role` so assistant finalWrites & user actionSeqs still persist.
+  const stmtMsgRole = db.prepare(`
+    SELECT role, thread_id
+    FROM orchestration_v2_projection_messages
+    WHERE message_id = ?
+  `);
+  const msgRoleCache = new Map();
 
   const lastSv = { ...(prevThreadSv && typeof prevThreadSv === "object" ? prevThreadSv : {}) };
   const seenCidByReq = new Map();
@@ -169,7 +176,7 @@ function scanIncrementalEvents(db, sinceSeq, prevThreadSv = null, prevLiveCardMa
   const touched = new Set();
   let nextSeq = startSeq;
   let totalRows = 0;
-  let incLim = 32;
+  let incLim = 16;
   let incomplete = false;
   // R10 B3 fix: when stopAt > 0, let the time deadline bound incremental catch-up naturally rather than
   // capping at 4,000 tiny rows while >90% of the poll budget remains unused.
@@ -262,9 +269,20 @@ function scanIncrementalEvents(db, sinceSeq, prevThreadSv = null, prevLiveCardMa
         if (!p) continue;
         const mid = p.id || p.messageId || null;
         if (!mid) continue;
-        if (p.role === "user") {
+        let role = (p.role === "user" || p.role === "assistant") ? p.role : null;
+        if (!role) {
+          if (msgRoleCache.has(mid)) {
+            const cached = msgRoleCache.get(mid);
+            role = cached && cached.thread_id === ev.stream_id ? cached.role : null;
+          } else {
+            const mr = stmtMsgRole.get(mid) || null;
+            msgRoleCache.set(mid, mr);
+            role = mr && mr.thread_id === ev.stream_id ? mr.role : null;
+          }
+        }
+        if (role === "user") {
           actionObs.push({ tid: ev.stream_id, id: mid, seq: ev.sequence, ms });
-        } else if (p.role === "assistant" && typeof p.text === "string") {
+        } else if (role === "assistant" && typeof p.text === "string") {
           msgObs.push({ tid: ev.stream_id, mid, seq: ev.sequence, sv: ev.stream_version, ms, hash: sha16(p.text) });
         }
       } else if (isThreadStream && ev.event_type === "turn-item.updated" && ev.payload_json !== null) {
@@ -281,7 +299,7 @@ function scanIncrementalEvents(db, sinceSeq, prevThreadSv = null, prevLiveCardMa
       break;
     }
     if (dt <= 4 && incLim < 256) incLim = Math.min(256, incLim * 2);
-    else if (dt > 15 && incLim > 16) incLim = Math.max(16, Math.floor(incLim / 2));
+    else if (dt > 15 && incLim > 4) incLim = Math.max(4, Math.floor(incLim / 2));
     if (totalRows >= rowCap || (stopAt > 0 && Date.now() >= stopAt)) {
       incomplete = nextSeq < dbMaxSeq;
       break;
@@ -500,7 +518,11 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
     const stmtAsstMsgsChunk = db.prepare(`
       SELECT message_id, thread_id, run_id, node_id, role, created_at, updated_at,
              CASE WHEN (instr(payload_json, '|') > 0 OR instr(payload_json, '\\u007c') > 0 OR instr(payload_json, '\\u007C') > 0)
-                       AND (payload_json LIKE '%settle%' OR instr(payload_json, '\\u') > 0)
+                       AND (payload_json LIKE '%settle-yes%'
+                            OR payload_json LIKE '%settle-no%'
+                            OR (payload_json LIKE '%safe%' AND payload_json LIKE '%settle%')
+                            OR (payload_json LIKE '%don%' AND payload_json LIKE '%settle%')
+                            OR instr(payload_json, '\\u') > 0)
                   THEN json_extract(payload_json, '$.text')
                   ELSE NULL END AS text
       FROM orchestration_v2_projection_messages
@@ -633,7 +655,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
           cursorCid: "",
           cursorSeq: -1,
           nullSeq: -1,
-          chunkLim: 48,
+          chunkLim: 16,
           byReqId: new Map(),
           byStreamId: new Map(),
           byCmdId: new Map(),
@@ -643,7 +665,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       }
       while (!c.doneCmd) {
         if (Date.now() >= stopAt) return null;
-        const lim = c.chunkLim || 48;
+        const lim = c.chunkLim || 16;
         const t0 = performance.now();
         const chunk = stmtCmdReqEventsChunk.all(c.cursorCid, c.cursorSeq, lim);
         const dt = performance.now() - t0;
@@ -653,7 +675,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         }
         const maxLim = sawReq ? 160 : 512;
         if (dt <= 4 && lim < maxLim) c.chunkLim = Math.min(maxLim, lim * 2);
-        else if (dt > 15 && lim > 16) c.chunkLim = Math.max(16, Math.floor(lim / 2));
+        else if (dt > 15 && lim > 4) c.chunkLim = Math.max(4, Math.floor(lim / 2));
         else if (sawReq && c.chunkLim > maxLim) c.chunkLim = maxLim;
         if (chunk.length < lim) {
           c.doneCmd = true;
@@ -665,7 +687,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       }
       while (!c.doneNull) {
         if (Date.now() >= stopAt) return null;
-        const lim = c.chunkLim || 48;
+        const lim = c.chunkLim || 16;
         const t0 = performance.now();
         const chunk = stmtNullCmdReqEventsChunk.all(null, c.nullSeq, lim);
         const dt = performance.now() - t0;
@@ -675,7 +697,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         }
         const maxLim = sawReq ? 160 : 512;
         if (dt <= 4 && lim < maxLim) c.chunkLim = Math.min(maxLim, lim * 2);
-        else if (dt > 15 && lim > 16) c.chunkLim = Math.max(16, Math.floor(lim / 2));
+        else if (dt > 15 && lim > 4) c.chunkLim = Math.max(4, Math.floor(lim / 2));
         else if (sawReq && c.chunkLim > maxLim) c.chunkLim = maxLim;
         if (chunk.length < lim) {
           c.doneNull = true;
@@ -826,21 +848,21 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       const prevAsst = asstResumeCache.get(resumeKey);
       let asstCreated = "";
       let asstMid = "";
-      let asstLim = 64;
+      let asstLim = 8;
       let asstMsgs = [];
       let asstDone = false;
       let asstHasNonCompleted = false;
       if (prevAsst && prevAsst.dbMinSeq === inc.dbMinSeq && prevAsst.fp === fp) {
         asstCreated = prevAsst.cursorCreated;
         asstMid = prevAsst.cursorMid;
-        asstLim = prevAsst.lim || 64;
+        asstLim = prevAsst.lim || 8;
         asstMsgs = prevAsst.rows;
         asstDone = Boolean(prevAsst.done);
         asstHasNonCompleted = Boolean(prevAsst.hasNonCompleted);
       } else if (prevAsst && prevAsst.dbMinSeq === inc.dbMinSeq && prevAsst.compSig === compSig && !prevAsst.hasNonCompleted) {
         asstCreated = prevAsst.cursorCreated;
         asstMid = prevAsst.cursorMid;
-        asstLim = prevAsst.lim || 64;
+        asstLim = prevAsst.lim || 8;
         asstMsgs = prevAsst.rows;
         asstDone = false;
         asstHasNonCompleted = false;
@@ -873,7 +895,9 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
           }
           const t0 = performance.now();
           const chunk = stmtAsstMsgsChunk.all(tid, asstCreated, asstMid, asstLim);
+          let processed = 0;
           for (const m of chunk) {
+            if (processed > 0 && Date.now() >= pollStopAt) break;
             if (!compRunIds.has(m.run_id)) asstHasNonCompleted = true;
             if (m.text) {
               const p = parseNeedsFooter(m.text);
@@ -883,19 +907,21 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
               m._parsedKind = "none";
             }
             asstMsgs.push(m);
+            asstCreated = m.created_at || "";
+            asstMid = m.message_id || "";
+            processed++;
           }
           const dt = performance.now() - t0;
-          if (chunk.length > 0) {
-            const last = chunk[chunk.length - 1];
-            asstCreated = last.created_at || "";
-            asstMid = last.message_id || "";
+          if (processed < chunk.length) {
+            if (asstLim > 2) asstLim = Math.max(2, Math.floor(asstLim / 2));
+            continue;
           }
           if (chunk.length < asstLim) {
             asstDone = true;
             break;
           }
-          if (dt <= 4 && asstLim < 256) asstLim = Math.min(256, asstLim * 2);
-          else if (dt > 15 && asstLim > 16) asstLim = Math.max(16, Math.floor(asstLim / 2));
+          if (dt <= 3 && asstLim < 256) asstLim = Math.min(256, asstLim * 2);
+          else if (dt > 10 && asstLim > 2) asstLim = Math.max(2, Math.floor(asstLim / 2));
         }
       }
       if (asstYielded) continue;
@@ -971,12 +997,12 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       const prevResume = streamResumeCache.get(resumeKey);
       let cursorSeq = 0;
       let winEvents = [];
-      let winLim = 48;
+      let winLim = 16;
       let streamDone = false;
       if (prevResume && prevResume.dbMinSeq === inc.dbMinSeq && prevResume.cursorSeq <= inc.dbMaxSeq) {
         cursorSeq = prevResume.cursorSeq;
         winEvents = prevResume.rows;
-        winLim = prevResume.winLim || 48;
+        winLim = prevResume.winLim || 16;
         streamDone = Boolean(prevResume.streamDone && !touchedSet.has(tid) && prevResume.fp === fp);
       } else if (prevResume) {
         streamResumeCache.delete(resumeKey);
@@ -984,6 +1010,15 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       let streamYielded = false;
       if (!streamDone) {
         for (;;) {
+          if (Date.now() >= pollStopAt) {
+            saveAsstCache(true);
+            setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: false }, 8);
+            delete nextFingerprints[tid];
+            partial = true;
+            if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
+            streamYielded = true;
+            break;
+          }
           const t0 = performance.now();
           const chunk = stmtEventsWindowChunk.all(tid, cursorSeq, winLim);
           const dt = performance.now() - t0;
@@ -995,8 +1030,8 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
             streamDone = true;
             break;
           }
-          if (dt <= 5 && winLim < 128) winLim = Math.min(128, winLim * 2);
-          else if (dt > 20 && winLim > 16) winLim = Math.max(16, Math.floor(winLim / 2));
+          if (dt <= 4 && winLim < 128) winLim = Math.min(128, winLim * 2);
+          else if (dt > 15 && winLim > 4) winLim = Math.max(4, Math.floor(winLim / 2));
           if (Date.now() >= pollStopAt) {
             saveAsstCache(true);
             setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: false }, 8);
@@ -1009,7 +1044,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
         }
       }
       if (streamYielded) continue;
-      if (pollStopAt - Date.now() < 20) {
+      if (pollStopAt - Date.now() < Math.min(60, Math.max(20, Math.floor(deadlineMs * 0.15)))) {
         saveAsstCache(true);
         setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: true }, 8);
         delete nextFingerprints[tid];

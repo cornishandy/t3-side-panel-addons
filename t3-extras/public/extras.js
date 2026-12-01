@@ -5603,16 +5603,17 @@
       pendingNeedsScroll = null;
       return;
     }
-    const findHit = (card) => {
+    const findHit = (card, ownerDetails = null) => {
       const rows = [...card.querySelectorAll("tbody tr")];
       return rows.find((tr) => {
+        if (tr.closest("details, [data-markdown-details]") !== ownerDetails) return false;
         const first = tr.querySelector("td");
         return first && first.textContent.trim().toLowerCase() === "needs you";
       });
     };
-    // R6 B3, R7 B2 & R10 B8 fix: inspect ONLY footer disclosure sibling(s) immediately following the marked card
-    // (never an earlier disclosure in the reply body), opening closed native <details> or T3 [data-markdown-details]
-    // folds so the first Needs you item is revealed and scrolled into view.
+    // R6 B3, R7 B2, R10 B8 & R11 B4 fix: inspect ONLY footer disclosure sibling(s) immediately following the marked card
+    // (never an earlier disclosure in the reply body, and never a nested <details> example inside a footer fold),
+    // opening closed native <details> or T3 [data-markdown-details] folds so the counted row is revealed and scrolled.
     const PENDING_FOLD = Symbol("pending-fold");
     const findDetailsHit = (card) => {
       if (!card) return null;
@@ -5636,7 +5637,8 @@
           };
           const pickRow = () => {
             const scope = isNative ? det : (det.querySelector(":scope > [data-markdown-details-content]") || det);
-            return findHit(scope) || [...scope.querySelectorAll("tbody tr")].find((tr) => {
+            return findHit(scope, det) || [...scope.querySelectorAll("tbody tr")].find((tr) => {
+              if (tr.closest("details, [data-markdown-details]") !== det) return false;
               const first = tr.querySelector("td");
               return first && /^\d+\.?(?:\s|$)/.test(first.textContent.trim());
             }) || null;
@@ -5676,7 +5678,7 @@
       if (ths.length < 3) return false;
       const h0 = ths[0];
       if (h0.matches('[itemprop~="settle-yes"], [itemprop~="settle-no"]') || h0.querySelector('[itemprop~="settle-yes"], [itemprop~="settle-no"]')) return true;
-      return /\b(?:Safe to settle|Don['’]t settle yet)\b/i.test(h0.textContent || "");
+      return /^(?:[^\p{L}\p{N}]*\s*)?(?:Safe to settle|Don['’]t settle yet)[.!]?$/iu.test((h0.textContent || "").trim());
     };
     const FOOTER_TABLE_CAND = ".chat-markdown > hr:last-of-type + .chat-markdown-table-container";
     const findFooterCards = (root) => {

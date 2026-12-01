@@ -1958,6 +1958,94 @@ test("Astra R5 gate regressions (B1 cross-stream foreign resolve, B2 deferred st
       assert.equal(parseNeedsFooter(foot.replace("|---|---|--:|", "|---|---|")).kind, "none", "R10 B7: mismatched delimiter width must stay OFF");
       const madeThenNeeds = "---\n\n| Don't settle yet | Paused | 1/2 |\n|---|---|--:|\n| Done | ~~Build~~ | Opus |\n\n<details><summary><span itemprop=\"made\">Made so far</span> · 1 item</summary>\n\n| Page | [Doc](https://example.com) | 30 Nov |\n|---|---|--:|\n\n</details>\n\n<details><summary>Needs you · 1 item</summary>\n\n| Needs you | **1. Confirm** | |\n|---|---|--:|\n\n</details>";
       assert.equal(parseNeedsFooter(madeThenNeeds).n, 1, "Footer Needs you fold after Made so far fold must parse");
+
+      // ---- R11 B2 & B3: list-contained example, <pre>, commented </details>, discussion verdict & one-line closed fold ----
+      const clearFoot = "---\n\n| Don't settle yet | Status | Steps |\n|---|---|--:|\n| Done | done | |";
+      const fold = "<details><summary>Needs you</summary>\n\n|Item|Action|\n|-|-|\n|1.|Choose A|\n\n</details>";
+      assert.equal(parseNeedsFooter(`- Example footer\n\n${foot.split("\n").map((x) => (x ? `  ${x}` : x)).join("\n")}`).kind, "none", "R11 B2: list-contained example must stay none");
+      assert.equal(parseNeedsFooter(`- Example\n\n${foot.split("\n").map((x) => (x ? `  ${x}` : x)).join("\n")}\n\n${clearFoot}`).kind, "clear", "R11 B2: real footer after list-contained example parses cleanly");
+      assert.equal(parseNeedsFooter(`<pre>\n${foot}\n</pre>`).kind, "none", "R11 B2: <pre> block must stay none");
+      assert.equal(parseNeedsFooter(`<details><summary>Notes</summary><!-- </details> -->\n\n${foot}\n\n</details>`).kind, "none", "R11 B2: commented </details> must not prematurely close disclosure");
+      assert.equal(parseNeedsFooter(foot.replace("Don't settle yet", "Why does the app say Don’t settle yet?")).kind, "none", "R11 B2: discussion question containing verdict phrase must stay none");
+      assert.equal(parseNeedsFooter(`${clearFoot}\n\n<details><summary>Notes</summary></details>\n\n${fold}`).n, 1, "R11 B3: one-line closed disclosure before Needs you fold must not hide it");
+    }
+
+    // ---- R11 B1: message.updated omitting `role` resolves projected assistant role & survives pruning ----
+    {
+      const dbPath = path.join(tmp, "r11b1-role.sqlite");
+      const pFile = path.join(tmp, "r11b1-role.json");
+      const db = new DatabaseSync(dbPath);
+      db.exec(BASE_SCHEMA);
+      db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)")
+        .run("tb1", "p1", "Omitted role", ts(0), ts(11), null, null, "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)")
+        .run("tb1:r1", "tb1", 1, "running", ts(0), null, "{}");
+      db.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)")
+        .run("tb1:r1:attempt:1", "tb1", "tb1:r1", 1, JSON.stringify({ startedAt: ts(1) }));
+      db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+        .run("tb1:m1", "tb1", "tb1:r1", "n1", "assistant", ts(10), ts(11), JSON.stringify({ text: "Draft 2" }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+        .run(10, "thread", "tb1", 1, "message.updated", ts(10), "cmd1", JSON.stringify({ messageId: "tb1:m1", text: "Draft 1" }));
+      db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+        .run(11, "thread", "tb1", 2, "message.updated", ts(11), "cmd2", JSON.stringify({ messageId: "tb1:m1", text: "Draft 2" }));
+      db.close();
+      let svc = createNeeds({ statev2: dbPath, persistFile: pFile });
+      try {
+        assert.equal((await svc.tick()).ok, true);
+        const finalText = FOOTER_ITEMS(2);
+        const db2 = new DatabaseSync(dbPath);
+        db2.prepare("UPDATE orchestration_v2_projection_threads SET updated_at = ? WHERE thread_id = ?").run(ts(15), "tb1");
+        db2.prepare("UPDATE orchestration_v2_projection_runs SET status = 'completed', completed_at = ? WHERE run_id = ?").run(ts(15), "tb1:r1");
+        db2.prepare("UPDATE orchestration_v2_projection_messages SET updated_at = ?, payload_json = ? WHERE message_id = ?").run(ts(13), JSON.stringify({ text: finalText }), "tb1:m1");
+        db2.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+          .run("tb1:u1", "tb1", "tb1:r1", "n2", "user", ts(12), ts(12), JSON.stringify({ createdBy: "user", creationSource: "web", text: "steer" }));
+        db2.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+          .run(12, "thread", "tb1", 3, "message.updated", ts(12), "cmd3", JSON.stringify({ id: "tb1:u1", text: "steer" }));
+        db2.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+          .run(13, "thread", "tb1", 4, "message.updated", ts(13), "cmd4", JSON.stringify({ messageId: "tb1:m1", text: finalText }));
+        db2.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)")
+          .run(15, "thread", "tb1", 5, "run.updated", ts(15), "cmd5", JSON.stringify({ id: "tb1:r1", status: "completed" }));
+        db2.close();
+        const p2 = await svc.tick();
+        assert.equal(p2.threads.tb1?.n, 2, "R11 B1: before pruning count is 2");
+        assert.equal(svc._persisted().finalWrites["tb1:m1"]?.seq, 13, "R11 B1: persisted finalWrite seq 13 even without event role");
+      } finally {
+        svc.dispose();
+      }
+      const db3 = new DatabaseSync(dbPath);
+      db3.exec("DELETE FROM orchestration_events");
+      db3.close();
+      svc = createNeeds({ statev2: dbPath, persistFile: pFile });
+      try {
+        const p3 = await svc.tick();
+        assert.equal(p3.threads.tb1?.n, 2, "R11 B1: after pruning + restart count stays 2");
+      } finally {
+        svc.dispose();
+      }
+    }
+
+    // ---- R11 B5: 1,400 x 80 KB replies containing verdict keywords + table lines stay <= 160 ms per poll ----
+    {
+      const { dbPath, db } = mkBase("r11b5-adv-history");
+      db.exec("BEGIN");
+      const insRun = db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)");
+      const insMsg = db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)");
+      const body = JSON.stringify({ text: "Why does it say Don't settle yet?\n\n---\n\n" + "| Data | Item |\n".repeat(5200) });
+      for (let i = 0; i < 1400; i++) {
+        insRun.run(`adv${i}`, "A", i + 2, "completed", ts(50 + i * 2), ts(51 + i * 2), "{}");
+        insMsg.run(`am${i}`, "A", `adv${i}`, `n${i}`, "assistant", ts(50 + i * 2), ts(51 + i * 2), body);
+      }
+      db.exec("COMMIT");
+      db.close();
+      let worst = 0, marked = false;
+      for (let i = 0; i < 60; i++) {
+        const r = scanDatabase({ file: dbPath, sinceSeq: 20, deadlineMs: 160 });
+        assert.equal(r.ok, true);
+        worst = Math.max(worst, r.stats.ms);
+        if (r.updates.A?.n === 1) { marked = true; break; }
+      }
+      assert.ok(worst <= 160, `R11 B5: worst poll ${worst}ms exceeded 160ms`);
+      assert.equal(marked, true, "R11 B5: converged to 1-item mark");
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

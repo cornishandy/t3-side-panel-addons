@@ -819,13 +819,16 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       const origCells = mainRows.map((tr) => tr.cells?.[0]?.textContent || '');
       for (const tr of mainRows) if (tr.cells?.[0]) tr.cells[0].textContent = 'Done';
       const detBox = document.createElement('div');
-      detBox.innerHTML = '<details data-markdown-details><summary>Needs you</summary><table><tbody><tr><td>Needs you</td><td><strong>1. Choose</strong></td><td></td></tr></tbody></table></details>';
+      detBox.innerHTML = '<details data-markdown-details><summary>Needs you</summary><details><summary>Example only</summary><table><tbody><tr><td>Needs you</td><td>Sample</td></tr></tbody></table></details><table><tbody><tr><td>Needs you</td><td><strong>1. Choose</strong></td><td></td></tr></tbody></table></details>';
       mdWrap?.querySelector('.chat-markdown-table-container')?.after(detBox);
       const earlierBox = detBox.cloneNode(true);
       earlierBox.querySelector('details').open = true;
       mdWrap?.prepend(earlierBox);
       earlierBox.querySelector('tbody tr').scrollIntoView = () => { earlierDetailsScrolled++; };
-      detBox.querySelector('tbody tr').scrollIntoView = () => { if (detBox.querySelector('details').open) detailsScrolled++; };
+      let nestedDetailsScrolled = 0;
+      const allDetRows = [...detBox.querySelectorAll('tbody tr')];
+      allDetRows[0].scrollIntoView = () => { nestedDetailsScrolled++; };
+      allDetRows[1].scrollIntoView = () => { if (detBox.querySelector('details').open) detailsScrolled++; };
       cardLi.querySelector('[data-t3x="needs"]').click();
       for (let i = 0; i < 40; i++) {
         if (detailsScrolled >= 1) break;
@@ -849,7 +852,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       detBox.remove();
       mainRows.forEach((tr, idx) => { if (tr.cells?.[0]) tr.cells[0].textContent = origCells[idx]; });
 
-      return { oldBeforeMount, oldAfterMount, lateAfterMount, scrolledAfterCompactClick, remoteRes, compactScroll, reusedRemoteRes, mountedRowClicks, plainVerdictScrolled, detailsScrolled, earlierDetailsScrolled, t3DetailsScrolled };
+      return { oldBeforeMount, oldAfterMount, lateAfterMount, scrolledAfterCompactClick, remoteRes, compactScroll, reusedRemoteRes, mountedRowClicks, plainVerdictScrolled, detailsScrolled, nestedDetailsScrolled, earlierDetailsScrolled, t3DetailsScrolled };
     })()`);
     assert.equal(lateScroll.oldBeforeMount, false, "B6: must NOT fall back to older Needs you footer while target replyId is loading");
     assert.equal(lateScroll.oldAfterMount, false, "B6: older footer must stay untouched even after target mounts");
@@ -861,6 +864,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
     assert.equal(lateScroll.mountedRowClicks, 1, "R5 B6b: pill forwards click to replacement mounted row button");
     assert.equal(lateScroll.plainVerdictScrolled, 1, "R9 B6: plain verdict footer without itemprop still scrolls its Needs you row");
     assert.equal(lateScroll.earlierDetailsScrolled, 0, "R7 B2: earlier disclosure in reply body must NOT steal scroll from footer fold");
+    assert.equal(lateScroll.nestedDetailsScrolled, 0, "R11 B4: nested example <details> inside footer fold must NOT steal scroll");
     assert.equal(lateScroll.detailsScrolled, 1, "R6 B3 & R7 B2: clicking pill scrolls details-only Needs you row inside open footer <details>");
     assert.equal(lateScroll.t3DetailsScrolled, 1, "R7 B2: clicking pill scrolls Needs you row inside open T3 [data-markdown-details] footer fold");
 

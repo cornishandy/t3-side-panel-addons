@@ -1136,11 +1136,13 @@ function extractTopic(cell) {
   return head;
 }
 
+const VERDICT_PLAIN_RE = /^(?:[^\p{L}\p{N}]*\s*)?(?:Safe to settle|Don['’]t settle yet)[.!]?$/iu;
+
 function isVerdictHeader(headerCells) {
   if (!headerCells || headerCells.length < 3) return false;
   const h0 = headerCells[0];
   return /itemprop\s*=\s*["'][^"']*\bsettle-(?:yes|no)\b/i.test(h0)
-    || /\b(?:Safe to settle|Don['’]t settle yet)\b/i.test(stripInlineMarkup(h0));
+    || VERDICT_PLAIN_RE.test(stripInlineMarkup(h0));
 }
 
 function isNeedsYouLabel(cell) {
@@ -1205,28 +1207,100 @@ function parseTableItemsFromLines(lines, startIdx) {
  * Returns `{ kind: "none" }`, `{ kind: "clear" }`, or `{ kind: "items", n, topics, more }`.
  */
 const CM_HTML_BLOCK_OPEN = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:\s|\/?>|$)/i;
+const CM_RAW_HTML_OPEN = /^ {0,3}<(pre|script|style|textarea)(?:[\s>]|$)/i;
+const FOOTER_PRECHECK_RE = /settle-(?:yes|no)|safe[^|\n]{0,16}settle|don['’]t[^|\n]{0,16}settle/i;
 
 function isAnySepRow(cells) {
   return Boolean(cells && cells.length >= 1 && cells.every((c) => /^:?-{1,}:?$/.test(c.trim())));
 }
 
+function lineIndent(line) {
+  let col = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === " ") col++;
+    else if (ch === "\t") col += 4 - (col % 4);
+    else break;
+  }
+  return col;
+}
+
+function parseListItemIndent(line) {
+  const m = /^( {0,3})([-+*]|\d{1,9}[.)])([ \t]+|$)/.exec(line);
+  if (!m) return null;
+  const base = m[1].length + m[2].length;
+  const ws = m[3];
+  if (!ws) return base + 1;
+  let col = base;
+  for (let i = 0; i < ws.length; i++) {
+    if (ws[i] === " ") col++;
+    else if (ws[i] === "\t") col += 4 - (col % 4);
+  }
+  if (!line.slice(m[0].length).trim()) return base + 1;
+  return (col - base) >= 5 ? base + 1 : col;
+}
+
+/**
+ * Strip inline backtick spans and HTML comments from one line (updating `commentState.open`),
+ * then return the cleaned fragment plus the net `<details>` / `</details>` sequence on that line.
+ */
+function stripCommentsAndCode(rawLine, commentState) {
+  let s = rawLine;
+  if (commentState.open) {
+    const end = s.indexOf("-->");
+    if (end < 0) return "";
+    commentState.open = false;
+    s = s.slice(end + 3);
+  }
+  // Remove inline backtick spans before scanning HTML comments so `<!--` in inline code does not open a comment.
+  s = s.replace(/`+[^`]*`+/g, "");
+  let out = "";
+  let pos = 0;
+  while (pos < s.length) {
+    const open = s.indexOf("<!--", pos);
+    if (open < 0) {
+      out += s.slice(pos);
+      break;
+    }
+    out += s.slice(pos, open);
+    // CommonMark §4.6: `<!-->` and `<!--->` close on the same token.
+    if (s.startsWith("<!-->", open)) { pos = open + 5; continue; }
+    if (s.startsWith("<!--->", open)) { pos = open + 6; continue; }
+    const close = s.indexOf("-->", open + 4);
+    if (close < 0) {
+      commentState.open = true;
+      break;
+    }
+    pos = close + 3;
+  }
+  return out;
+}
+
+function applyDetailsTags(cleanLine, depth) {
+  const tagRe = /<\/?details(?:\s|\/?>|$)/gi;
+  let d = depth;
+  let m;
+  while ((m = tagRe.exec(cleanLine)) !== null) {
+    if (m[0][1] === "/") d = Math.max(0, d - 1);
+    else d++;
+  }
+  return d;
+}
+
 export function parseNeedsFooter(text) {
-  if (typeof text !== "string" || !text.trim()) return { kind: "none", n: 0, topics: [], more: 0 };
+  if (typeof text !== "string" || !text.includes("|") || !FOOTER_PRECHECK_RE.test(text)) {
+    return { kind: "none", n: 0, topics: [], more: 0 };
+  }
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   let fence = null;
-  let inHtmlComment = false;
+  let rawHtmlEndRe = null;
+  const commentState = { open: false };
   let detailsDepth = 0;
+  let listIndent = null;
   let inParagraph = false;
   let inTable = false;
   let lastHr = -1;
-  const updateDetailsDepth = (line) => {
-    const tagRe = /<\/?details(?:\s|>|$)/gi;
-    let m;
-    while ((m = tagRe.exec(line)) !== null) {
-      if (m[0][1] === "/") detailsDepth = Math.max(0, detailsDepth - 1);
-      else detailsDepth++;
-    }
-  };
+
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i];
     if (fence) {
@@ -1235,11 +1309,35 @@ export function parseNeedsFooter(text) {
       inTable = false;
       continue;
     }
-    if (inHtmlComment) {
-      if (rawLine.includes("-->")) inHtmlComment = false;
+    if (rawHtmlEndRe) {
+      if (rawHtmlEndRe.test(rawLine)) rawHtmlEndRe = null;
       inParagraph = false;
       inTable = false;
       continue;
+    }
+    if (commentState.open) {
+      const rem = stripCommentsAndCode(rawLine, commentState);
+      if (rem) detailsDepth = applyDetailsTags(rem, detailsDepth);
+      inParagraph = false;
+      inTable = false;
+      continue;
+    }
+    const trimmedEnd = rawLine.trimEnd();
+    const trimmed = trimmedEnd.trim();
+    if (!trimmed) {
+      inParagraph = false;
+      inTable = false;
+      continue;
+    }
+    // CommonMark §5.2: lines indented to or beyond the active list item's content indent belong to that list item.
+    if (listIndent !== null) {
+      if (lineIndent(rawLine) >= listIndent) {
+        inParagraph = false;
+        inTable = false;
+        continue;
+      }
+      // Dropped below the active list indent -> close the list and evaluate this line at top level.
+      listIndent = null;
     }
     if (isIndentedCodeLine(rawLine)) {
       if (!inParagraph) inTable = false;
@@ -1252,18 +1350,17 @@ export function parseNeedsFooter(text) {
       inTable = false;
       continue;
     }
-    if (/^ {0,3}<!--/.test(rawLine)) {
-      const afterOpen = rawLine.slice(rawLine.indexOf("<!--") + 4);
-      if (!afterOpen.includes("-->") && !/^ {0,3}<!---?>/.test(rawLine)) {
-        inHtmlComment = true;
-      }
+    const rawOpen = CM_RAW_HTML_OPEN.exec(rawLine);
+    if (rawOpen) {
+      const endRe = new RegExp(`<\\/${rawOpen[1]}\\s*>`, "i");
+      if (!endRe.test(rawLine)) rawHtmlEndRe = endRe;
       inParagraph = false;
       inTable = false;
       continue;
     }
-    const trimmedEnd = rawLine.trimEnd();
-    const trimmed = trimmedEnd.trim();
-    if (!trimmed) {
+    if (/^ {0,3}<!--/.test(rawLine)) {
+      const rem = stripCommentsAndCode(rawLine, commentState);
+      if (rem) detailsDepth = applyDetailsTags(rem, detailsDepth);
       inParagraph = false;
       inTable = false;
       continue;
@@ -1280,8 +1377,16 @@ export function parseNeedsFooter(text) {
       inTable = false;
       continue;
     }
-    if (/^ {0,3}<\/?details(?:\s|>|$)/i.test(rawLine)) {
-      updateDetailsDepth(rawLine.replace(/`+[^`]*`+/g, ""));
+    if (/^ {0,3}<\/?details(?:\s|\/?>|$)/i.test(rawLine) || (detailsDepth > 0 && /<\/details\s*>/i.test(rawLine))) {
+      const clean = stripCommentsAndCode(rawLine, commentState);
+      detailsDepth = applyDetailsTags(clean, detailsDepth);
+      inParagraph = false;
+      inTable = false;
+      continue;
+    }
+    const liIndent = parseListItemIndent(rawLine);
+    if (liIndent !== null) {
+      listIndent = liIndent;
       inParagraph = false;
       inTable = false;
       continue;
@@ -1289,7 +1394,6 @@ export function parseNeedsFooter(text) {
     if (
       /^ {0,3}#{1,6}(?:[ \t]|$)/.test(rawLine)
       || /^ {0,3}>/.test(rawLine)
-      || /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/.test(rawLine)
       || CM_HTML_BLOCK_OPEN.test(rawLine)
       || /^ {0,3}<[!?]/.test(rawLine)
     ) {
@@ -1304,7 +1408,7 @@ export function parseNeedsFooter(text) {
       }
       inTable = false;
     }
-    if (rawLine.includes("|") && i + 1 < lines.length && !isIndentedCodeLine(lines[i + 1])) {
+    if (rawLine.includes("|") && i + 1 < lines.length && lines[i + 1].includes("-") && /^[ \t|:\-]+$/.test(lines[i + 1]) && !isIndentedCodeLine(lines[i + 1])) {
       const hCells = splitTableRow(rawLine);
       const sCells = splitTableRow(lines[i + 1]);
       if (hCells && sCells && isAnySepRow(sCells) && hCells.length === sCells.length) {
@@ -1341,18 +1445,23 @@ export function parseNeedsFooter(text) {
     if (tailIdx >= lines.length || isIndentedCodeLine(lines[tailIdx]) || !/^<details\b/i.test(lines[tailIdx].trim())) {
       break;
     }
-    let summaryText = lines[tailIdx].trim();
+    const detCommentState = { open: false };
+    const openClean = stripCommentsAndCode(lines[tailIdx], detCommentState);
+    let foldDepth = applyDetailsTags(openClean, 0);
+    let summaryText = openClean.trim();
     let bodyStart = tailIdx + 1;
-    // R7 B4 fix: handle multi-line <details>\n<summary>...</summary> as well as single-line <details><summary>...
-    if (!/<\/summary>/i.test(summaryText)) {
+    // R7 B4 & R11 B3 fix: handle one-line `<details><summary>...</summary></details>` AND multi-line `<details>\n<summary>...</summary>`
+    if (foldDepth > 0 && !/<\/summary>/i.test(summaryText)) {
       let sIdx = tailIdx + 1;
       const parts = [summaryText];
       while (sIdx < lines.length && sIdx <= tailIdx + 6) {
-        const sLine = lines[sIdx].trim();
+        const sClean = stripCommentsAndCode(lines[sIdx], detCommentState);
+        const sLine = sClean.trim();
         if (/^<\/details>/i.test(sLine) || sLine.startsWith("|")) break;
+        foldDepth = applyDetailsTags(sClean, foldDepth);
         if (sLine) parts.push(sLine);
         sIdx++;
-        if (/<\/summary>/i.test(sLine)) break;
+        if (foldDepth === 0 || /<\/summary>/i.test(sLine)) break;
       }
       summaryText = parts.join(" ");
       bodyStart = sIdx;
@@ -1360,40 +1469,60 @@ export function parseNeedsFooter(text) {
     const sumMatch = /<summary\b[^>]*>([\s\S]*?)<\/summary>/i.exec(summaryText);
     const sumInner = sumMatch ? sumMatch[1] : summaryText;
     const isNeedsFold = /needs\s+you/i.test(stripInlineMarkup(sumInner)) && !/itemprop\s*=\s*["']made["']/i.test(summaryText);
+    // If the disclosure already closed on its opening/summary line (e.g. `<details><summary>Notes</summary></details>`),
+    // skip straight to the next sibling without consuming following disclosures.
+    if (foldDepth === 0) {
+      tailIdx = bodyStart;
+      continue;
+    }
     let j = bodyStart;
     let detFence = null;
-    let detComment = false;
+    let detRawHtmlEndRe = null;
     let inNeedsRun = false;
-    let innerDepth = 0;
-    while (j < lines.length) {
+    while (j < lines.length && foldDepth > 0) {
       const rawLine = lines[j];
       if (detFence) {
         if (isFenceClose(rawLine, detFence)) detFence = null;
         j++;
         continue;
       }
-      if (detComment) {
-        if (rawLine.includes("-->")) detComment = false;
+      if (detRawHtmlEndRe) {
+        if (detRawHtmlEndRe.test(rawLine)) detRawHtmlEndRe = null;
+        j++;
+        continue;
+      }
+      if (detCommentState.open) {
+        const rem = stripCommentsAndCode(rawLine, detCommentState);
+        if (rem) foldDepth = applyDetailsTags(rem, foldDepth);
         j++;
         continue;
       }
       if (isIndentedCodeLine(rawLine)) { j++; continue; }
       const opened = parseFenceOpen(rawLine);
       if (opened) { detFence = opened; j++; continue; }
-      if (/^ {0,3}<!--/.test(rawLine)) {
-        const afterOpen = rawLine.slice(rawLine.indexOf("<!--") + 4);
-        if (!afterOpen.includes("-->") && !/^ {0,3}<!---?>/.test(rawLine)) detComment = true;
+      const rawOpen = CM_RAW_HTML_OPEN.exec(rawLine);
+      if (rawOpen) {
+        const endRe = new RegExp(`<\\/${rawOpen[1]}\\s*>`, "i");
+        if (!endRe.test(rawLine)) detRawHtmlEndRe = endRe;
         j++;
         continue;
       }
-      const line = rawLine.trim();
-      if (/^<details\b/i.test(line)) { innerDepth++; j++; continue; }
-      if (/^<\/details>/i.test(line)) {
-        if (innerDepth > 0) { innerDepth--; j++; continue; }
+      if (/^ {0,3}<!--/.test(rawLine)) {
+        const rem = stripCommentsAndCode(rawLine, detCommentState);
+        if (rem) foldDepth = applyDetailsTags(rem, foldDepth);
         j++;
-        break;
+        continue;
       }
-      if (isNeedsFold && innerDepth === 0) {
+      const cleanLine = stripCommentsAndCode(rawLine, detCommentState);
+      const nextDepth = applyDetailsTags(cleanLine, foldDepth);
+      if (nextDepth !== foldDepth || /^ {0,3}<\/?details(?:\s|\/?>|$)/i.test(cleanLine)) {
+        foldDepth = nextDepth;
+        inNeedsRun = false;
+        j++;
+        continue;
+      }
+      if (isNeedsFold && foldDepth === 1) {
+        const line = rawLine.trim();
         const cells = splitTableRow(line);
         if (cells && cells.length >= 2 && !isSeparatorRow(cells)) {
           const col0Plain = stripInlineMarkup(cells[0]);
