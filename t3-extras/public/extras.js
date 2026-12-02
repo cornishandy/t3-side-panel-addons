@@ -5051,7 +5051,8 @@
       for (const id of ["threadtitles", "onerow", "compact"]) {
         if (!checkOn(id)) continue;
         const matched = rows.filter(row => {
-          const title = row.querySelector(TITLE_SEL);
+          // Since 5465 a spacer can have flex-1 while the title has its own grow value.
+          const title = (id === "threadtitles" && row.querySelector('[data-sidebar-row] span.text-start.text-sm')) || row.querySelector(TITLE_SEL);
           if (!title) return false;
           const css = getComputedStyle(title);
           if (id === "threadtitles") return css.fontFamily.split(",")[0].trim().replace(/^["']|["']$/g, "") === ROLE.threadtitles.alias;

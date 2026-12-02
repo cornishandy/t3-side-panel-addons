@@ -1206,6 +1206,7 @@ html[data-t3x-fpaths] :is([data-message-role="assistant"] .chat-markdown .chat-m
 }
 /* thread titles */
 /* 4736 drops aria-hidden and thread-title-*; the row hook is stable. */
+html[data-t3x-fthreadtitles] [data-thread-item] [data-sidebar-row] span.text-start.text-sm,
 html[data-t3x-fthreadtitles] [data-thread-item] span.min-w-0.flex-1.text-start,
 html[data-t3x-fthreadtitles] [data-testid="sidebar-row-card"] span[data-testid^="thread-title-"],
 html[data-t3x-fthreadtitles] :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"]) span[aria-hidden].min-w-0.flex-1.text-start,
