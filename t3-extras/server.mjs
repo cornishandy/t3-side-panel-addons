@@ -319,38 +319,70 @@ function emptyUsage() {
   return { ...usageView(null, null), labs: [], error: null, failedAt: null };
 }
 
+const positiveMs = (raw, fallback) => {
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 100 ? n : fallback;
+};
+const HELPER_TIMEOUT_MS = positiveMs(process.env.T3X_HELPER_TIMEOUT_MS, 7_000);
+const USAGE_WAIT_MS = positiveMs(process.env.T3X_USAGE_WAIT_MS, 7_500);
+
+function runHelper(bin, args, { timeoutMs, maxBuffer }) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let child = null;
+    const done = (error, stdout = "") => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ error, stdout });
+    };
+    const timer = setTimeout(() => {
+      try { child?.kill("SIGTERM"); } catch {}
+      setTimeout(() => { try { child?.kill("SIGKILL"); } catch {} }, 250).unref();
+      const err = new Error("timed out");
+      err.code = "ETIMEDOUT";
+      done(err, "");
+    }, timeoutMs);
+    timer.unref();
+    child = execFile(bin, args, { maxBuffer }, (error, stdout) => {
+      done(error, stdout);
+    });
+  });
+}
+
+function helperErrorMessage(name, error) {
+  if (error?.code === "ETIMEDOUT") return `${name} timed out`;
+  return `${name} failed${error?.code ? ` (exit ${error.code})` : ""}`;
+}
+
 function refreshUsage() {
   if (!executableFile(LAB_USAGE)) {
     clearUsage();
     return inflight ?? Promise.resolve();
   }
   if (inflight) return inflight;
-  inflight = new Promise((resolve) => {
-    execFile(LAB_USAGE, ["--json", "--read-only"], { timeout: 60_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
-      const fetchedAt = Date.now();
-      // The tool disappeared while this run was in flight: drop the result, don't keep a stale view.
-      if (!executableFile(LAB_USAGE)) {
-        clearUsage();
-        inflight = null;
-        resolve();
-        return;
-      }
-      try {
-        if (error) throw error;
-        const raw = JSON.parse(stdout);
-        const roster = raw?.claude_hub ? readHubRoster() : [];
-        const view = usageView(raw, fetchedAt, { roster });
-        saveHubRoster(view.claudeHub, roster);
-        view.labs = labsFromView(view);
-        usage = { fetchedAt, view, error: null, failedAt: null };
-        logHistory(view, fetchedAt);
-      } catch {
-        // Keep the last good numbers (they carry their own age); report the failure.
-        usage = { ...usage, error: `lab-usage failed${error?.code ? ` (exit ${error.code})` : ""}`, failedAt: fetchedAt };
-      }
+  inflight = runHelper(LAB_USAGE, ["--json", "--read-only"], { timeoutMs: HELPER_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }).then(({ error, stdout }) => {
+    const fetchedAt = Date.now();
+    // The tool disappeared while this run was in flight: drop the result, don't keep a stale view.
+    if (!executableFile(LAB_USAGE)) {
+      clearUsage();
       inflight = null;
-      resolve();
-    });
+      return;
+    }
+    try {
+      if (error) throw error;
+      const raw = JSON.parse(stdout);
+      const roster = raw?.claude_hub ? readHubRoster() : [];
+      const view = usageView(raw, fetchedAt, { roster });
+      saveHubRoster(view.claudeHub, roster);
+      view.labs = labsFromView(view);
+      usage = { fetchedAt, view, error: null, failedAt: null };
+      logHistory(view, fetchedAt);
+    } catch {
+      // Keep the last good numbers (they carry their own age); report the failure.
+      usage = { ...usage, error: helperErrorMessage("lab-usage", error), failedAt: fetchedAt };
+    }
+    inflight = null;
   });
   return inflight;
 }
@@ -361,30 +393,27 @@ function refreshAgUsage() {
     return agInflight ?? Promise.resolve();
   }
   if (agInflight) return agInflight;
-  agInflight = new Promise((resolve) => {
-    execFile(ANTIGRAVITY_USAGE, ["--json", "--read-only"], { timeout: 20_000, maxBuffer: 1024 * 1024 }, (error, stdout) => {
-      const fetchedAt = Date.now();
-      if (!executableFile(ANTIGRAVITY_USAGE)) {
-        clearAgUsage();
-        agInflight = null;
-        resolve();
-        return;
-      }
-      try {
-        const view = antigravityView(JSON.parse(stdout), fetchedAt);
-        const labs = antigravityLabsFromView(view);
-        if (!error && (view.disabled || labs.length > 0)) {
-          agUsage = { fetchedAt, view, error: null, failedAt: null };
-          if (labs.length > 0) logHistory(labs, fetchedAt);
-        } else {
-          agUsage = { ...agUsage, error: view.error || `antigravity-usage failed${error?.code ? ` (exit ${error.code})` : ""}`, failedAt: fetchedAt };
-        }
-      } catch {
-        agUsage = { ...agUsage, error: `antigravity-usage failed${error?.code ? ` (exit ${error.code})` : ""}`, failedAt: fetchedAt };
-      }
+  agInflight = runHelper(ANTIGRAVITY_USAGE, ["--json", "--read-only"], { timeoutMs: HELPER_TIMEOUT_MS, maxBuffer: 1024 * 1024 }).then(({ error, stdout }) => {
+    const fetchedAt = Date.now();
+    if (!executableFile(ANTIGRAVITY_USAGE)) {
+      clearAgUsage();
       agInflight = null;
-      resolve();
-    });
+      return;
+    }
+    try {
+      if (error?.code === "ETIMEDOUT") throw error;
+      const view = antigravityView(JSON.parse(stdout), fetchedAt);
+      const labs = antigravityLabsFromView(view);
+      if (!error && (view.disabled || labs.length > 0)) {
+        agUsage = { fetchedAt, view, error: null, failedAt: null };
+        if (labs.length > 0) logHistory(labs, fetchedAt);
+      } else {
+        agUsage = { ...agUsage, error: view.error || helperErrorMessage("antigravity-usage", error), failedAt: fetchedAt };
+      }
+    } catch {
+      agUsage = { ...agUsage, error: helperErrorMessage("antigravity-usage", error), failedAt: fetchedAt };
+    }
+    agInflight = null;
   });
   return agInflight;
 }
@@ -395,30 +424,27 @@ function refreshGrokUsage() {
     return grokInflight ?? Promise.resolve();
   }
   if (grokInflight) return grokInflight;
-  grokInflight = new Promise((resolve) => {
-    execFile(GROK_USAGE, ["--json", "--read-only"], { timeout: 20_000, maxBuffer: 1024 * 1024 }, (error, stdout) => {
-      const fetchedAt = Date.now();
-      if (!executableFile(GROK_USAGE)) {
-        clearGrokUsage();
-        grokInflight = null;
-        resolve();
-        return;
-      }
-      try {
-        const view = grokView(JSON.parse(stdout), fetchedAt);
-        const labs = grokLabsFromView(view);
-        if (!error && (view.disabled || labs.length > 0)) {
-          grokUsage = { fetchedAt, view, error: null, failedAt: null };
-          if (labs.length > 0) logHistory(labs, fetchedAt);
-        } else {
-          grokUsage = { ...grokUsage, error: view.error || `grok-usage failed${error?.code ? ` (exit ${error.code})` : ""}`, failedAt: fetchedAt };
-        }
-      } catch {
-        grokUsage = { ...grokUsage, error: `grok-usage failed${error?.code ? ` (exit ${error.code})` : ""}`, failedAt: fetchedAt };
-      }
+  grokInflight = runHelper(GROK_USAGE, ["--json", "--read-only"], { timeoutMs: HELPER_TIMEOUT_MS, maxBuffer: 1024 * 1024 }).then(({ error, stdout }) => {
+    const fetchedAt = Date.now();
+    if (!executableFile(GROK_USAGE)) {
+      clearGrokUsage();
       grokInflight = null;
-      resolve();
-    });
+      return;
+    }
+    try {
+      if (error?.code === "ETIMEDOUT") throw error;
+      const view = grokView(JSON.parse(stdout), fetchedAt);
+      const labs = grokLabsFromView(view);
+      if (!error && (view.disabled || labs.length > 0)) {
+        grokUsage = { fetchedAt, view, error: null, failedAt: null };
+        if (labs.length > 0) logHistory(labs, fetchedAt);
+      } else {
+        grokUsage = { ...grokUsage, error: view.error || helperErrorMessage("grok-usage", error), failedAt: fetchedAt };
+      }
+    } catch {
+      grokUsage = { ...grokUsage, error: helperErrorMessage("grok-usage", error), failedAt: fetchedAt };
+    }
+    grokInflight = null;
   });
   return grokInflight;
 }
@@ -509,7 +535,8 @@ async function usageFor(fresh, tools = currentTools()) {
     if (last === 0 || (fresh && now - last >= FRESH_FLOOR_MS)) waits.push(refreshGrokUsage());
   }
   if (waits.length) {
-    await Promise.race([Promise.all(waits), new Promise((r) => setTimeout(r, 15_000))]);
+    const waitMs = fresh ? Math.max(USAGE_WAIT_MS, Math.min(14_000, HELPER_TIMEOUT_MS + 500)) : USAGE_WAIT_MS;
+    await Promise.race([Promise.all(waits), new Promise((r) => setTimeout(r, waitMs))]);
   }
   const hasLu = executableFile(LAB_USAGE);
   const hasAg = executableFile(ANTIGRAVITY_USAGE);

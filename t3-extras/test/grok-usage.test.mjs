@@ -427,3 +427,49 @@ test("repeated /state and /state?fresh=1 after cold-start 401 respect the refres
   await Promise.all([1, 2, 3].map(() => srv.get("/state?fresh=1", { Origin: "t3code://app" })));
   assert.equal(srv.runs(srv.files.grokRuns), 1, "401 failure must respect FRESH_FLOOR_MS");
 });
+
+test("a slow grok-usage helper times out under the 10s ordinary poll deadline while all four healthy readings succeed", async (t) => {
+  const srv = await startServer({ floorMs: 30_000, hasLu: true, hasAg: true, hasGrok: true });
+  t.after(() => srv.child.kill());
+
+  fs.writeFileSync(srv.files.grokBin, "#!/bin/sh\nsleep 11\nexit 1\n", { mode: 0o755 });
+  const t0 = Date.now();
+  const res = await srv.get("/state", { Origin: "t3code://app" });
+  const elapsed = Date.now() - t0;
+
+  assert.equal(res.status, 200);
+  assert.ok(elapsed < 9_500, `cold /state took ${elapsed}ms, must finish well under the 10s client poll deadline`);
+  const st = JSON.parse(res.body);
+  assert.deepEqual(st.usage.labs.map((l) => l.id).sort(), ["agclaude", "claude", "codex", "gemini"]);
+  assert.equal(st.usage.error, null);
+  assert.equal(st.usage.failedAt, null);
+  assert.equal(st.usage.antigravityError, null);
+  assert.equal(st.usage.antigravityFailedAt, null);
+  assert.match(st.usage.grokError || "", /timed out/);
+  assert.ok(st.usage.grokFailedAt > 0);
+
+  // Panel rendering: all four healthy sources render fresh; only Grok reports failure
+  assert.equal(C.labFailure(st, null), null);
+  assert.equal(C.antigravityFailure(st, null), null);
+  assert.equal(C.grokFailure(st, null), st.usage.grokFailedAt);
+  const t3Retired = C.labsFromT3(C.projectT3Config({
+    schemaVersion: 1,
+    environmentId: ENV_ID,
+    config: {
+      providers: [
+        { instanceId: "antigravity", driver: "antigravity", enabled: true },
+        { instanceId: "grok", driver: "grok", enabled: false, status: "disabled", message: "The legacy Grok Build ACP integration was retired. You can read existing threads and start new work with Grok Build." },
+      ],
+    },
+  }, ENV_ID), Date.now());
+  const vs = C.views(
+    C.mergeLabs(t3Retired, C.labsForMerge(st)),
+    Date.now(),
+    { labUsage: C.labFailure(st, null), antigravity: C.antigravityFailure(st, null), grok: C.grokFailure(st, null), t3: null },
+  );
+  for (const id of ["claude", "codex", "gemini", "agclaude"]) {
+    const v = vs.find((x) => x.id === id);
+    assert.equal(v.hasData, true, `${id} should have data`);
+    assert.equal(v.stale, false, `${id} should be fresh`);
+  }
+});

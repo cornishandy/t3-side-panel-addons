@@ -120,7 +120,6 @@ function scanIncrementalEvents(db, sinceSeq, prevThreadSv = null, prevLiveCardMa
                           )
                           ELSE payload_json END
                 WHEN event_type = 'turn-item.updated'
-                     AND (instr(payload_json, 'assistant_message') > 0 OR instr(payload_json, '\\u') > 0)
                      AND json_valid(payload_json)
                      AND json_extract(payload_json, '$.type') = 'assistant_message'
                 THEN payload_json
@@ -298,8 +297,8 @@ function scanIncrementalEvents(db, sinceSeq, prevThreadSv = null, prevLiveCardMa
       incomplete = false;
       break;
     }
-    if (dt <= 4 && incLim < 256) incLim = Math.min(256, incLim * 2);
-    else if (dt > 15 && incLim > 4) incLim = Math.max(4, Math.floor(incLim / 2));
+    if (dt <= 1.5 && incLim < 128) incLim = Math.min(128, incLim * 2);
+    else if (dt > 12 && incLim > 4) incLim = Math.max(4, Math.floor(incLim / 2));
     if (totalRows >= rowCap || (stopAt > 0 && Date.now() >= stopAt)) {
       incomplete = nextSeq < dbMaxSeq;
       break;
@@ -529,20 +528,21 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
     // footer pre-filter (`|` + `settle`/`\u`) so huge non-footer reply histories never copy megabytes into V8
     // and always stay strictly within tight poll deadlines (<= 160 ms).
     const stmtAsstMsgsChunk = db.prepare(`
-      SELECT message_id, thread_id, run_id, node_id, role, created_at, updated_at,
-             CASE WHEN (instr(payload_json, '|') > 0 OR instr(payload_json, '\\u007c') > 0 OR instr(payload_json, '\\u007C') > 0)
-                       AND (payload_json LIKE '%settle-yes%'
-                            OR payload_json LIKE '%settle-no%'
-                            OR (payload_json LIKE '%safe%' AND payload_json LIKE '%settle%')
-                            OR (payload_json LIKE '%don%' AND payload_json LIKE '%settle%')
-                            OR instr(payload_json, '\\u') > 0)
-                  THEN json_extract(payload_json, '$.text')
+      SELECT m.message_id, m.thread_id, m.run_id, m.node_id, m.role, m.created_at, m.updated_at,
+             CASE WHEN (m.payload_json LIKE '%|%' OR m.payload_json LIKE '%\\u007c%')
+                       AND (m.payload_json LIKE '%settle%' OR m.payload_json LIKE '%\\u%')
+                  THEN json_extract(m.payload_json, '$.text')
                   ELSE NULL END AS text
-      FROM orchestration_v2_projection_messages
-      WHERE thread_id = ? AND role = 'assistant' AND run_id IS NOT NULL
-        AND (created_at, message_id) > (?, ?)
-      ORDER BY created_at ASC, message_id ASC
-      LIMIT ?
+      FROM (
+        SELECT message_id
+        FROM orchestration_v2_projection_messages
+        WHERE thread_id = ? AND role = 'assistant' AND run_id IS NOT NULL
+          AND (created_at, message_id) > (?, ?)
+        ORDER BY created_at ASC, message_id ASC
+        LIMIT ?
+      ) sub
+      JOIN orchestration_v2_projection_messages m ON m.message_id = sub.message_id
+      ORDER BY m.created_at ASC, m.message_id ASC
     `);
     const stmtTurnItems = db.prepare(`
       SELECT thread_id, run_id, node_id, ordinal, type,
@@ -575,7 +575,6 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
                   WHEN event_type IN ('run.updated', 'message.updated')
                        OR (
                          event_type = 'turn-item.updated'
-                         AND (instr(payload_json, 'assistant_message') > 0 OR instr(payload_json, '\\u') > 0)
                          AND json_valid(payload_json)
                          AND json_extract(payload_json, '$.type') = 'assistant_message'
                        )
@@ -903,8 +902,8 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
             asstDone = true;
             break;
           }
-          if (dt <= 3 && asstLim < 256) asstLim = Math.min(256, asstLim * 2);
-          else if (dt > 10 && asstLim > 2) asstLim = Math.max(2, Math.floor(asstLim / 2));
+          if (dt <= 1.5 && asstLim < 64) asstLim = Math.min(64, asstLim * 2);
+          else if (dt > 8 && asstLim > 2) asstLim = Math.max(2, Math.floor(asstLim / 2));
         }
       }
       if (asstYielded) continue;
@@ -1013,8 +1012,8 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
             streamDone = true;
             break;
           }
-          if (dt <= 4 && winLim < 128) winLim = Math.min(128, winLim * 2);
-          else if (dt > 15 && winLim > 4) winLim = Math.max(4, Math.floor(winLim / 2));
+          if (dt <= 1.5 && winLim < 128) winLim = Math.min(128, winLim * 2);
+          else if (dt > 12 && winLim > 4) winLim = Math.max(4, Math.floor(winLim / 2));
           if (Date.now() >= pollStopAt) {
             saveAsstCache(true);
             setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: false }, 16);
