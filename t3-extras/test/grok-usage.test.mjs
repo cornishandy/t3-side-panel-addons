@@ -133,13 +133,21 @@ test("extras.js requires positive retirement for grok-usage and keeps T3 authori
   assert.equal(grokRetired.lp.left, 99);
   assert.equal(grokRetired.stale, false);
 
-  // 2. Explicitly disabled grok (no retirement message) -> stays hidden
-  const disabledT3 = project([
-    { instanceId: "grok", driver: "grok", enabled: false, status: "disabled", message: "Grok is disabled in T3 Code settings." },
-  ]);
-  const grokDisabled = C.mergeLabs(disabledT3, grokLabs).find((l) => l.id === "grok");
-  assert.equal(grokDisabled.hasMeter, false);
-  assert.equal(grokDisabled.showUnknown, false);
+  // 2. Explicitly disabled grok (ordinary or negated retirement wording) -> stays hidden
+  for (const msg of [
+    "Grok is disabled in T3 Code settings.",
+    "Grok has not been retired.",
+    "The legacy Grok integration has not been retired.",
+    "Grok is disabled in settings (not retired).",
+    "Grok Build is disabled until you sign in. Legacy retirement notice dismissed.",
+  ]) {
+    const disabledT3 = project([
+      { instanceId: "grok", driver: "grok", enabled: false, status: "disabled", message: msg },
+    ]);
+    const grokDisabled = C.mergeLabs(disabledT3, grokLabs).find((l) => l.id === "grok");
+    assert.equal(grokDisabled.hasMeter, false, msg);
+    assert.equal(grokDisabled.showUnknown, false, msg);
+  }
 
   // 3. Missing grok provider in T3 config -> grok-usage NOT admitted
   const missingT3 = project([{ instanceId: "codex", driver: "codex", enabled: true }]);

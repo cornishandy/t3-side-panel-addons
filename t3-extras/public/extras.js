@@ -1092,7 +1092,9 @@
         lab: DRIVER_LAB[p.driver],
         canonical: p.instanceId === p.driver,
         enabled: p.enabled !== false,
-        retired: p.driver === "grok" && p.enabled === false && typeof p.message === "string" && /\bretired\b/i.test(p.message),
+        retired: p.driver === "grok" && p.enabled === false && typeof p.message === "string"
+          && /\blegacy\b[^.!?\n]*\b(?:was|is|has\s+been)\s+retired\b/i.test(p.message)
+          && !/\b(?:not|never|wasn't|isn't|hasn't)\s+(?:been\s+)?retired\b/i.test(p.message),
         limits: projectLimits(p.usageLimits),
       })),
     };
