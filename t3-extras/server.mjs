@@ -11,7 +11,7 @@
  *   GET /fonts/<file>               bundled fonts and their licences, allowlisted names only
  *   GET /font-catalog               the font pickers' list (fonts.json, public fields only)
  *   GET /font-about                 "About this font" records (font-about.json, public fields only)
- *   GET /state?thread=<id>[&fresh=1] usage snapshot + the thread's handover chain
+ *   GET /state?thread=<id>&env=<id>[&fresh=1] usage snapshot, Claude routing and the handover chain
  *   GET /history[?since=<ms>]       bounded usage history samples (usage-history.jsonl)
  *   GET /burn                       per-thread burn tiers (no titles, text or paths)
  *   GET /screen?...                 fixed-token break observations and first-view events
@@ -29,7 +29,10 @@ import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { PORT, guard, usageView, labsFromView, historySample, chainView, diagEntry, fontCatalogProjection, fontAboutProjection } from "./lib.mjs";
+import {
+  PORT, guard, normId, usageView, labsFromView, historySample, chainView, diagEntry,
+  fontCatalogProjection, fontAboutProjection, sanitizeHubRoster, claudeInstancesFromSettings,
+} from "./lib.mjs";
 import { createHistory } from "./history.mjs";
 import { createBurn } from "./burn.mjs";
 import { payloadVersion } from "./payload.mjs";
@@ -42,6 +45,8 @@ const HANDOVER_BIN = process.env.T3X_HANDOVER_BIN || path.join(os.homedir(), ".c
 const HANDOVER_STATE = process.env.T3X_HANDOVER_STATE || path.join(os.homedir(), ".local/share/handover/state.json");
 // T3's id for this Mac's environment: the add-ons offer handover only for threads that run here.
 const ENV_ID_FILE = process.env.T3X_ENV_ID_FILE || path.join(os.homedir(), ".t3/userdata/environment-id");
+const SETTINGS_FILE = process.env.T3X_SETTINGS || path.join(os.homedir(), ".t3/userdata/settings.json");
+const HUB_ROSTER_FILE = process.env.T3X_HUB_ROSTER || path.join(DIR, "hub-roster.json");
 const DIAG_LOG = path.join(DIR, "diag.log");
 const FONTS = JSON.parse(fs.readFileSync(path.join(DIR, "fonts.json"), "utf8"));
 const FONT_FILES = new Set(FONTS.files.map((f) => f.file));
@@ -59,7 +64,10 @@ const history = createHistory(HISTORY_FILE, { log });
 const SAMPLE_MAX_AGE_MS = 15 * 60_000; // only fresh readings go into the history
 
 // ---------- burn-rate tells: ticks every 30 s while T3 asks for them ----------
-const burn = createBurn({ log, home: process.env.T3X_HOME || undefined, statev2: process.env.T3X_STATEV2 || undefined });
+const burn = createBurn({
+  log, home: process.env.T3X_HOME || undefined, statev2: process.env.T3X_STATEV2 || undefined,
+  settings: process.env.T3X_SETTINGS || undefined,
+});
 const BURN_EVERY_MS = Number(process.env.T3X_BURN_EVERY_MS || 30_000);
 let burnAskedAt = 0;
 let burnTicking = null;
@@ -225,6 +233,50 @@ let usage = { fetchedAt: null, view: null, error: null };
 let inflight = null;
 let lastActive = 0;
 
+function readHubRoster() {
+  let fd;
+  try {
+    if (!fs.lstatSync(HUB_ROSTER_FILE).isFile()) return [];
+    fd = openPrivate(HUB_ROSTER_FILE, READ_ONLY);
+    const buf = Buffer.alloc(8193);
+    const bytesRead = fs.readSync(fd, buf, 0, 8193, 0);
+    if (bytesRead > 8192) return [];
+    return sanitizeHubRoster(JSON.parse(buf.toString("utf8", 0, bytesRead)));
+  } catch {
+    return [];
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+function saveHubRoster(hub, previous) {
+  if (!hub || hub.offline || hub.accounts.length === 0) return;
+  const accounts = sanitizeHubRoster(hub.accounts);
+  if (JSON.stringify(accounts) === JSON.stringify(previous)) return;
+  const tmp = `${HUB_ROSTER_FILE}.${crypto.randomUUID()}.tmp`;
+  let created = false;
+  try {
+    const existing = fs.lstatSync(HUB_ROSTER_FILE, { throwIfNoEntry: false });
+    if (existing && !existing.isFile()) return;
+    const fd = fs.openSync(tmp, "wx", 0o600);
+    created = true;
+    try {
+      fs.writeFileSync(fd, JSON.stringify({ accounts }));
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, HUB_ROSTER_FILE);
+    created = false;
+  } catch {
+    // A roster write failure must not discard the current usage reading.
+  } finally {
+    if (created) {
+      try { fs.unlinkSync(tmp); } catch {}
+    }
+  }
+}
+
 function executableFile(file) {
   try {
     const st = fs.statSync(file);
@@ -243,7 +295,7 @@ function clearUsage() {
 }
 
 function emptyUsage() {
-  return { fetchedAt: null, claude: { ok: false }, codex: { ok: false }, labs: [], error: null, failedAt: null };
+  return { ...usageView(null, null), labs: [], error: null, failedAt: null };
 }
 
 function refreshUsage() {
@@ -263,10 +315,13 @@ function refreshUsage() {
         return;
       }
       try {
-        const view = usageView(JSON.parse(stdout), fetchedAt);
+        const raw = JSON.parse(stdout);
+        const roster = raw?.claude_hub ? readHubRoster() : [];
+        const view = usageView(raw, fetchedAt, { roster });
+        saveHubRoster(view.claudeHub, roster);
         view.labs = labsFromView(view);
         usage = { fetchedAt, view, error: null, failedAt: null };
-        logHistory(view.labs, fetchedAt);
+        logHistory(view, fetchedAt);
       } catch {
         // Keep the last good numbers (they carry their own age); report the failure.
         usage = { ...usage, error: `lab-usage failed${error?.code ? ` (exit ${error.code})` : ""}`, failedAt: fetchedAt };
@@ -279,25 +334,44 @@ function refreshUsage() {
 }
 
 /** One sample per live lab/window, timed by when the lab measured it (not when we asked). */
-function logHistory(labs, at) {
+function logHistory(viewOrLabs, at) {
   try {
+    const view = Array.isArray(viewOrLabs) ? null : viewOrLabs;
+    const labs = Array.isArray(viewOrLabs) ? viewOrLabs : (view?.labs ?? []);
     const samples = [];
+    const loggedDirectScoped = new Set();
+    const fresh = (ts) => typeof ts === "number" && at - ts <= SAMPLE_MAX_AGE_MS;
+    function addWindows(id, windows) {
+      for (const w of windows) {
+        if (w.live && fresh(w.fetchedAt)) samples.push(historySample(id, w.role, w, w.fetchedAt));
+      }
+    }
+    function addScoped(id, scoped, ts, week) {
+      if (!fresh(ts)) return;
+      for (const s of scoped ?? []) {
+        const model = s.model.trim().toLowerCase();
+        if (id === "claude" && loggedDirectScoped.has(model)) continue;
+        const reading = week ? { usedPct: s.usedPct, resetsAt: week.resetsAt, lengthSec: week.lengthSec } : s;
+        const sample = historySample(id, `scoped:${model}`, reading, ts);
+        if (!sample) continue;
+        samples.push(sample);
+        if (id === "claude") loggedDirectScoped.add(model);
+      }
+    }
     for (const lab of labs) {
-      for (const w of lab.windows) {
-        const ts = w.fetchedAt;
-        if (!w.live || typeof ts !== "number" || at - ts > SAMPLE_MAX_AGE_MS) continue;
-        samples.push(historySample(lab.id, w.role, w, ts));
+      addWindows(lab.id, lab.windows);
+      if (lab.hubAccount) {
+        addScoped(lab.id, lab.verdict?.scoped, lab.usageFetchedAt);
+      } else {
+        const week = lab.windows.find((w) => w.role === "long");
+        if (week?.live) addScoped(lab.id, lab.verdict?.scoped, week.fetchedAt, week);
       }
-      // A per-model reading (Fable's own week) is logged as "<lab>:scoped:<model>", dated by the
-      // same lab-usage reading: its week's reset, length and time.
-      const week = lab.windows.find((w) => w.role === "long");
-      const ts = week?.fetchedAt;
-      if (!week?.live || typeof ts !== "number" || at - ts > SAMPLE_MAX_AGE_MS) continue;
-      for (const s of lab.verdict?.scoped ?? []) {
-        const model = String(s?.model ?? "").trim().toLowerCase();
-        if (!/^[a-z0-9]+$/.test(model)) continue;
-        samples.push(historySample(lab.id, `scoped:${model}`, { usedPct: s.usedPct, resetsAt: week.resetsAt, lengthSec: week.lengthSec }, ts));
-      }
+    }
+    const hub = view?.claudeHub;
+    const direct = hub && !hub.offline ? hub.accounts.find((a) => a.direct) : null;
+    if (direct) {
+      if (!view.claude?.ok) addWindows("claude", direct.windows);
+      addScoped("claude", direct.scoped, direct.usageDataAt);
     }
     history.append(samples.filter(Boolean));
   } catch (error) {
@@ -326,7 +400,7 @@ async function usageFor(fresh, tools = currentTools()) {
     clearUsage();
     return emptyUsage();
   }
-  return { ...(usage.view ?? { fetchedAt: null, claude: { ok: false }, codex: { ok: false }, labs: [] }), error: usage.error, failedAt: usage.failedAt ?? null };
+  return { ...(usage.view ?? emptyUsage()), error: usage.error, failedAt: usage.failedAt ?? null };
 }
 
 // ---------- handover (read only) ----------
@@ -349,6 +423,41 @@ function localEnvironmentId() {
   } catch {
     return null;
   }
+}
+
+let settings = { key: null, config: claudeInstancesFromSettings(null) };
+function claudeConfig() {
+  try {
+    const fd = fs.openSync(SETTINGS_FILE, fs.constants.O_RDONLY);
+    try {
+      const st = fs.fstatSync(fd);
+      const key = `${st.mtimeMs}:${st.ctimeMs}:${st.size}:${st.ino}`;
+      if (key !== settings.key) {
+        settings = { key, config: claudeInstancesFromSettings(JSON.parse(fs.readFileSync(fd, "utf8"))) };
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    settings = { key: null, config: claudeInstancesFromSettings(null) };
+  }
+  return settings.config;
+}
+
+async function claudeRouting(thread, environment, localEnvironment) {
+  const localEnvNorm = normId(localEnvironment);
+  const reqEnvNorm = normId(environment);
+  const local = Boolean(localEnvNorm) && Boolean(reqEnvNorm) && reqEnvNorm === localEnvNorm;
+  const lookup = local && thread && thread.length <= 300 && normId(thread);
+  const provider = lookup ? await burn.lookupThreadProvider(thread) : null;
+  const { byId, known, anyEnabled, hasDirectEnabled, allHub } = claudeConfig();
+  const direct = known && provider?.driver === "claudeAgent" && byId[provider.instanceId]?.usesHub === false;
+  return {
+    claudeRoute: direct ? "direct" : "hub",
+    claudeRouteFor: lookup ? thread : null,
+    claudeRouteEnv: local ? localEnvironment : null,
+    claudeInstances: { known, anyEnabled, hasDirectEnabled, allHub },
+  };
 }
 
 // Loaded on the first /grouping request, and only when grouping.mjs sits beside this file.
@@ -504,14 +613,17 @@ export function handler(req, res) {
     lastActive = Date.now();
     const fresh = url.searchParams.get("fresh") === "1";
     const tools = currentTools();
-    return usageFor(fresh, tools).then((u) => {
+    const thread = url.searchParams.get("thread");
+    const localEnvironment = localEnvironmentId();
+    const routing = claudeRouting(thread, url.searchParams.get("env"), localEnvironment);
+    return Promise.all([usageFor(fresh, tools), routing]).then(([u, claude]) => {
       const st = tools.handover ? handoverState() : null;
-      const thread = url.searchParams.get("thread");
       send(res, 200, JSON.stringify({
         ...checkState(),
         screen: screenResults().filter(x => x.version === currentFiles().version),
         now: Date.now(),
-        localEnvironmentId: localEnvironmentId(),
+        localEnvironmentId: localEnvironment,
+        ...claude,
         usage: u,
         tools,
         handover: { mode: typeof st?.mode === "string" ? st.mode : null, chain: thread ? chainView(st, thread) : null },
@@ -545,7 +657,10 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(file
   setInterval(() => history.compact(), 6 * 3600_000).unref();
   setTimeout(() => burn.recalibrate(), 5_000).unref(); // then every 6 h
   setInterval(() => burn.recalibrate(), 6 * 3600_000).unref();
-  server.listen(LISTEN_PORT, "127.0.0.1", () => log(`t3-extras listening on 127.0.0.1:${LISTEN_PORT}`));
+  server.listen(LISTEN_PORT, "127.0.0.1", () => {
+    const { address, port } = server.address();
+    log(`t3-extras listening on ${address}:${port}`);
+  });
   server.on("error", (error) => {
     log(`listen failed: ${error.message}`);
     process.exit(1);

@@ -25,6 +25,68 @@ export function guard(headers, port = PORT) {
 
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const pct = (v) => (num(v) === null ? null : Math.max(0, Math.min(100, v)));
+const bool = (v) => (typeof v === "boolean" ? v : null);
+const epochMs = (v) => (num(v) === null ? null : num(v * 1000));
+const dataTime = (at, ageMin) => (ageMin === null ? null : num(at - ageMin * 60_000));
+const list = (v) => (Array.isArray(v) ? v : []);
+
+export const HUB_STATUSES = new Set(["active", "ok", "error", "disabled", "cooling", "unavailable"]);
+export const HUB_SCOPED_MODELS = Object.freeze({ fable: "Fable", opus: "Opus", sonnet: "Sonnet" });
+const SAFE_HUB_ID = /^[a-z0-9][a-z0-9-]{0,23}$/;
+const SAFE_HUB_LABEL = /^[A-Za-z0-9][A-Za-z0-9 -]{0,23}$/;
+const MAX_HUB_ACCOUNTS = 16;
+export const sanitizeHubId = (v, fallback) => (typeof v === "string" && SAFE_HUB_ID.test(v) ? v : fallback);
+export const sanitizeHubLabel = (v, fallback) => (typeof v === "string" && SAFE_HUB_LABEL.test(v) ? v : fallback);
+
+function hubIdentity(a, idx) {
+  return {
+    id: sanitizeHubId(a.id, `account-${idx + 1}`),
+    label: sanitizeHubLabel(a.label, `Account ${idx + 1}`),
+    direct: Boolean(a.direct),
+  };
+}
+
+export function sanitizeHubRoster(raw) {
+  const byId = new Map();
+  for (const [idx, a] of list(Array.isArray(raw) ? raw : raw?.accounts).entries()) {
+    if (!a || typeof a !== "object" || Array.isArray(a)) continue;
+    const entry = hubIdentity(a, idx);
+    if (!byId.has(entry.id)) byId.set(entry.id, entry);
+    if (byId.size === MAX_HUB_ACCOUNTS) break;
+  }
+  return [...byId.values()];
+}
+
+export function plainObject(v) {
+  if (!v || typeof v !== "object") return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+export function claudeInstancesFromSettings(settings) {
+  const known = plainObject(settings);
+  const instances = known && plainObject(settings.providerInstances) ? settings.providerInstances : {};
+  const byId = Object.create(null);
+  if (!Object.hasOwn(instances, "claudeAgent")) {
+    byId.claudeAgent = { driver: "claudeAgent", enabled: true, usesHub: false, customHome: false };
+  }
+  for (const [id, entry] of Object.entries(instances)) {
+    if (!plainObject(entry) || entry.driver !== "claudeAgent") continue;
+    const config = plainObject(entry.config) ? entry.config : null;
+    const launchArgs = config?.launchArgs ?? entry.launchArgs;
+    const homePath = config?.homePath ?? entry.homePath;
+    const args = typeof launchArgs === "string" ? [launchArgs] : list(launchArgs);
+    byId[id] = {
+      driver: "claudeAgent",
+      enabled: entry.enabled !== false,
+      usesHub: args.some((arg) => typeof arg === "string" && arg.includes("claude-hub/settings.json")),
+      customHome: typeof homePath === "string" && homePath.trim() !== "",
+    };
+  }
+  const enabled = Object.values(byId).filter((instance) => instance.enabled);
+  const hasDirectEnabled = enabled.some((instance) => !instance.usesHub);
+  return { known, anyEnabled: enabled.length > 0, hasDirectEnabled, allHub: !hasDirectEnabled, byId };
+}
 
 // Claude's plan has had no 5-hour window since 13 Nov 2026 (lab-usage lists the week alone); the
 // name stays so a reading that lists one is still drawn.
@@ -34,14 +96,17 @@ const CODEX_WINDOW_NAMES = { "5-hour": ["x5h", "Codex 5-hour"], weekly: ["xwk", 
 function windowView(w, names, fallbackPrefix, now) {
   // Not capped at 100: a reading past the limit keeps its overage (the drawing clamps it).
   const used = num(w?.used) === null ? null : Math.max(0, w.used);
-  const [id, name] = names[w?.name] ?? [`${fallbackPrefix}-${String(w?.name ?? "window")}`, `${fallbackPrefix} ${w?.name ?? "window"}`];
+  const rawName = typeof w?.name === "string" ? w.name : null;
+  const [id, name] = Object.hasOwn(names, rawName)
+    ? names[rawName]
+    : [`${fallbackPrefix}-${rawName ?? "window"}`, `${fallbackPrefix} ${rawName ?? "window"}`];
   const mins = num(w?.mins);
   return {
     id,
     name,
     usedPct: used,
     leftPct: used === null ? null : Math.max(0, 100 - used),
-    resetsAt: num(w?.resets_at) === null ? null : w.resets_at * 1000,
+    resetsAt: epochMs(w?.resets_at),
     lengthSec: mins !== null && mins > 0 ? mins * 60 : null,
     // lab-usage's projection is the % used AT the reset, worked out at `projectionAt` from
     // `projectionUsed` (its own reading; it allows for manual Codex resets).
@@ -51,19 +116,85 @@ function windowView(w, names, fallbackPrefix, now) {
   };
 }
 
+function hubView(h, now, roster) {
+  if (!plainObject(h)) return null;
+  const offline = Boolean(h.error);
+  const checkedAt = epochMs(h.checked_at) ?? now;
+  const entries = list(h.accounts).flatMap((a, idx) => (plainObject(a) ? [{ a, idx }] : []));
+  entries.sort((x, y) => Number(Boolean(y.a.direct)) - Number(Boolean(x.a.direct)));
+  const accounts = entries.slice(0, MAX_HUB_ACCOUNTS).map(({ a, idx }) => {
+    const identity = hubIdentity(a, idx);
+    const ageMin = num(a.age_min);
+    const dataAt = dataTime(checkedAt, ageMin);
+    const usageAgeMin = num(a.usage_age_min);
+    const fableResetsAt = epochMs(a.fable_resets_at);
+    const windows = list(a.windows)
+      .filter((w) => typeof w?.name === "string" && Object.hasOwn(CLAUDE_WINDOW_NAMES, w.name))
+      .map((w) => {
+        const window = windowView(w, CLAUDE_WINDOW_NAMES, identity.label, checkedAt);
+        return { ...labWindow(window, dataAt, !offline), name: window.name, leftPct: window.leftPct };
+      });
+    const scoped = list(a.scoped).flatMap((s) => {
+      if (typeof s?.model !== "string") return [];
+      const key = s.model.trim().toLowerCase();
+      if (!Object.hasOwn(HUB_SCOPED_MODELS, key)) return [];
+      return [{
+        model: HUB_SCOPED_MODELS[key],
+        usedPct: pct(s.used),
+        resetsAt: epochMs(s.resets_at) ?? (key === "fable" ? fableResetsAt : null),
+      }];
+    });
+    return {
+      ...identity,
+      disabled: Boolean(a.disabled),
+      status: HUB_STATUSES.has(a.status) ? a.status : null,
+      unavailable: Boolean(a.unavailable),
+      cooling: Boolean(a.cooling),
+      cooldownUntil: epochMs(a.cooldown_until),
+      fableCooling: Boolean(a.fable_cooling),
+      fableCooldownUntil: epochMs(a.fable_cooldown_until),
+      source: a.source === "usage-api" || a.source === "headers" ? a.source : null,
+      ageMin,
+      dataAt,
+      usageAgeMin,
+      usageDataAt: dataTime(checkedAt, usageAgeMin),
+      hasRoomField: Object.hasOwn(a, "room"),
+      room: bool(a.room),
+      hasFableRoomField: Object.hasOwn(a, "fable_room"),
+      fableRoom: bool(a.fable_room),
+      fableResetsAt,
+      windows,
+      scoped,
+    };
+  });
+  return {
+    offline,
+    checkedAt,
+    ageMin: num(h.age_min),
+    room: bool(h.room),
+    fableRoom: bool(h.fable_room),
+    accounts,
+    roster: offline && accounts.length === 0 ? sanitizeHubRoster(roster) : [],
+  };
+}
+
 /**
  * Trim `lab-usage --json --read-only` output into what the add-ons show. Unknown stays null
  * (shown as "—"), never 0. fetchedAt is when lab-usage ran (ms); dataAt is how old each lab's
  * numbers really are.
  */
-export function usageView(raw, fetchedAt) {
-  const out = { fetchedAt, claude: { ok: false }, codex: { ok: false } };
+export function usageView(raw, fetchedAt, opts = {}) {
+  const out = { fetchedAt, claude: { ok: false }, codex: { ok: false }, claudeHub: null };
   if (!raw || typeof raw !== "object") return out;
-  const now = num(raw.now) === null ? fetchedAt : raw.now * 1000;
+  const now = epochMs(raw.now) ?? fetchedAt;
+  out.claudeHub = hubView(raw.claude_hub, now, opts.roster);
   const c = raw.claude;
   if (c && typeof c === "object" && !c.error && Array.isArray(c.windows)) {
     const conserve = c.conserve && typeof c.conserve === "object" ? c.conserve : {};
     const tier = num(conserve.tier);
+    const knownHubLabels = new Set([...(out.claudeHub?.accounts ?? []), ...(out.claudeHub?.roster ?? [])].map((a) => a.label));
+    const rawWithRoom = list(conserve.hub?.with_room);
+    const knownLabel = (label) => typeof label === "string" && knownHubLabels.has(label);
     out.claude = {
       ok: true,
       dataAt: num(c.age_min) === null ? null : now - c.age_min * 60000,
@@ -78,6 +209,11 @@ export function usageView(raw, fetchedAt) {
       // Percent used at which ordinary Fable work stops. Absent or not a number: no numeric stop.
       fableStop: num(conserve.fable_stop),
       conserveError: typeof conserve.error === "string" ? conserve.error : null,
+      hubPool: Boolean(conserve.hub_pool),
+      hubWithRoom: rawWithRoom.filter(knownLabel).slice(0, MAX_HUB_ACCOUNTS),
+      hubWithRoomUnmatched: rawWithRoom.some((label) => !knownLabel(label)),
+      hubWeekUsed: num(conserve.hub_week_used),
+      hubFableShare: num(conserve.hub_fable_share),
     };
   } else if (c && typeof c === "object") {
     out.claude = { ok: false, error: String(c.error ?? "unreadable") };
@@ -128,6 +264,60 @@ const LAB_BY_ID = Object.fromEntries(LAB_INFO.map((l) => [l.id, l]));
 const ROLE_BY_ID = { c5h: "short", cwk: "long", x5h: "short", xwk: "long" };
 const KIND_BY_ID = { c5h: "session", cwk: "weekly", x5h: "session", xwk: "weekly" };
 
+function labWindow(w, fetchedAt, live) {
+  return {
+    id: w.id,
+    role: ROLE_BY_ID[w.id] ?? "extra",
+    kind: KIND_BY_ID[w.id] ?? "other",
+    label: w.name,
+    usedPct: w.usedPct,
+    resetsAt: w.resetsAt,
+    lengthSec: w.lengthSec ?? null,
+    fetchedAt,
+    live,
+    projection: w.projection,
+    projectionAt: w.projectionAt ?? null,
+    projectionUsed: w.projectionUsed ?? null,
+  };
+}
+
+const hasLongMeter = (windows) => windows.some((w) => w.role === "long" && num(w.usedPct) !== null);
+
+function hubLabs(hub) {
+  const base = { colour: LAB_BY_ID.claude.colour, source: "lab-usage", hubAccount: true, carrierAt: hub.checkedAt };
+  const accountLab = (a) => ({ ...base, id: `claude-${a.id}`, name: `Claude ${a.label}`, shortName: a.label });
+  if (!hub.offline) {
+    return hub.accounts.filter((a) => !a.direct).map((a) => {
+      const { dataAt, usageDataAt, windows, scoped, ...metadata } = a;
+      return {
+        ...accountLab(a),
+        live: true,
+        fetchedAt: dataAt,
+        usageFetchedAt: usageDataAt,
+        windows,
+        hasMeter: hasLongMeter(windows),
+        hub: { ...metadata, offline: false },
+        verdict: { scoped, fableStop: null },
+      };
+    });
+  }
+  const entries = hub.accounts.length ? hub.accounts : hub.roster;
+  const offline = {
+    live: false, hubOffline: true, hasMeter: false, showUnknown: true, fetchedAt: null,
+    usageFetchedAt: null, windows: [], verdict: null,
+  };
+  if (entries.length === 0) {
+    return [{
+      ...base, ...offline, id: "claude-hub", name: "Claude hub", shortName: "Hub",
+      hubColdStart: true, noMeter: "offline", hub: { offline: true, coldStart: true },
+    }];
+  }
+  return entries.filter((a) => !a.direct).map((a) => ({
+    ...accountLab(a), ...offline, noMeter: "hub offline",
+    hub: { id: a.id, label: a.label, direct: false, offline: true },
+  }));
+}
+
 /**
  * lab-usage's Claude and Codex readings as generic labs:
  * {id, name, colour, source, live, fetchedAt, windows: [{id, role, kind, label, usedPct, resetsAt,
@@ -140,27 +330,18 @@ export function labsFromView(view) {
     const lab = view?.[id];
     if (!lab?.ok) continue;
     const live = id === "codex" ? lab.live !== false : true;
-    const windows = (lab.windows ?? []).map((w) => ({
-      id: w.id,
-      role: ROLE_BY_ID[w.id] ?? "extra",
-      kind: KIND_BY_ID[w.id] ?? "other",
-      label: w.name,
-      usedPct: w.usedPct,
-      resetsAt: w.resetsAt,
-      lengthSec: w.lengthSec ?? null,
-      fetchedAt: lab.dataAt ?? null,
-      live,
-      projection: w.projection,
-      projectionAt: w.projectionAt ?? null,
-      projectionUsed: w.projectionUsed ?? null,
-    }));
+    const windows = (lab.windows ?? []).map((w) => labWindow(w, lab.dataAt ?? null, live));
     const verdict = id === "claude"
-      ? { tier: lab.tier, tierName: lab.tierName, today: lab.today, stops: lab.stops, scoped: lab.scoped, fableStop: lab.fableStop }
+      ? {
+        tier: lab.tier, tierName: lab.tierName, today: lab.today, stops: lab.stops, scoped: lab.scoped, fableStop: lab.fableStop,
+        hubPool: lab.hubPool, hubWithRoom: lab.hubWithRoom, hubWithRoomUnmatched: lab.hubWithRoomUnmatched,
+      }
       : { gate: lab.gate, level: lab.level, challengeDay: lab.challengeDay, resetsAvailable: lab.resetsAvailable, resetsAtRisk: lab.resetsAtRisk, blocked: lab.blocked };
     // Per-model readings stay on verdict.scoped; they are not windows. The service logs each one
     // beside the long and short windows, as the series "<lab>:scoped:<model>" (server.mjs, logHistory).
-    out.push({ ...LAB_BY_ID[id], source: "lab-usage", live, fetchedAt: lab.dataAt ?? null, windows, verdict });
+    out.push({ ...LAB_BY_ID[id], source: "lab-usage", live, fetchedAt: lab.dataAt ?? null, windows, hasMeter: hasLongMeter(windows), verdict });
   }
+  if (view?.claudeHub) out.push(...hubLabs(view.claudeHub));
   return out;
 }
 
@@ -176,10 +357,14 @@ export const HISTORY = Object.freeze({
 });
 const SERIES_LABS = new Set(LAB_INFO.map((l) => l.id));
 
+export function isValidSeriesLab(lab) {
+  return SERIES_LABS.has(lab) || (typeof lab === "string" && lab !== "claude-hub" && /^claude-[a-z0-9][a-z0-9-]{0,23}$/.test(lab));
+}
+
 /** One history sample, or null if anything is off. series = "<lab>:<long|short>" or "<lab>:scoped:<model>". */
 export function historySample(lab, role, w, ts) {
   const scoped = typeof role === "string" && /^scoped:[a-z0-9]+$/.test(role);
-  if (!SERIES_LABS.has(lab) || (role !== "long" && role !== "short" && !scoped)) return null;
+  if (!isValidSeriesLab(lab) || (role !== "long" && role !== "short" && !scoped)) return null;
   const used = typeof w?.usedPct === "number" && Number.isFinite(w.usedPct) ? Math.round(w.usedPct * 100) / 100 : null;
   if (used === null || used < 0 || used > 1000 || !Number.isFinite(ts)) return null;
   const resetsAt = typeof w?.resetsAt === "number" && Number.isFinite(w.resetsAt) ? Math.round(w.resetsAt) : null;

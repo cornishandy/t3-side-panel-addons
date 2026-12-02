@@ -49,6 +49,7 @@
 .t3x-b-tank { fill: var(--t3x-surface, var(--background)); stroke: currentColor; stroke-opacity: .8; stroke-width: 1.1; }
 .t3x-b-level.t3x-amber { fill: var(--warning); }
 .t3x-b-blocked { stroke: var(--destructive); stroke-width: 1.2; }
+.t3x-b-end { fill: var(--muted-foreground); }
 .t3x-b-zero { fill: var(--warning-foreground, var(--warning)); }
 .t3x-b-stop { stroke: currentColor; stroke-opacity: .75; stroke-width: 1.2; }
 .t3x-low { color: var(--warning-foreground, var(--warning)); }
@@ -68,6 +69,8 @@
 .t3x-hdr .t3x-pill { height: 26px; }
 .t3x-hdr-usage { gap: 7px; padding: 0 9px; color: var(--foreground); --t3x-surface: var(--background); }
 .t3x-glyph { display: inline-flex; align-items: center; }
+.t3x-glyph-hub + .t3x-glyph-hub { margin-left: -4px; }
+.t3x-meridiem { text-transform: lowercase; }
 .t3x-chain { color: var(--foreground); }
 /* Keep the thread title clear of the add-ons (T3 reserves 6rem for its own controls). */
 header[data-chat-header]:has([data-t3x="hdr"]) > div:not([data-workspace-titlebar-controls]) {
@@ -155,6 +158,11 @@ header[data-chat-header]:has([data-t3x="hdr"]) > div:not([data-workspace-titleba
 .t3x-fc-out { color: var(--warning-foreground, var(--warning)); }
 .t3x-fc-limit { color: var(--destructive); }
 .t3x-fc-stale, .t3x-fc-unavailable, .t3x-fc-none { color: var(--muted-foreground); font-weight: 500; }
+.t3x-hub-line { margin: 2px 0 10px; font-size: 13px; color: var(--popover-foreground, var(--foreground)); }
+.t3x-hub-tier { margin: -6px 0 10px; font-size: 12px; color: var(--muted-foreground); }
+.t3x-hub-tag, .t3x-hub-warn { font-weight: 400; text-transform: none; letter-spacing: normal; color: var(--muted-foreground); }
+.t3x-hub-warn, .t3x-fable-cool { font-weight: 500; color: var(--warning-foreground, var(--warning)); }
+.t3x-row-stale { opacity: .55; }
 .t3x-legend { margin: 6px 0 2px; color: var(--muted-foreground); font-size: 11.5px; line-height: 1.4; }
 .t3x-legend div + div { margin-top: 3px; }
 .t3x-swatch { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
