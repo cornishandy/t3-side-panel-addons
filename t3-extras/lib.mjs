@@ -92,6 +92,8 @@ export function claudeInstancesFromSettings(settings) {
 // name stays so a reading that lists one is still drawn.
 const CLAUDE_WINDOW_NAMES = { "5-hour": ["c5h", "Claude 5-hour"], week: ["cwk", "Claude week"] };
 const CODEX_WINDOW_NAMES = { "5-hour": ["x5h", "Codex 5-hour"], weekly: ["xwk", "Codex week"], week: ["xwk", "Codex week"] };
+const GEMINI_WINDOW_NAMES = { "5-hour": ["g5h", "Gemini 5-hour"], week: ["gwk", "Gemini week"], weekly: ["gwk", "Gemini week"], quota: ["gqt", "Gemini quota"] };
+const AGCLAUDE_WINDOW_NAMES = { "5-hour": ["a5h", "Claude AG 5-hour"], week: ["awk", "Claude AG week"], weekly: ["awk", "Claude AG week"], quota: ["aqt", "Claude AG quota"] };
 
 function windowView(w, names, fallbackPrefix, now) {
   // Not capped at 100: a reading past the limit keeps its overage (the drawing clamps it).
@@ -261,8 +263,68 @@ export const LAB_INFO = [
 ];
 const LAB_BY_ID = Object.fromEntries(LAB_INFO.map((l) => [l.id, l]));
 
-const ROLE_BY_ID = { c5h: "short", cwk: "long", x5h: "short", xwk: "long" };
-const KIND_BY_ID = { c5h: "session", cwk: "weekly", x5h: "session", xwk: "weekly" };
+const ROLE_BY_ID = { c5h: "short", cwk: "long", x5h: "short", xwk: "long", g5h: "short", gwk: "long", gqt: "long", a5h: "short", awk: "long", aqt: "long" };
+const KIND_BY_ID = { c5h: "session", cwk: "weekly", x5h: "session", xwk: "weekly", g5h: "session", gwk: "weekly", gqt: "other", a5h: "session", awk: "weekly", aqt: "other" };
+
+function antigravityLabView(rawLab, names, prefix, now) {
+  if (!rawLab || typeof rawLab !== "object" || rawLab.error || !Array.isArray(rawLab.windows)) {
+    return rawLab && typeof rawLab === "object"
+      ? { ok: false, error: typeof rawLab.error === "string" ? rawLab.error.slice(0, 200) : "unreadable" }
+      : { ok: false };
+  }
+  const checkedAt = num(rawLab.checked_at) !== null ? rawLab.checked_at * 1000 : null;
+  const ageMin = num(rawLab.age_min);
+  const dataAt = checkedAt ?? (ageMin !== null ? now - ageMin * 60_000 : now);
+  return {
+    ok: true,
+    live: rawLab.stale !== true,
+    dataAt,
+    windows: rawLab.windows.map((w) => windowView(w, names, prefix, dataAt)),
+  };
+}
+
+/** Trim `antigravity-usage --json --read-only` output into Gemini and Claude AG lab readings. */
+export function antigravityView(raw, fetchedAt) {
+  const out = { fetchedAt, disabled: false, gemini: { ok: false }, agclaude: { ok: false }, error: null };
+  if (!raw || typeof raw !== "object") return out;
+  const now = num(raw.checked_at) !== null ? raw.checked_at * 1000 : (num(raw.now) !== null ? raw.now * 1000 : fetchedAt);
+  out.disabled = raw.disabled === true;
+  out.error = typeof raw.error === "string" ? raw.error.slice(0, 200) : null;
+  if (out.disabled) return out;
+  out.gemini = antigravityLabView(raw.gemini, GEMINI_WINDOW_NAMES, "Gemini", now);
+  out.agclaude = antigravityLabView(raw.agclaude, AGCLAUDE_WINDOW_NAMES, "Claude AG", now);
+  return out;
+}
+
+/** Antigravity helper's Gemini and Claude AG readings as generic labs. */
+export function antigravityLabsFromView(view) {
+  if (!view || view.disabled) return [];
+  const out = [];
+  for (const [id, weekId, quotaId] of [["gemini", "gwk", "gqt"], ["agclaude", "awk", "aqt"]]) {
+    const lab = view[id];
+    if (!lab?.ok) continue;
+    const live = lab.live !== false;
+    const hasWeek = (lab.windows ?? []).some((w) => w.id === weekId && num(w.usedPct) !== null);
+    const windows = (lab.windows ?? []).map((w) => ({
+      id: w.id,
+      role: w.id === quotaId && hasWeek ? "extra" : (ROLE_BY_ID[w.id] ?? "extra"),
+      kind: KIND_BY_ID[w.id] ?? "other",
+      label: w.name,
+      usedPct: w.usedPct,
+      resetsAt: w.resetsAt,
+      lengthSec: w.lengthSec ?? null,
+      fetchedAt: lab.dataAt ?? null,
+      live,
+      projection: w.projection,
+      projectionAt: w.projectionAt ?? null,
+      projectionUsed: w.projectionUsed ?? null,
+    }));
+    const hasMeter = windows.some((w) => w.role === "long" && num(w.usedPct) !== null);
+    if (!hasMeter) continue;
+    out.push({ ...LAB_BY_ID[id], source: "antigravity-usage", live, fetchedAt: lab.dataAt ?? null, windows, hasMeter, verdict: null });
+  }
+  return out;
+}
 
 function labWindow(w, fetchedAt, live) {
   return {

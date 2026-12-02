@@ -1384,11 +1384,11 @@
     return { scoped, scopedNoReading, barScoped, fable };
   }
 
-  /** What every place shows for one lab. fails: {labUsage, t3} = when that source last failed. */
+  /** What every place shows for one lab. fails: {labUsage, antigravity, t3} = when that source last failed. */
   function labView(lab, now, fails = {}) {
     if (!lab?.hasMeter) {
       const age = known(lab?.fetchedAt) ? now - lab.fetchedAt : null;
-      const failed = lab?.source === "t3" ? fails.t3 : fails.labUsage;
+      const failed = lab?.source === "t3" ? fails.t3 : lab?.source === "antigravity-usage" ? fails.antigravity : fails.labUsage;
       const limit = lab?.hubFigures ? HUB_STALE_MS : lab?.source === "t3" ? T3_STALE_MS : STALE_MS;
       return { ...lab, hasData: false, minLeft: null, age,
         headersOnly: lab?.hub?.source === "headers" && !(lab.verdict?.scoped?.length || lab.windows?.some((w) => scopedModelOf(w.id))),
@@ -1401,7 +1401,7 @@
     const lp = paceOf(long, now);
     if (!lp) return { ...lab, hasData: false };
     const age = known(lab.fetchedAt) ? now - lab.fetchedAt : null;
-    const failed = lab.source === "t3" ? fails.t3 : fails.labUsage;
+    const failed = lab.source === "t3" ? fails.t3 : lab.source === "antigravity-usage" ? fails.antigravity : fails.labUsage;
     const limit = lab.hubFigures ? HUB_STALE_MS : lab.source === "t3" ? T3_STALE_MS : STALE_MS;
     const stale = age === null || age > limit || Boolean(failed) || lab.live === false || Boolean(lab.hubFigures && lab.hubStatusStale);
     // T3's rule: once Claude's week or Codex's weekly limit is used up, a 5-hour window shows
@@ -3252,15 +3252,27 @@
     const fails = [known(u.failedAt) && u.failedAt >= (u.fetchedAt ?? 0) ? u.failedAt : null, transportFailedAt].filter(known);
     return fails.length ? Math.min(...fails) : null;
   }
+  /** When the service's antigravity-usage numbers count as failed. */
+  function antigravityUsageFailedSince(usage, transportFailedAt) {
+    const u = usage && typeof usage === "object" ? usage : {};
+    const fails = [known(u.antigravityFailedAt) && u.antigravityFailedAt >= (u.antigravityFetchedAt ?? 0) ? u.antigravityFailedAt : null, transportFailedAt].filter(known);
+    return fails.length ? Math.min(...fails) : null;
+  }
 
   /** Missing `tools` means both tools are present, so older mocked /state keeps its behaviour. */
   function toolGates(state) {
     const tools = state && typeof state === "object" ? state.tools : undefined;
-    if (!tools || typeof tools !== "object") return { labUsage: true, handover: true };
-    return { labUsage: tools.labUsage !== false, handover: tools.handover !== false };
+    if (!tools || typeof tools !== "object") return { labUsage: true, handover: true, antigravityUsage: true };
+    return { labUsage: tools.labUsage !== false, handover: tools.handover !== false, antigravityUsage: tools.antigravityUsage === true };
   }
   function labsForMerge(state) {
-    return toolGates(state).labUsage ? (state?.usage?.labs ?? null) : null;
+    const gates = toolGates(state);
+    const labs = state?.usage?.labs;
+    if (!Array.isArray(labs)) return null;
+    if (gates.labUsage && gates.antigravityUsage) return labs;
+    if (!gates.labUsage && !gates.antigravityUsage) return null;
+    const kept = labs.filter((l) => (l?.source === "antigravity-usage" ? gates.antigravityUsage : gates.labUsage));
+    return kept.length ? kept : null;
   }
   /** No lab-usage failure when that tool is absent. Transport failure is reported on its own. */
   function labFailure(state, transportFailedAt) {
@@ -3274,6 +3286,10 @@
       && st.claudeRouteFor === sent.threadId && normId(st.claudeRouteEnv) === env ? "direct" : "hub";
   }
 
+  function antigravityFailure(state, transportFailedAt) {
+    if (!toolGates(state).antigravityUsage) return null;
+    return antigravityUsageFailedSince(state?.usage, transportFailedAt);
+  }
   function handoverGate(state) {
     return toolGates(state).handover ? null : "needs the handover tool";
   }
@@ -3480,7 +3496,7 @@
     HUB_STALE_MS, fmtClockCompact, collectScoped, figureStale, hubCarrierStale, mergeHubClaude, withProjections, passed, future, exhausted, hubRead, hubAccountEval, hubChipCandidate, hubSummaryLine, hubTierLine, hubAccountTags, hubSourceText, effectiveClaudeRoute, windowForecast, fableForecastSuppressed, multiForecast,
     effectiveFontPick, resolveFontGraph, fontLinkWouldCycle, FONT_SIMILAR_GROUPS, similarFontAreas, usagePageHash, usageContainerMatches,
     FOOTER_TEAM, FOOTER_MADE_MODES, FOOTER_MADE_GROUPS, FOOTER_MADE_BADGES, FOOTER_MADE_PREVIEWS, FOOTER_CARD, FOOTER_MADE, FOOTER_DETAILS, footerPass, madePass, madeCount, holdMadeFromEl, isTailnetUrl, dayHeadingFor, computeFloatPos, isMiniPlayerStore, isRightPanelStore, isBrowserSurfaceStore, findMiniPlayerStores, hasMeasuredBrowserSurface, isAlreadyFloatingTab, activeBrowserTabIdFromRightPanel, tryFloatViaStores, findMarkdownPreviewCtx, resolvePreviewTarget, findPreviewPanelFloatAction, enhanceMadeLists, newestAssistantId, timelineFromFiber, readHostTimeline, hostNewestId, laneIsWide, macAppOn, readMacPlatform, rootAttrs, parseThreadItem, burnView, burnTargets, needsTargets, needsPillText, needsAriaLabel, needsHeaderPillText, needsHeaderAriaSuffix, gateLabel, windowBounds, paceOf, projectT3Config, labsFromT3, mergeLabs, labView, views, visibleLabs, mostConstrained, composerSummary, compactLabel, bTooltip, bGeometry,
-    forecast, seriesSegments, mergeSeries, dGeometry, fmtClock, lowRefills, compactParts, composerLabel, labUsageFailedSince, toolGates, labsForMerge, labFailure, handoverGate, HANDOVER_REQUEST, chainLabel, contrast, STALE_MS, T3_STALE_MS,
+    forecast, seriesSegments, mergeSeries, dGeometry, fmtClock, lowRefills, compactParts, composerLabel, labUsageFailedSince, antigravityUsageFailedSince, toolGates, labsForMerge, labFailure, antigravityFailure, handoverGate, HANDOVER_REQUEST, chainLabel, contrast, STALE_MS, T3_STALE_MS,
     DETAILS_MODES, detailsCorridor, inRect,
     wrapMatchMedia, refreshNarrowSidebar, sidebarCands, lineCands, lineGroups, lineLayout, fitParts, plain, forecastBlocks, fableForecast, fableLegend, scopedRowText, spokenUsage, shortBarText, scopedModelOf, resetsTogether, stopLeftOf, lowScoped,
   };
@@ -4128,7 +4144,11 @@
   }
 
   function currentViews(now = Date.now()) {
-    const fails = { labUsage: labFailure(lastState, lastState?.transportFailedAt ?? null), t3: t3.failedAt };
+    const fails = {
+      labUsage: labFailure(lastState, lastState?.transportFailedAt ?? null),
+      antigravity: antigravityFailure(lastState, lastState?.transportFailedAt ?? null),
+      t3: t3.failedAt,
+    };
     return views(mergeLabs(t3.labs, labsForMerge(lastState), { now, fails, ...hubOptions(now), claudeInstances: lastState?.claudeInstances }), now, fails);
   }
 
@@ -4412,6 +4432,7 @@
     const lu = lastState?.usage ?? {};
     const gates = toolGates(lastState);
     const luFailed = labFailure(lastState, lastState?.transportFailedAt ?? null);
+    const agFailed = antigravityFailure(lastState, lastState?.transportFailedAt ?? null);
     const opts = typeof hubOptions === "function" ? hubOptions(now) : {};
     const summary = opts.claudeHub ? hubSummaryLine(vs, now, opts) : null;
     const tier = hubTierLine(vs.find((v) => v.id === "claude"), summary, now, { labUsage: luFailed });
@@ -4483,7 +4504,7 @@
         dSvg(v, samples, now, width, 64, fableSamples),
         blocks.lines.map((line) => h("div", { class: `t3x-fc t3x-fc-${line.kind}`, text: line.text })),
         rows,
-        h("div", { class: "t3x-muted", text: hubSourceText(v) ?? `${v.source === "t3" ? "T3's reading" : "lab-usage's reading"} ${fmtAge(v.age)}` }));
+        h("div", { class: "t3x-muted", text: hubSourceText(v) ?? `${v.source === "t3" ? "T3's reading" : v.source === "antigravity-usage" ? "Antigravity reading" : "lab-usage's reading"} ${fmtAge(v.age)}` }));
     };
     const withData = vs.filter((v) => v.hasData);
     const without = vs.filter((v) => !v.hasData && !v.showUnknown);
@@ -4494,14 +4515,15 @@
       : "Couldn't read T3's saved quota readings just now.";
     return [
       h("header", { class: "t3x-pop-head" }, h("strong", { text: "Usage · This Mac" }),
-        h("span", { class: "t3x-muted", text: t3.readAt ? `T3 cache read ${fmtAge(now - t3.readAt)}` : lu.fetchedAt ? `lab-usage updated ${fmtAge(now - lu.fetchedAt)}` : "not read yet" })),
+        h("span", { class: "t3x-muted", text: t3.readAt ? `T3 cache read ${fmtAge(now - t3.readAt)}` : lu.fetchedAt ? `lab-usage updated ${fmtAge(now - lu.fetchedAt)}` : lu.antigravityFetchedAt ? `Antigravity updated ${fmtAge(now - lu.antigravityFetchedAt)}` : "not read yet" })),
       summary ? h("div", { class: "t3x-hub-line", text: summary.text }) : null,
       tier ? h("div", { class: "t3x-hub-tier", text: tier.text, title: tier.title }) : null,
       h("div", { class: "t3x-legend" }, h("div", { text: bLegend(withData) }), ...fableLegend(withData).filter((text) => text.startsWith("Thin bar")).map((text) => h("div", { text })), h("div", { text: `Strip: time across the window, height = % used. Dashed diagonal = even pace; solid = measured; faint dashes = estimated before logging; dots = projection; ✕ = estimated run-out.${withData.some((v) => v.short) ? ` Lane below: the ${[...new Set(withData.filter((v) => v.short).map((v) => v.shortWord))].join(" or ")} window at its real time, filled to its own % used.` : ""}` }),
         ...fableLegend(withData).filter((text) => !text.startsWith("Thin bar")).map((text) => h("div", { text }))),
       lastState?.transportFailedAt ? h("div", { class: "t3x-warn", text: `Couldn't reach the add-ons service ${fmtAge(now - lastState.transportFailedAt)}; its numbers are marked stale.` })
         : luFailed ? h("div", { class: "t3x-warn", text: `lab-usage's last refresh failed ${fmtAge(now - luFailed)}; its numbers are marked stale.` }) : null,
-      t3Note ? h("div", { class: "t3x-warn", text: t3Note + (withData.some((v) => v.source === "lab-usage") ? " Showing lab-usage readings." : "") }) : null,
+      !lastState?.transportFailedAt && agFailed ? h("div", { class: "t3x-warn", text: `antigravity-usage's last refresh failed ${fmtAge(now - agFailed)}; Gemini numbers are marked stale.` }) : null,
+      t3Note ? h("div", { class: "t3x-warn", text: t3Note + (withData.some((v) => v.source === "lab-usage") ? " Showing lab-usage readings." : withData.some((v) => v.source === "antigravity-usage") ? " Showing Antigravity readings." : "") }) : null,
       withData.length ? null : h("div", { class: "t3x-muted", text: "No usage readings yet." }),
       visibleLabs(vs).map((v) => v.hasData ? section(v) : h("section", { class: `t3x-lab${v.stale ? " t3x-stale" : ""}` },
         heading(v),

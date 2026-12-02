@@ -30,7 +30,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  PORT, guard, normId, usageView, labsFromView, historySample, chainView, diagEntry,
+  PORT, guard, normId, usageView, labsFromView, antigravityView, antigravityLabsFromView, historySample, chainView, diagEntry,
   fontCatalogProjection, fontAboutProjection, sanitizeHubRoster, claudeInstancesFromSettings,
 } from "./lib.mjs";
 import { createHistory } from "./history.mjs";
@@ -40,7 +40,9 @@ import { openPrivate, READ_ONLY, WRITE_APPEND } from "./private-file.mjs";
 
 const DIR = process.env.T3X_DIR || path.dirname(fileURLToPath(import.meta.url));
 const LISTEN_PORT = Number(process.env.T3X_PORT || PORT);
+const HOME_DIR = process.env.T3X_HOME || os.homedir();
 const LAB_USAGE = process.env.T3X_LAB_USAGE || path.join(os.homedir(), ".claude/bin/lab-usage");
+const ANTIGRAVITY_USAGE = process.env.T3X_ANTIGRAVITY_USAGE || path.join(HOME_DIR, ".claude/bin/antigravity-usage");
 const HANDOVER_BIN = process.env.T3X_HANDOVER_BIN || path.join(os.homedir(), ".claude/bin/handover");
 const HANDOVER_STATE = process.env.T3X_HANDOVER_STATE || path.join(os.homedir(), ".local/share/handover/state.json");
 // T3's id for this Mac's environment: the add-ons offer handover only for threads that run here.
@@ -229,8 +231,10 @@ function screenReport(params) {
 
 // ---------- usage (lab-usage --json --read-only), single-flight ----------
 
-let usage = { fetchedAt: null, view: null, error: null };
+let usage = { fetchedAt: null, view: null, error: null, failedAt: null };
 let inflight = null;
+let agUsage = { fetchedAt: null, view: null, error: null, failedAt: null };
+let agInflight = null;
 let lastActive = 0;
 
 function readHubRoster() {
@@ -287,11 +291,19 @@ function executableFile(file) {
 }
 
 function currentTools() {
-  return { labUsage: executableFile(LAB_USAGE), handover: executableFile(HANDOVER_BIN) };
+  return {
+    labUsage: executableFile(LAB_USAGE),
+    handover: executableFile(HANDOVER_BIN),
+    antigravityUsage: executableFile(ANTIGRAVITY_USAGE),
+  };
 }
 
 function clearUsage() {
   usage = { fetchedAt: null, view: null, error: null, failedAt: null };
+}
+
+function clearAgUsage() {
+  agUsage = { fetchedAt: null, view: null, error: null, failedAt: null };
 }
 
 function emptyUsage() {
@@ -331,6 +343,40 @@ function refreshUsage() {
     });
   });
   return inflight;
+}
+
+function refreshAgUsage() {
+  if (!executableFile(ANTIGRAVITY_USAGE)) {
+    clearAgUsage();
+    return agInflight ?? Promise.resolve();
+  }
+  if (agInflight) return agInflight;
+  agInflight = new Promise((resolve) => {
+    execFile(ANTIGRAVITY_USAGE, ["--json", "--read-only"], { timeout: 20_000, maxBuffer: 1024 * 1024 }, (error, stdout) => {
+      const fetchedAt = Date.now();
+      if (!executableFile(ANTIGRAVITY_USAGE)) {
+        clearAgUsage();
+        agInflight = null;
+        resolve();
+        return;
+      }
+      try {
+        const view = antigravityView(JSON.parse(stdout), fetchedAt);
+        const labs = antigravityLabsFromView(view);
+        if (view.disabled || labs.length > 0) {
+          agUsage = { fetchedAt, view, error: null, failedAt: null };
+          if (labs.length > 0) logHistory(labs, fetchedAt);
+        } else {
+          agUsage = { ...agUsage, error: view.error || `antigravity-usage failed${error?.code ? ` (exit ${error.code})` : ""}`, failedAt: fetchedAt };
+        }
+      } catch {
+        agUsage = { ...agUsage, error: `antigravity-usage failed${error?.code ? ` (exit ${error.code})` : ""}`, failedAt: fetchedAt };
+      }
+      agInflight = null;
+      resolve();
+    });
+  });
+  return agInflight;
 }
 
 /** One sample per live lab/window, timed by when the lab measured it (not when we asked). */
@@ -380,27 +426,55 @@ function logHistory(viewOrLabs, at) {
 }
 
 setInterval(() => {
+  const active = Date.now() - lastActive < ACTIVE_FOR_MS;
   if (!executableFile(LAB_USAGE)) {
     clearUsage();
-    return;
+  } else if (active && Date.now() - (usage.fetchedAt ?? 0) >= USAGE_EVERY_MS) {
+    refreshUsage();
   }
-  if (Date.now() - lastActive < ACTIVE_FOR_MS && Date.now() - (usage.fetchedAt ?? 0) >= USAGE_EVERY_MS) refreshUsage();
+  if (!executableFile(ANTIGRAVITY_USAGE)) {
+    clearAgUsage();
+  } else if (active && Date.now() - (agUsage.fetchedAt ?? 0) >= USAGE_EVERY_MS) {
+    refreshAgUsage();
+  }
 }, 15_000).unref();
 
 async function usageFor(fresh, tools = currentTools()) {
-  if (!tools.labUsage) {
-    clearUsage();
-    return emptyUsage();
+  if (!tools.labUsage) clearUsage();
+  if (!tools.antigravityUsage) clearAgUsage();
+  if (!tools.labUsage && !tools.antigravityUsage) return emptyUsage();
+  const waits = [];
+  if (tools.labUsage) {
+    const age = Date.now() - (usage.fetchedAt ?? 0);
+    if (!usage.view || (fresh && age >= FRESH_FLOOR_MS)) waits.push(refreshUsage());
   }
-  const age = Date.now() - (usage.fetchedAt ?? 0);
-  if (!usage.view || (fresh && age >= FRESH_FLOOR_MS)) {
-    await Promise.race([refreshUsage(), new Promise((r) => setTimeout(r, 15_000))]);
+  if (tools.antigravityUsage) {
+    const agAge = Date.now() - (agUsage.fetchedAt ?? 0);
+    if (!agUsage.view || (fresh && agAge >= FRESH_FLOOR_MS)) waits.push(refreshAgUsage());
   }
-  if (!executableFile(LAB_USAGE)) {
-    clearUsage();
-    return emptyUsage();
+  if (waits.length) {
+    await Promise.race([Promise.all(waits), new Promise((r) => setTimeout(r, 15_000))]);
   }
-  return { ...(usage.view ?? emptyUsage()), error: usage.error, failedAt: usage.failedAt ?? null };
+  const hasLu = executableFile(LAB_USAGE);
+  const hasAg = executableFile(ANTIGRAVITY_USAGE);
+  if (!hasLu) clearUsage();
+  if (!hasAg) clearAgUsage();
+  if (!hasLu && !hasAg) return emptyUsage();
+  const base = hasLu && usage.view ? usage.view : emptyUsage();
+  const agLabs = hasAg ? antigravityLabsFromView(agUsage.view) : [];
+  const agIds = new Set(agLabs.map((l) => l.id));
+  const labs = [...(base.labs ?? []).filter((l) => !agIds.has(l?.id)), ...agLabs];
+  return {
+    ...base,
+    labs,
+    error: hasLu ? usage.error : null,
+    failedAt: hasLu ? (usage.failedAt ?? null) : null,
+    ...(hasAg ? {
+      antigravityFetchedAt: agUsage.fetchedAt,
+      antigravityError: agUsage.error,
+      antigravityFailedAt: agUsage.failedAt ?? null,
+    } : {}),
+  };
 }
 
 // ---------- handover (read only) ----------
