@@ -230,7 +230,8 @@ test("T3's record: only numbers, labels, times and status survive; nothing else 
   assert.equal(p.state, "ok");
   const text = JSON.stringify(p);
   for (const secret of ["SECRET", "andy@example.com", "secretSetting", "credentialFingerprint", "nextCreditId"]) assert.ok(!text.includes(secret), secret);
-  assert.deepEqual(Object.keys(p.providers[0]).sort(), ["canonical", "enabled", "lab", "limits"]);
+  assert.deepEqual(Object.keys(p.providers[0]).sort(), ["canonical", "enabled", "lab", "limits", "retired"]);
+  assert.equal(p.providers[0].retired, false);
 });
 
 test("T3's record keeps no provider or window ids of its own: known buckets get our fixed names, the rest are dropped", () => {
