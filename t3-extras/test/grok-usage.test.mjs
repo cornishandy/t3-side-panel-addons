@@ -114,7 +114,20 @@ test("extras.js requires positive retirement for grok-usage and keeps T3 authori
     config: { providers },
   }, ENV_ID), NOW);
 
-  // 1. Retired legacy grok provider (Nightly 5580) -> admits grok-usage
+  // 1. Retired legacy grok provider (Nightly 5580, including when Grok Build itself is noted as not retired) -> admits grok-usage
+  for (const retiredMsg of [
+    "The legacy Grok Build ACP integration was retired. You can read existing threads and start new work with Grok Build.",
+    "The legacy Grok Build ACP integration was retired. Grok Build has not been retired.",
+  ]) {
+    const retiredProj = C.projectT3Config({
+      schemaVersion: 1,
+      environmentId: ENV_ID,
+      config: { providers: [{ instanceId: "grok", driver: "grok", enabled: false, status: "disabled", message: retiredMsg }] },
+    }, ENV_ID);
+    assert.equal(retiredProj.providers[0].retired, true, retiredMsg);
+    const retiredMerged = C.mergeLabs(C.labsFromT3(retiredProj, NOW), grokLabs);
+    assert.equal(retiredMerged.find((l) => l.id === "grok").hasMeter, true, retiredMsg);
+  }
   const retiredT3 = project([
     { instanceId: "antigravity", driver: "antigravity", enabled: true },
     {
@@ -133,18 +146,23 @@ test("extras.js requires positive retirement for grok-usage and keeps T3 authori
   assert.equal(grokRetired.lp.left, 99);
   assert.equal(grokRetired.stale, false);
 
-  // 2. Explicitly disabled grok (ordinary or negated retirement wording) -> stays hidden
+  // 2. Explicitly disabled grok (ordinary, unrelated-endpoint, or negated retirement wording) -> stays hidden
   for (const msg of [
     "Grok is disabled in T3 Code settings.",
     "Grok has not been retired.",
     "The legacy Grok integration has not been retired.",
+    "The legacy Grok Build ACP integration has not been retired.",
     "Grok is disabled in settings (not retired).",
+    "Grok is disabled in settings. The legacy quota endpoint was retired.",
     "Grok Build is disabled until you sign in. Legacy retirement notice dismissed.",
   ]) {
-    const disabledT3 = project([
-      { instanceId: "grok", driver: "grok", enabled: false, status: "disabled", message: msg },
-    ]);
-    const grokDisabled = C.mergeLabs(disabledT3, grokLabs).find((l) => l.id === "grok");
+    const disabledProj = C.projectT3Config({
+      schemaVersion: 1,
+      environmentId: ENV_ID,
+      config: { providers: [{ instanceId: "grok", driver: "grok", enabled: false, status: "disabled", message: msg }] },
+    }, ENV_ID);
+    assert.equal(disabledProj.providers[0].retired, false, msg);
+    const grokDisabled = C.mergeLabs(C.labsFromT3(disabledProj, NOW), grokLabs).find((l) => l.id === "grok");
     assert.equal(grokDisabled.hasMeter, false, msg);
     assert.equal(grokDisabled.showUnknown, false, msg);
   }
