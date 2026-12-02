@@ -323,13 +323,14 @@ const positiveMs = (raw, fallback) => {
   const n = Number(raw);
   return Number.isFinite(n) && n >= 100 ? n : fallback;
 };
-const HELPER_TIMEOUT_MS = positiveMs(process.env.T3X_HELPER_TIMEOUT_MS, 7_000);
-const USAGE_WAIT_MS = positiveMs(process.env.T3X_USAGE_WAIT_MS, 7_500);
+const HELPER_TIMEOUT_MS = positiveMs(process.env.T3X_HELPER_TIMEOUT_MS, 8_500);
+const USAGE_WAIT_MS = positiveMs(process.env.T3X_USAGE_WAIT_MS, 8_800);
 
 function runHelper(bin, args, { timeoutMs, maxBuffer }) {
   return new Promise((resolve) => {
     let settled = false;
     let child = null;
+    let killTimer = null;
     const done = (error, stdout = "") => {
       if (settled) return;
       settled = true;
@@ -337,8 +338,11 @@ function runHelper(bin, args, { timeoutMs, maxBuffer }) {
       resolve({ error, stdout });
     };
     const timer = setTimeout(() => {
+      try { child?.stdout?.destroy(); } catch {}
+      try { child?.stderr?.destroy(); } catch {}
       try { child?.kill("SIGTERM"); } catch {}
-      setTimeout(() => { try { child?.kill("SIGKILL"); } catch {} }, 250).unref();
+      killTimer = setTimeout(() => { try { child?.kill("SIGKILL"); } catch {} }, 250);
+      killTimer.unref();
       const err = new Error("timed out");
       err.code = "ETIMEDOUT";
       done(err, "");
@@ -346,6 +350,9 @@ function runHelper(bin, args, { timeoutMs, maxBuffer }) {
     timer.unref();
     child = execFile(bin, args, { maxBuffer }, (error, stdout) => {
       done(error, stdout);
+    });
+    child.once?.("exit", () => {
+      if (killTimer) { clearTimeout(killTimer); killTimer = null; }
     });
   });
 }

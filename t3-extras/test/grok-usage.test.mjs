@@ -428,17 +428,22 @@ test("repeated /state and /state?fresh=1 after cold-start 401 respect the refres
   assert.equal(srv.runs(srv.files.grokRuns), 1, "401 failure must respect FRESH_FLOOR_MS");
 });
 
-test("a slow grok-usage helper times out under the 10s ordinary poll deadline while all four healthy readings succeed", async (t) => {
+test("a 7.2s healthy helper succeeds alongside an 11s grok hang under the 10s ordinary poll deadline", async (t) => {
   const srv = await startServer({ floorMs: 30_000, hasLu: true, hasAg: true, hasGrok: true });
   t.after(() => srv.child.kill());
 
+  fs.writeFileSync(srv.files.agBin, `#!/bin/sh
+[ "$1 $2" = "--json --read-only" ] || exit 9
+sleep 7.2
+cat ${JSON.stringify(srv.files.agJson)}
+`, { mode: 0o755 });
   fs.writeFileSync(srv.files.grokBin, "#!/bin/sh\nsleep 11\nexit 1\n", { mode: 0o755 });
   const t0 = Date.now();
   const res = await srv.get("/state", { Origin: "t3code://app" });
   const elapsed = Date.now() - t0;
 
   assert.equal(res.status, 200);
-  assert.ok(elapsed < 9_500, `cold /state took ${elapsed}ms, must finish well under the 10s client poll deadline`);
+  assert.ok(elapsed >= 7_000 && elapsed < 9_800, `cold /state took ${elapsed}ms, expected 7.2s-9.8s`);
   const st = JSON.parse(res.body);
   assert.deepEqual(st.usage.labs.map((l) => l.id).sort(), ["agclaude", "claude", "codex", "gemini"]);
   assert.equal(st.usage.error, null);
@@ -472,4 +477,22 @@ test("a slow grok-usage helper times out under the 10s ordinary poll deadline wh
     assert.equal(v.hasData, true, `${id} should have data`);
     assert.equal(v.stale, false, `${id} should be fresh`);
   }
+});
+
+test("runHelper closes captured stdout and stderr promptly on timeout even with a lingering descendant", async () => {
+  const { execFile } = await import("node:child_process");
+  const serverSrc = fs.readFileSync(path.join(SRC, "server.mjs"), "utf8");
+  let child;
+  const runHelper = vm.runInNewContext(
+    `${serverSrc.match(/function runHelper\([\s\S]*?\n}\n/)[0]}\nrunHelper`,
+    { execFile: (...args) => (child = execFile(...args)), setTimeout, clearTimeout },
+  );
+  const t0 = Date.now();
+  const res = await runHelper("/bin/sh", ["-c", "trap '' TERM; sleep 1.3 & wait"], { timeoutMs: 120, maxBuffer: 1024 });
+  const dt = Date.now() - t0;
+  assert.equal(res.error?.code, "ETIMEDOUT");
+  assert.ok(dt < 500, `timed-out helper should settle promptly (took ${dt}ms)`);
+  assert.equal(child.stdout.destroyed, true, "stdout stream must be destroyed on timeout");
+  assert.equal(child.stderr.destroyed, true, "stderr stream must be destroyed on timeout");
+  await new Promise((resolve) => child.once("exit", resolve));
 });
