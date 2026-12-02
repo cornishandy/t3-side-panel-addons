@@ -30,8 +30,8 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  PORT, guard, normId, usageView, labsFromView, antigravityView, antigravityLabsFromView, historySample, chainView, diagEntry,
-  fontCatalogProjection, fontAboutProjection, sanitizeHubRoster, claudeInstancesFromSettings,
+  PORT, guard, normId, usageView, labsFromView, antigravityView, antigravityLabsFromView, grokView, grokLabsFromView,
+  historySample, chainView, diagEntry, fontCatalogProjection, fontAboutProjection, sanitizeHubRoster, claudeInstancesFromSettings,
 } from "./lib.mjs";
 import { createHistory } from "./history.mjs";
 import { createBurn } from "./burn.mjs";
@@ -43,6 +43,7 @@ const LISTEN_PORT = Number(process.env.T3X_PORT || PORT);
 const HOME_DIR = process.env.T3X_HOME || os.homedir();
 const LAB_USAGE = process.env.T3X_LAB_USAGE || path.join(os.homedir(), ".claude/bin/lab-usage");
 const ANTIGRAVITY_USAGE = process.env.T3X_ANTIGRAVITY_USAGE || path.join(HOME_DIR, ".claude/bin/antigravity-usage");
+const GROK_USAGE = process.env.T3X_GROK_USAGE || path.join(HOME_DIR, ".claude/bin/grok-usage");
 const HANDOVER_BIN = process.env.T3X_HANDOVER_BIN || path.join(os.homedir(), ".claude/bin/handover");
 const HANDOVER_STATE = process.env.T3X_HANDOVER_STATE || path.join(os.homedir(), ".local/share/handover/state.json");
 // T3's id for this Mac's environment: the add-ons offer handover only for threads that run here.
@@ -129,7 +130,7 @@ setInterval(() => {
 }, NEEDS_EVERY_MS).unref();
 
 const USAGE_EVERY_MS = Number(process.env.T3X_USAGE_EVERY_MS || 180_000); // Codex is read every 3 min while T3 polls
-const FRESH_FLOOR_MS = 30_000; // a popover may ask for a fresh read, at most every 30 s
+const FRESH_FLOOR_MS = Number(process.env.T3X_FRESH_FLOOR_MS || 30_000); // a popover may ask for a fresh read, at most every 30 s
 const ACTIVE_FOR_MS = 5 * 60_000; // T3 counts as open for 5 min after its last /state poll
 
 function log(message) {
@@ -235,7 +236,10 @@ let usage = { fetchedAt: null, view: null, error: null, failedAt: null };
 let inflight = null;
 let agUsage = { fetchedAt: null, view: null, error: null, failedAt: null };
 let agInflight = null;
+let grokUsage = { fetchedAt: null, view: null, error: null, failedAt: null };
+let grokInflight = null;
 let lastActive = 0;
+const lastAttemptOf = (s) => Math.max(s.fetchedAt ?? 0, s.failedAt ?? 0);
 
 function readHubRoster() {
   let fd;
@@ -295,6 +299,7 @@ function currentTools() {
     labUsage: executableFile(LAB_USAGE),
     handover: executableFile(HANDOVER_BIN),
     antigravityUsage: executableFile(ANTIGRAVITY_USAGE),
+    grokUsage: executableFile(GROK_USAGE),
   };
 }
 
@@ -304,6 +309,10 @@ function clearUsage() {
 
 function clearAgUsage() {
   agUsage = { fetchedAt: null, view: null, error: null, failedAt: null };
+}
+
+function clearGrokUsage() {
+  grokUsage = { fetchedAt: null, view: null, error: null, failedAt: null };
 }
 
 function emptyUsage() {
@@ -327,6 +336,7 @@ function refreshUsage() {
         return;
       }
       try {
+        if (error) throw error;
         const raw = JSON.parse(stdout);
         const roster = raw?.claude_hub ? readHubRoster() : [];
         const view = usageView(raw, fetchedAt, { roster });
@@ -363,7 +373,7 @@ function refreshAgUsage() {
       try {
         const view = antigravityView(JSON.parse(stdout), fetchedAt);
         const labs = antigravityLabsFromView(view);
-        if (view.disabled || labs.length > 0) {
+        if (!error && (view.disabled || labs.length > 0)) {
           agUsage = { fetchedAt, view, error: null, failedAt: null };
           if (labs.length > 0) logHistory(labs, fetchedAt);
         } else {
@@ -377,6 +387,40 @@ function refreshAgUsage() {
     });
   });
   return agInflight;
+}
+
+function refreshGrokUsage() {
+  if (!executableFile(GROK_USAGE)) {
+    clearGrokUsage();
+    return grokInflight ?? Promise.resolve();
+  }
+  if (grokInflight) return grokInflight;
+  grokInflight = new Promise((resolve) => {
+    execFile(GROK_USAGE, ["--json", "--read-only"], { timeout: 20_000, maxBuffer: 1024 * 1024 }, (error, stdout) => {
+      const fetchedAt = Date.now();
+      if (!executableFile(GROK_USAGE)) {
+        clearGrokUsage();
+        grokInflight = null;
+        resolve();
+        return;
+      }
+      try {
+        const view = grokView(JSON.parse(stdout), fetchedAt);
+        const labs = grokLabsFromView(view);
+        if (!error && (view.disabled || labs.length > 0)) {
+          grokUsage = { fetchedAt, view, error: null, failedAt: null };
+          if (labs.length > 0) logHistory(labs, fetchedAt);
+        } else {
+          grokUsage = { ...grokUsage, error: view.error || `grok-usage failed${error?.code ? ` (exit ${error.code})` : ""}`, failedAt: fetchedAt };
+        }
+      } catch {
+        grokUsage = { ...grokUsage, error: `grok-usage failed${error?.code ? ` (exit ${error.code})` : ""}`, failedAt: fetchedAt };
+      }
+      grokInflight = null;
+      resolve();
+    });
+  });
+  return grokInflight;
 }
 
 /** One sample per live lab/window, timed by when the lab measured it (not when we asked). */
@@ -426,44 +470,60 @@ function logHistory(viewOrLabs, at) {
 }
 
 setInterval(() => {
-  const active = Date.now() - lastActive < ACTIVE_FOR_MS;
+  const now = Date.now();
+  const active = now - lastActive < ACTIVE_FOR_MS;
   if (!executableFile(LAB_USAGE)) {
     clearUsage();
-  } else if (active && Date.now() - (usage.fetchedAt ?? 0) >= USAGE_EVERY_MS) {
+  } else if (active && now - lastAttemptOf(usage) >= USAGE_EVERY_MS) {
     refreshUsage();
   }
   if (!executableFile(ANTIGRAVITY_USAGE)) {
     clearAgUsage();
-  } else if (active && Date.now() - (agUsage.fetchedAt ?? 0) >= USAGE_EVERY_MS) {
+  } else if (active && now - lastAttemptOf(agUsage) >= USAGE_EVERY_MS) {
     refreshAgUsage();
+  }
+  if (!executableFile(GROK_USAGE)) {
+    clearGrokUsage();
+  } else if (active && now - lastAttemptOf(grokUsage) >= USAGE_EVERY_MS) {
+    refreshGrokUsage();
   }
 }, 15_000).unref();
 
 async function usageFor(fresh, tools = currentTools()) {
   if (!tools.labUsage) clearUsage();
   if (!tools.antigravityUsage) clearAgUsage();
-  if (!tools.labUsage && !tools.antigravityUsage) return emptyUsage();
+  if (!tools.grokUsage) clearGrokUsage();
+  if (!tools.labUsage && !tools.antigravityUsage && !tools.grokUsage) return emptyUsage();
+  const now = Date.now();
   const waits = [];
   if (tools.labUsage) {
-    const age = Date.now() - (usage.fetchedAt ?? 0);
-    if (!usage.view || (fresh && age >= FRESH_FLOOR_MS)) waits.push(refreshUsage());
+    const last = lastAttemptOf(usage);
+    if (last === 0 || (fresh && now - last >= FRESH_FLOOR_MS)) waits.push(refreshUsage());
   }
   if (tools.antigravityUsage) {
-    const agAge = Date.now() - (agUsage.fetchedAt ?? 0);
-    if (!agUsage.view || (fresh && agAge >= FRESH_FLOOR_MS)) waits.push(refreshAgUsage());
+    const last = lastAttemptOf(agUsage);
+    if (last === 0 || (fresh && now - last >= FRESH_FLOOR_MS)) waits.push(refreshAgUsage());
+  }
+  if (tools.grokUsage) {
+    const last = lastAttemptOf(grokUsage);
+    if (last === 0 || (fresh && now - last >= FRESH_FLOOR_MS)) waits.push(refreshGrokUsage());
   }
   if (waits.length) {
     await Promise.race([Promise.all(waits), new Promise((r) => setTimeout(r, 15_000))]);
   }
   const hasLu = executableFile(LAB_USAGE);
   const hasAg = executableFile(ANTIGRAVITY_USAGE);
+  const hasGrok = executableFile(GROK_USAGE);
   if (!hasLu) clearUsage();
   if (!hasAg) clearAgUsage();
-  if (!hasLu && !hasAg) return emptyUsage();
+  if (!hasGrok) clearGrokUsage();
+  if (!hasLu && !hasAg && !hasGrok) return emptyUsage();
   const base = hasLu && usage.view ? usage.view : emptyUsage();
   const agLabs = hasAg ? antigravityLabsFromView(agUsage.view) : [];
-  const agIds = new Set(agLabs.map((l) => l.id));
-  const labs = [...(base.labs ?? []).filter((l) => !agIds.has(l?.id)), ...agLabs];
+  const grokLabs = hasGrok ? grokLabsFromView(grokUsage.view) : [];
+  const extLabs = [...agLabs, ...grokLabs];
+  const extIds = new Set(extLabs.map((l) => l.id));
+  const labs = [...(base.labs ?? []).filter((l) => !extIds.has(l?.id)), ...extLabs];
   return {
     ...base,
     labs,
@@ -473,6 +533,11 @@ async function usageFor(fresh, tools = currentTools()) {
       antigravityFetchedAt: agUsage.fetchedAt,
       antigravityError: agUsage.error,
       antigravityFailedAt: agUsage.failedAt ?? null,
+    } : {}),
+    ...(hasGrok ? {
+      grokFetchedAt: grokUsage.fetchedAt,
+      grokError: grokUsage.error,
+      grokFailedAt: grokUsage.failedAt ?? null,
     } : {}),
   };
 }

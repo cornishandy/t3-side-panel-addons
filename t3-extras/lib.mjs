@@ -94,6 +94,7 @@ const CLAUDE_WINDOW_NAMES = { "5-hour": ["c5h", "Claude 5-hour"], week: ["cwk", 
 const CODEX_WINDOW_NAMES = { "5-hour": ["x5h", "Codex 5-hour"], weekly: ["xwk", "Codex week"], week: ["xwk", "Codex week"] };
 const GEMINI_WINDOW_NAMES = { "5-hour": ["g5h", "Gemini 5-hour"], week: ["gwk", "Gemini week"], weekly: ["gwk", "Gemini week"], quota: ["gqt", "Gemini quota"] };
 const AGCLAUDE_WINDOW_NAMES = { "5-hour": ["a5h", "Claude AG 5-hour"], week: ["awk", "Claude AG week"], weekly: ["awk", "Claude AG week"], quota: ["aqt", "Claude AG quota"] };
+const GROK_WINDOW_NAMES = { week: ["grwk", "Grok week"], weekly: ["grwk", "Grok week"], month: ["grmo", "Grok month"], monthly: ["grmo", "Grok month"], quota: ["grqt", "Grok quota"] };
 
 function windowView(w, names, fallbackPrefix, now) {
   // Not capped at 100: a reading past the limit keeps its overage (the drawing clamps it).
@@ -263,8 +264,8 @@ export const LAB_INFO = [
 ];
 const LAB_BY_ID = Object.fromEntries(LAB_INFO.map((l) => [l.id, l]));
 
-const ROLE_BY_ID = { c5h: "short", cwk: "long", x5h: "short", xwk: "long", g5h: "short", gwk: "long", gqt: "long", a5h: "short", awk: "long", aqt: "long" };
-const KIND_BY_ID = { c5h: "session", cwk: "weekly", x5h: "session", xwk: "weekly", g5h: "session", gwk: "weekly", gqt: "other", a5h: "session", awk: "weekly", aqt: "other" };
+const ROLE_BY_ID = { c5h: "short", cwk: "long", x5h: "short", xwk: "long", g5h: "short", gwk: "long", gqt: "long", a5h: "short", awk: "long", aqt: "long", grwk: "long", grmo: "long", grqt: "long" };
+const KIND_BY_ID = { c5h: "session", cwk: "weekly", x5h: "session", xwk: "weekly", g5h: "session", gwk: "weekly", gqt: "other", a5h: "session", awk: "weekly", aqt: "other", grwk: "weekly", grmo: "monthly", grqt: "other" };
 
 function antigravityLabView(rawLab, names, prefix, now) {
   if (!rawLab || typeof rawLab !== "object" || rawLab.error || !Array.isArray(rawLab.windows)) {
@@ -324,6 +325,48 @@ export function antigravityLabsFromView(view) {
     out.push({ ...LAB_BY_ID[id], source: "antigravity-usage", live, fetchedAt: lab.dataAt ?? null, windows, hasMeter, verdict: null });
   }
   return out;
+}
+
+/** Trim `grok-usage --json --read-only` output into a Grok lab reading. */
+export function grokView(raw, fetchedAt) {
+  const out = { fetchedAt, disabled: false, grok: { ok: false }, error: null };
+  if (!raw || typeof raw !== "object") return out;
+  const now = num(raw.checked_at) !== null ? raw.checked_at * 1000 : (num(raw.now) !== null ? raw.now * 1000 : fetchedAt);
+  out.disabled = raw.disabled === true;
+  out.error = typeof raw.error === "string" ? raw.error.slice(0, 200) : null;
+  if (out.disabled) return out;
+  out.grok = antigravityLabView(raw.grok, GROK_WINDOW_NAMES, "Grok", now);
+  return out;
+}
+
+/** Grok helper's reading as a generic lab. */
+export function grokLabsFromView(view) {
+  if (!view || view.disabled || !view.grok?.ok) return [];
+  const lab = view.grok;
+  const live = lab.live !== false;
+  const hasPrimary = (lab.windows ?? []).some((w) => (w.id === "grwk" || w.id === "grmo") && num(w.usedPct) !== null);
+  const windows = (lab.windows ?? []).map((w) => {
+    const kind = KIND_BY_ID[w.id] ?? "other";
+    const lengthSec = w.lengthSec ?? null;
+    return {
+      id: w.id,
+      role: w.id === "grqt" && hasPrimary ? "extra" : (ROLE_BY_ID[w.id] ?? "extra"),
+      kind,
+      label: w.name,
+      usedPct: w.usedPct,
+      resetsAt: w.resetsAt,
+      lengthSec,
+      assumeLength: lengthSec === null && (kind === "weekly" || kind === "monthly"),
+      fetchedAt: lab.dataAt ?? null,
+      live,
+      projection: w.projection,
+      projectionAt: w.projectionAt ?? null,
+      projectionUsed: w.projectionUsed ?? null,
+    };
+  });
+  const hasMeter = windows.some((w) => w.role === "long" && num(w.usedPct) !== null);
+  if (!hasMeter) return [];
+  return [{ ...LAB_BY_ID.grok, source: "grok-usage", live, fetchedAt: lab.dataAt ?? null, windows, hasMeter, verdict: null }];
 }
 
 function labWindow(w, fetchedAt, live) {
