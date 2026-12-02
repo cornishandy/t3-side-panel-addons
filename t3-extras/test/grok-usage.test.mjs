@@ -154,6 +154,7 @@ test("extras.js requires positive retirement for grok-usage and keeps T3 authori
     "The legacy Grok Build ACP integration has not been retired.",
     "Grok is disabled in settings (not retired).",
     "Grok is disabled in settings. The legacy quota endpoint was retired.",
+    "The legacy Grok Build ACP integration was retired? It has not been retired. Grok is disabled in settings.",
     "Grok Build is disabled until you sign in. Legacy retirement notice dismissed.",
   ]) {
     const disabledProj = C.projectT3Config({
