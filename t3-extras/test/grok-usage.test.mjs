@@ -114,19 +114,21 @@ test("extras.js requires positive retirement for grok-usage and keeps T3 authori
     config: { providers },
   }, ENV_ID), NOW);
 
-  // 1. Retired legacy grok provider (Nightly 5580, including when Grok Build itself is noted as not retired) -> admits grok-usage
+  // 1. Retired legacy grok provider (Nightly 5580 exact notice or standalone affirmative clause) -> admits grok-usage
   for (const retiredMsg of [
     "The legacy Grok Build ACP integration was retired. You can read existing threads and start new work with Grok Build.",
-    "The legacy Grok Build ACP integration was retired. Grok Build has not been retired.",
+    "The legacy Grok Build ACP integration was retired.",
   ]) {
-    const retiredProj = C.projectT3Config({
-      schemaVersion: 1,
-      environmentId: ENV_ID,
-      config: { providers: [{ instanceId: "grok", driver: "grok", enabled: false, status: "disabled", message: retiredMsg }] },
-    }, ENV_ID);
-    assert.equal(retiredProj.providers[0].retired, true, retiredMsg);
-    const retiredMerged = C.mergeLabs(C.labsFromT3(retiredProj, NOW), grokLabs);
-    assert.equal(retiredMerged.find((l) => l.id === "grok").hasMeter, true, retiredMsg);
+    for (const status of ["disabled", "error"]) {
+      const retiredProj = C.projectT3Config({
+        schemaVersion: 1,
+        environmentId: ENV_ID,
+        config: { providers: [{ instanceId: "grok", driver: "grok", enabled: false, status, message: retiredMsg }] },
+      }, ENV_ID);
+      assert.equal(retiredProj.providers[0].retired, true, `${status}: ${retiredMsg}`);
+      const retiredMerged = C.mergeLabs(C.labsFromT3(retiredProj, NOW), grokLabs);
+      assert.equal(retiredMerged.find((l) => l.id === "grok").hasMeter, true, `${status}: ${retiredMsg}`);
+    }
   }
   const retiredT3 = project([
     { instanceId: "antigravity", driver: "antigravity", enabled: true },
@@ -157,17 +159,22 @@ test("extras.js requires positive retirement for grok-usage and keeps T3 authori
     "The legacy Grok Build ACP integration was retired? It has not been retired. Grok is disabled in settings.",
     "The legacy Grok Build ACP integration was retired!? It has not been retired. Grok is disabled in settings.",
     "The legacy Grok Build ACP integration was retired...? It has not been retired. Grok is disabled in settings.",
+    "The legacy Grok Build ACP integration was retired. Authentication failed.",
+    "The legacy Grok Build ACP integration was retired. Is the account unauthorized?",
+    "The legacy Grok Build ACP integration was retired. You can read existing threads and start new work with Grok Build. Authentication failed.",
     "Grok Build is disabled until you sign in. Legacy retirement notice dismissed.",
   ]) {
-    const disabledProj = C.projectT3Config({
-      schemaVersion: 1,
-      environmentId: ENV_ID,
-      config: { providers: [{ instanceId: "grok", driver: "grok", enabled: false, status: "disabled", message: msg }] },
-    }, ENV_ID);
-    assert.equal(disabledProj.providers[0].retired, false, msg);
-    const grokDisabled = C.mergeLabs(C.labsFromT3(disabledProj, NOW), grokLabs).find((l) => l.id === "grok");
-    assert.equal(grokDisabled.hasMeter, false, msg);
-    assert.equal(grokDisabled.showUnknown, false, msg);
+    for (const status of ["disabled", "error"]) {
+      const disabledProj = C.projectT3Config({
+        schemaVersion: 1,
+        environmentId: ENV_ID,
+        config: { providers: [{ instanceId: "grok", driver: "grok", enabled: false, status, message: msg }] },
+      }, ENV_ID);
+      assert.equal(disabledProj.providers[0].retired, false, `${status}: ${msg}`);
+      const grokDisabled = C.mergeLabs(C.labsFromT3(disabledProj, NOW), grokLabs).find((l) => l.id === "grok");
+      assert.equal(grokDisabled.hasMeter, false, `${status}: ${msg}`);
+      assert.equal(grokDisabled.showUnknown, false, `${status}: ${msg}`);
+    }
   }
 
   // 3. Missing grok provider in T3 config -> grok-usage NOT admitted

@@ -1093,7 +1093,7 @@
         canonical: p.instanceId === p.driver,
         enabled: p.enabled !== false,
         retired: p.driver === "grok" && p.enabled === false && typeof p.message === "string"
-          && /^\s*(?:the\s+)?legacy\s+grok(?:\s+build)?\s+(?:acp\s+)?(?:integration|provider|driver)\s+(?:was|is|has\s+been)\s+retired(?:\.(?=\s|$)|$)/i.test(p.message),
+          && /^\s*(?:the\s+)?legacy\s+grok(?:\s+build)?\s+(?:acp\s+)?(?:integration|provider|driver)\s+(?:was|is|has\s+been)\s+retired(?:\.(?:\s+you\s+can\s+read\s+existing\s+threads\s+and\s+start\s+new\s+work\s+with\s+grok\s+build\.?)?)?\s*$/i.test(p.message),
         limits: projectLimits(p.usageLimits),
       })),
     };
