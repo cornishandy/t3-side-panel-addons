@@ -251,6 +251,16 @@ localStorage.setItem("t3x:settings:v1", JSON.stringify({
     return [closing, famNow()];
   })()`);
   assert.deepEqual(bareReadings, ["T3X Footer", "Arial"], "bare closing <sub> starts in Footer and switches to native on inline text edit");
+  // Bare inline isotope notation (<sub>6</sub><sup>14</sup>C) after the verdict card stays native (next sibling is inline <sup>).
+  const isotopeBare = await ev(`(async () => {
+    const sub = document.getElementById("live-sub");
+    sub.previousSibling.data = "";
+    sub.nextSibling.data = "";
+    sub.outerHTML = '<sub id="isotope-bare">6</sub><sup>14</sup>C';
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return getComputedStyle(document.getElementById("isotope-bare")).fontFamily.split(",")[0].trim().replace(/^["']|["']$/g, "");
+  })()`);
+  assert.equal(isotopeBare, "Arial", "bare <sub> followed by inline <sup> stays native");
   // In-place characterData edit on second fold summary ("Appendix" -> "Team · Neon") moves fold (including headings) and trailing <sub> into Footer.
   await ev(`document.querySelectorAll("[data-markdown-details-summary]")[1].querySelector("span").firstChild.data = "Team · Neon"; 1`);
   assert.ok(await waitFor(`document.querySelectorAll("[data-t3x-footer-team-fold]").length === 1`), "team-fold marker set when summary becomes Team");

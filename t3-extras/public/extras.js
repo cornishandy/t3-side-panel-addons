@@ -3236,9 +3236,13 @@
   const FOOTER_TAIL_BASE = `:is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}, :is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]))`;
   const FOOTER_PSUB_CANDIDATES = `${FOOTER_TAIL_BASE} + p:has(> sub:only-child)`;
   const FOOTER_BARE_SUB_CANDIDATES = `${FOOTER_TAIL_BASE} + sub`;
+  const FOOTER_BLOCK_TAGS = /^(?:DIV|P|HR|H[1-6]|UL|OL|BLOCKQUOTE|PRE|TABLE|DETAILS|SECTION|ARTICLE|ASIDE|HEADER|FOOTER|NAV|MAIN|FIGURE|DL|FORM)$/i;
   function bareSubHasText(sub) {
     for (let n = sub.previousSibling; n && n.nodeType !== 1; n = n.previousSibling) if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return true;
-    for (let n = sub.nextSibling; n && n.nodeType !== 1; n = n.nextSibling) if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return true;
+    for (let n = sub.nextSibling; n; n = n.nextSibling) {
+      if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return true;
+      if (n.nodeType === 1) return !FOOTER_BLOCK_TAGS.test(n.tagName || "");
+    }
     return false;
   }
   function markFooterMixedSubs(root) {
@@ -5604,7 +5608,7 @@
     if (checkPair !== null) return;
     const active = Object.keys(CHECK_NAMES).filter(checkOn), before = checkRead();
     for (const id of checkUnsent) if (!active.includes(id)) checkUnsent.delete(id); // switched off since: nothing to resend
-    if (!force && !checkUnsent.size && active.every(id => before[id]?.result === "ok" && checkResults[id]?.result === "ok")) return;
+    if (!force && !checkUnsent.size && active.every(id => before[id]?.result === "ok" && checkResults[id]?.result === "ok" && (id !== "bolddigits" || before[id].seen === checkResults[id].seen))) return;
     const epoch = checkEpoch, hash = location.hash, options = JSON.stringify(settings);
     const fontsLoaded = D.fonts.status === "loaded";
     checkPairFonts = fontsLoaded;

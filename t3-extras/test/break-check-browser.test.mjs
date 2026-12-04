@@ -540,3 +540,21 @@ test('Heavier digits for Bold fonts (f): a healthy Bold area plus a second selec
   assert.deepEqual(await ev('window.__T3X_CHECK_TEST__.broken()'),['bolddigits']);
   assert.deepEqual(errors,[]);
 });
+
+test('Heavier digits for Bold fonts (g): restart with healthy cached 1/1 and 2 healthy picks updates stored and /screen counts to 2/2',{timeout:60000},async t=>{
+  const gate=`<script>if(sessionStorage.getItem('t3x:hold-state')){const nf=window.fetch.bind(window);let rel;const p=new Promise(r=>{rel=r;});window.releaseState=rel;window.fetch=async(u,o)=>{if(typeof u==='string'&&new URL(u,location.href).pathname==='/state')await p;return nf(u,o);};}</script>`;
+  const pg=args=>page(args).replace('<script id="t3x-js">',()=>gate+'<script id="t3x-js">');
+  const f=await fixture(t,pg,{families:[BOLD_FIXTURE]}),{ev,until,send,errors}=await chrome(t,f.base+'/',f.dir);
+  await ev(`window.__T3X_CHECK_TEST__.change({fontThreadtitles:{family:'Bold fixture',size:null}});1`);
+  await until(`window.__T3X_CHECK_TEST__.snapshot().results.bolddigits?.matched===1`);
+  await ev(`window.__T3X_CHECK_TEST__.change({fontFooter:{family:'Bold fixture',size:null},fontSources:{footer:'own',threadtitles:'own'}});sessionStorage.setItem('t3x:hold-state','1');1`);
+  await until(`window.__T3X_CHECK_TEST__.read().bolddigits?.matched===2`);
+  await send('Page.reload');
+  await until(`window.releaseState && window.__T3X_CHECK_TEST__?.read?.().bolddigits?.matched===2 && window.__T3X_CHECK_TEST__.buildWhy()==='nostate'`);
+  await ev(`window.releaseState();1`);
+  await until(`window.__T3X_CHECK_TEST__.snapshot().results.bolddigits?.seen===2`);
+  assert.deepEqual(await ev('window.__T3X_CHECK_TEST__.snapshot().results.bolddigits'),{result:'ok',seen:2,matched:2});
+  const sent=boldSent(f).map(x=>new URLSearchParams(x.slice(8))).filter(q=>q.get('kind')==='result').map(q=>`${q.get('seen')}/${q.get('matched')}`);
+  assert.equal(sent.at(-1),'2/2');
+  assert.deepEqual(errors,[]);
+});
