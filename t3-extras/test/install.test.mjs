@@ -90,6 +90,8 @@ test("rehearsal: an empty root with the pinned files installs exactly fonts.json
   assert.equal(installed().length, 149);
   assert.equal(fs.readFileSync(path.join(home, "fonts.json"), "utf8"), fs.readFileSync(path.join(src, "fonts.json"), "utf8"));
   assert.equal(JSON.parse(fs.readFileSync(path.join(home, "font-about.json"), "utf8")).listVersion, manifest.listVersion);
+  assert.equal(fs.readFileSync(path.join(home, "font-about.json"), "utf8"), fs.readFileSync(path.join(src, "font-about.json"), "utf8"), "the repo's About records, byte for byte");
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(home, "font-about.json"), "utf8")).records).sort(), manifest.families.map((f) => f.name).sort(), "a record for each of the 82 families");
   // A second run with a stray file: install.sh's cleanup removes it and keeps every pinned file.
   fs.writeFileSync(path.join(home, "fonts", "stray-latin-400.woff2"), "x");
   const second = run(root, { T3X_FONTS_DIR: fontsDir });

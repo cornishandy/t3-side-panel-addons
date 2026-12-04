@@ -133,16 +133,60 @@ test("Visualizations' menu has the Bold group too (no T3 fonts there); the â€¹ â
 
 // ---------------------------------------------------------------- About records
 
-test("font-about.json: list 4, the 71 records exactly as at d4da159, none for the eleven", () => {
+// Item G (Andy, 4 Dec 2026, ~3:42 AM, card "Optional": "Yes, do it (Recommended)"): two existing records change
+// in exactly these fields; undoing them gives d4da159's record back, byte for byte.
+const G = {
+  Kalam: { was: "Thin strokes, as from a felt-tip or ballpoint pen", now: "Strokes as from a felt-tip or ballpoint pen" },
+  "Yanone Kaffeesatz": {
+    was: "From Google Fonts' description, the font's GitHub page, Fontwerk's designer page and Fonts In Use. Not found in them: how it was made, what it's based on, what it was made for.",
+    now: "From Google Fonts' description, the font's GitHub page and Fonts In Use. Not found in them: how it was made, what it's based on, what it was made for.",
+    link: { text: "Fontwerk's designer page", url: "https://fontwerk.com/designers/yanone" },
+  },
+};
+const NEW_ABOUT = JSON.parse(read("test/fixtures/font-about-list4-new.sha256.json"));
+
+test("font-about.json: list 4, all 82 families have a record; 69 exactly as at d4da159, Kalam and Yanone Kaffeesatz only item G", () => {
   assert.equal(ABOUT.listVersion, 4);
   assert.equal(ABOUT.listVersion, FONTS.listVersion);
   assert.equal(sha(JSON.stringify(ABOUT.note)), ABOUT_BASE.noteSha);
-  assert.deepEqual(Object.keys(ABOUT.records), ABOUT_BASE.records.map(([n]) => n));
-  for (const [name, want] of ABOUT_BASE.records) assert.equal(sha(JSON.stringify(ABOUT.records[name])), want, name);
-  for (const n of NAMES11) assert.equal(ABOUT.records[n], undefined, n);
+  assert.deepEqual(Object.keys(ABOUT.records), [...ABOUT_BASE.records.map(([n]) => n), ...NAMES11], "the 71 in their order, then the eleven");
+  assert.deepEqual(Object.keys(ABOUT.records).sort(), F.map((f) => f.name).sort(), "exactly the catalogue's families");
+  const untouched = ABOUT_BASE.records.filter(([name]) => !(name in G));
+  assert.equal(untouched.length, 69);
+  for (const [name, want] of untouched) assert.equal(sha(JSON.stringify(ABOUT.records[name])), want, name);
+  const base = new Map(ABOUT_BASE.records);
+  const kalam = structuredClone(ABOUT.records.Kalam);
+  assert.equal(kalam.apart[1], G.Kalam.now);
+  kalam.apart[1] = G.Kalam.was;
+  assert.equal(sha(JSON.stringify(kalam)), base.get("Kalam"), "Kalam differs only in apart[1]");
+  const yan = structuredClone(ABOUT.records["Yanone Kaffeesatz"]);
+  assert.equal(yan.storySources.text, G["Yanone Kaffeesatz"].now);
+  assert.ok(!yan.storySources.links.some((l) => /fontwerk/i.test(l.url) || l.text === G["Yanone Kaffeesatz"].link.text), "the Fontwerk link is gone");
+  assert.deepEqual(yan.storySources, ABOUT.records["Yanone Kaffeesatz Bold"].storySources, "the same sources line as Yanone Kaffeesatz Bold");
+  yan.storySources.text = G["Yanone Kaffeesatz"].was;
+  yan.storySources.links.splice(2, 0, G["Yanone Kaffeesatz"].link);
+  assert.equal(sha(JSON.stringify(yan)), base.get("Yanone Kaffeesatz"), "Yanone Kaffeesatz differs only in storySources");
+  assert.deepEqual(NEW_ABOUT.records.map(([n]) => n), NAMES11);
+  for (const [name, want] of NEW_ABOUT.records) assert.equal(sha(JSON.stringify(ABOUT.records[name])), want, `${name}: the confirmed wording`);
   const sent = fontAboutProjection(ABOUT, FONTS);
   assert.equal(sent.listVersion, 4);
-  assert.equal(Object.keys(sent.records).length, 71);
+  assert.equal(Object.keys(sent.records).length, 82);
+  for (const n of [...NAMES11, ...Object.keys(G)]) assert.deepEqual(sent.records[n], ABOUT.records[n], `${n}: the service sends the whole record`);
+});
+
+test("the eleven new records make real About cards (Kalam Bold included); Kalam's card shows item G's trait", () => {
+  const cat = catalog();
+  const sent = fontAboutProjection(ABOUT, FONTS).records;
+  const ctx = { median: cat.xRatioMedian, usage: [], uiWidth: FONTS.measuredWith.uiWidth };
+  for (const n of NAMES11) {
+    const m = plain(C.fontAbout(cat.find((f) => f.name === n), sent[n], ctx));
+    assert.ok(m && m.kind === "font" && m.name === n, `${n}: a card`);
+    assert.deepEqual([m.desc, m.strip, m.card], [ABOUT.records[n].desc, ABOUT.records[n].strip, ABOUT.records[n].apart.slice(0, 2)], n);
+    assert.ok(m.technical.includes(`${ABOUT.records[n].weightLoaded} weight`), `${n}: the loaded weight`);
+    assert.ok(m.panel.rows.some(([, v]) => v === ABOUT.records[n].weight), `${n}: the Weight row`);
+  }
+  const k = plain(C.fontAbout(cat.find((f) => f.name === "Kalam"), sent.Kalam, ctx));
+  assert.deepEqual(k.card, ["Letters slant steeply to the right", G.Kalam.now]);
 });
 
 test("a face with no record has no About card and nothing throws; Kalam's card still builds", () => {
@@ -151,7 +195,12 @@ test("a face with no record has no About card and nothing throws; Kalam's card s
   const ctx = { median: cat.xRatioMedian, usage: [] };
   assert.equal(C.fontAbout(bold, undefined, ctx), null);
   assert.equal(C.fontAbout(bold, null, ctx), null);
-  const card = C.fontAbout(kalam, fontAboutProjection(ABOUT, FONTS).records.Kalam, ctx);
+  // A synthetic list missing one record: the service drops nothing else, and that face has no card.
+  const { "Kalam Bold": _gone, ...rest } = ABOUT.records;
+  const sent = fontAboutProjection({ ...ABOUT, records: rest }, FONTS);
+  assert.equal(Object.keys(sent.records).length, 81);
+  assert.equal(C.fontAbout(bold, sent.records["Kalam Bold"], ctx), null);
+  const card = C.fontAbout(kalam, sent.records.Kalam, ctx);
   assert.ok(card && card.name === "Kalam", "an existing record still makes a card");
 });
 

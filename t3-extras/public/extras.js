@@ -4594,6 +4594,7 @@
   // Display names and Settings labels share one source; keeper identifiers stay in CHECK_NAMES.
   const ADDON_NAMES = [
     { id: "threadtitles", name: "Thread titles font", plural: false, setting: null, settingsLabel: "Fonts… → Thread titles" },
+    { id: "bolddigits", name: "Bold font digits", plural: true, setting: null, settingsLabel: "Fonts… → Bold group" },
     { id: "onerow", name: "One-row titles", plural: true, setting: "oneRowTitles", settingsLabel: "One-row titles" },
     { id: "compact", name: "Compact threads", plural: true, setting: "compactThreads", settingsLabel: "Compact threads" },
     { id: "marker", name: "Selected thread marker", plural: false, setting: "marker", settingsLabel: "Selected thread marker" },
@@ -5380,7 +5381,7 @@
   // ---------- break check (checker 1) ----------
   // No DOM text, ids, settings values or discovered font families enter a result.
   const CHECKER_VERSION = "1";
-  const CHECK_NAMES = { threadtitles: "Thread titles font", onerow: "One-row titles", compact: "Compact threads", marker: "Selected thread marker", panel: "panel", bars: "bars", header: "header", composer: "composer", older: "Older" };
+  const CHECK_NAMES = { threadtitles: "Thread titles font", onerow: "One-row titles", compact: "Compact threads", marker: "Selected thread marker", panel: "panel", bars: "bars", header: "header", composer: "composer", older: "Older", bolddigits: "Bold font digits" };
   const CHECK_CACHE = "t3x:break-check:v1";
   let checkVersion = null, checkPair = null, checkEpoch = 0, checkIdentity = null;
   let checkResults = {};
@@ -5442,6 +5443,7 @@
     if (id === "onerow") return settings.oneRowTitles;
     if (id === "compact") return settings.compactThreads;
     if (id === "marker") return settings.marker !== "off";
+    if (id === "bolddigits") return boldDigitRoles().length > 0;
     return features[id].on();
   }
   // Both readings and display-time naming require the same current on-screen anchor.
@@ -5484,6 +5486,9 @@
         if (selected.length) result("marker", selected.length, selected.filter(el => settings.marker === "outline" ? getComputedStyle(el).outlineStyle === "solid" && markerOutlineWide(parseFloat(getComputedStyle(el).outlineWidth), devicePixelRatio) : getComputedStyle(el, "::after").content === '""' && parseFloat(getComputedStyle(el, "::after").width) === 3).length);
       }
     }
+    // Bold font digits: each area whose face is in the Bold group, matched when its digit face loaded and draws
+    // as T3's system font at 600. Counts only: no family, area or text enters the reading.
+    if (checkOn("bolddigits")) out.bolddigits = boldDigitsReading();
     // Inserted features: eligible only with their existing, unique anchor on screen.
     // Healthy = own connected node inside it; broken = that node missing. No anchor = unchecked.
     // Older also requires a qualifying age according to its existing folding function.
@@ -5568,6 +5573,17 @@
       checkUI();
     });
   }
+  // A Bold face just committed (the letter face, with or without its digit face). A pick's own wake runs before
+  // the face loads, so without this its digits would wait for the next state poll. When they have no reading yet,
+  // or the stored one no longer matches, start a fresh pair now (as a settings change does). Once per commit.
+  function checkBoldCommitted() {
+    checkVersionReady.then(() => {
+      if (disposed || !checkOn("bolddigits")) return;
+      if (JSON.stringify(checkResults.bolddigits) === JSON.stringify(boldDigitsReading())) return;
+      checkCancel("fonts");
+      checkWake(true);
+    });
+  }
   function checkDisplay() {
     const build = checkBuild();
     if (!build || build.key !== checkIdentity || lastState?.compat?.trial?.alertsStopped) return { parts: [], names: [] };
@@ -5594,12 +5610,14 @@
   }
   function checkBroken() { return checkDisplay().parts.map(p => p.id); }
   function checkCopy(build, parts) {
-    const checks = { threadtitles:`title hook with the add-on's font ("${ROLE.threadtitles.alias}"); failed check: title's font wasn't the add-on's font`, onerow:"title with one-row ellipsis", compact:"compact title layout", marker:"selected thread marker" };
+    const checks = { threadtitles:`title hook with the add-on's font ("${ROLE.threadtitles.alias}"); failed check: title's font wasn't the add-on's font`, onerow:"title with one-row ellipsis", compact:"compact title layout", marker:"selected thread marker",
+      bolddigits:`each Bold-group font's digit face ("<alias> Digits" from ${DIGIT_SOURCE}, weight ${DIGIT_WEIGHT}); failed check: the digit face didn't load, or its digits didn't match T3's system font at 600` };
+    const counted = { bolddigits: ["Bold-group font areas", "areas"] };
     return [`T3 version: ${build.full}`, `Add-ons version: ${checkVersion}`, `Checker version: ${CHECKER_VERSION}`,
       ...parts.map(({id, names}) => [
         `${id}: ${names.map(n => n.name).join("; ")} (as shown on the thread open when copied).`,
         ...names.map(n => n.setting ? `${n.name} — Settings label "${n.settingsLabel}"` : `${n.name} — ${n.settingsLabel}`),
-        checks[id] ? `looked for ${checks[id]}; eligible rows seen: ${checkResults[id].seen}; rows matched: ${checkResults[id].matched}.`
+        checks[id] ? `looked for ${checks[id]}; ${counted[id]?.[0] ?? "eligible rows"} seen: ${checkResults[id].seen}; ${counted[id]?.[1] ?? "rows"} matched: ${checkResults[id].matched}.`
           : "its spot on screen: yes; the add-on's node inside it: no.",
       ].join("\n")),
       "Repo: ~/Documents/ChatGPT/t3-side-panel-addons", ...parts.flatMap(({id}) => [
@@ -7364,6 +7382,26 @@
   }
 
   const roleFaces = Object.fromEntries(Object.keys(ROLE).map(k => [k, null])); // { key, group, face, digits }
+  /** The areas whose loaded face is in the Bold group (the break check's "Bold font digits"). */
+  const boldDigitRoles = () => Object.values(roleFaces).filter((rf) => rf?.group === "bold");
+  // One detached canvas for the break check's width readings; never attached, so the page is never changed.
+  let boldDigitsCanvas = null;
+  /** A Bold-group area's digits draw as intended: its digit face loaded and is in the document, and, where this
+   *  browser draws system digits at 600 wider than at 400, the face's digits at text weight 400 measure as system
+   *  digits at 600 (the same test as test/break-check-digits.test.mjs). A failed lookup leaves digits null. */
+  function boldDigitsDraw(rf) {
+    if (!rf?.digits || rf.digits.status !== "loaded" || !D.fonts.has(rf.digits)) return false;
+    const c = (boldDigitsCanvas ??= D.createElement("canvas").getContext("2d"));
+    if (!c) return false;
+    const w = (font) => { c.font = font; return c.measureText("0123456789").width; };
+    const at400 = w(`400 40px "${rf.digits.family.replace(/^["']|["']$/g, "")}", monospace`), sys400 = w("400 40px BlinkMacSystemFont"), sys600 = w("600 40px BlinkMacSystemFont");
+    return Math.abs(sys600 - sys400) > 0.5 ? Math.abs(at400 - sys600) < 0.05 : true;
+  }
+  /** One break-check reading for "Bold font digits": counts only, never a family, area or text. */
+  function boldDigitsReading() {
+    const bold = boldDigitRoles(), matched = bold.filter(boldDigitsDraw).length;
+    return { result: matched === bold.length ? "ok" : "broken", seen: bold.length, matched };
+  }
   const roleTokens = Object.fromEntries(Object.keys(ROLE).map(k => [k, 0]));
   /** Removes an area's letter face and its digit face (if any) from the document. */
   function dropRoleFaces(role) {
@@ -7477,6 +7515,7 @@
     if (digits) D.fonts.add(digits);
     roleFaces[role] = { key, group, face, digits };
     D.documentElement.setAttribute(r.attr, "");
+    if (group === "bold" && typeof checkBoldCommitted === "function") checkBoldCommitted();
     if (role === "viz") await prepareVisualization(f, size, token);
   }
   function applyFonts() {

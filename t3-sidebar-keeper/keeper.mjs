@@ -3305,7 +3305,7 @@ function scanWrapHooks(fd, layout) {
 // Compatibility state is deliberately outside state.json's replace-on-save lifecycle.
 const COMPAT = path.join(HOME, "compat.json");
 const SCREEN = process.env.T3X_SCREEN_FILE || path.join(os.homedir(), ".local/share/t3-extras/screen.json");
-const ADDON_NAMES = ["Wrapped titles", "Thread titles font", "One-row titles", "Compact threads", "Selected thread marker", "panel", "bars", "header", "composer", "Older"];
+const ADDON_NAMES = ["Wrapped titles", "Thread titles font", "One-row titles", "Compact threads", "Selected thread marker", "panel", "bars", "header", "composer", "Older", "Bold font digits"];
 function readJson(file, fallback = {}) {
   try { const value = JSON.parse(fs.readFileSync(file, "utf8")); return value && typeof value === "object" && !Array.isArray(value) ? value : fallback; } catch { return fallback; }
 }

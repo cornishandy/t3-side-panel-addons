@@ -26,7 +26,7 @@ const fontFile = (f) => FONT_DIRS.map((d) => path.join(d, f)).find((p) => fs.exi
 const FONTS = JSON.parse(fs.readFileSync(path.join(SRC, "fonts.json"), "utf8"));
 const FIXTURE = JSON.parse(fs.readFileSync(path.join(SRC, "test/fixtures/font-about.fixture.json"), "utf8"));
 const HAVE_FONTS = !!fontFile("klee-one-latin-400.woff2") && !!fontFile("zen-kurenaido-latin-400.woff2");
-// The shipped records (all 71 families), for the tests that need Yomogi's and Barlow Condensed's warnings or a filtered font.
+// The shipped records (all 82 families), for the tests that need Yomogi's and Barlow Condensed's warnings or a filtered font.
 const SHIPPED = fs.existsSync(path.join(SRC, "font-about.json")) ? JSON.parse(fs.readFileSync(path.join(SRC, "font-about.json"), "utf8")) : null;
 const HAVE_SHIPPED = HAVE_FONTS && !!SHIPPED && ["yomogi", "barlow-condensed", "kalam"].every((f) => fontFile(`${f}-latin-400.woff2`));
 // Families whose files this harness can serve. List 3's files are not in the installed folder, so a hover on one never draws a card.
@@ -41,7 +41,8 @@ const server = { aboutMode: "ok", aboutDelay: 0, catalogHits: 0, aboutHits: 0, b
 const page = () => `<!doctype html><html><head><meta charset="utf-8"><style>${THEME}</style><link rel="stylesheet" href="/extras.css"></head><body>${server.body}<button id="anchor" style="position:fixed;left:20px;bottom:20px">✦</button>
 <script>window.__T3X_PICK_TEST__ = {}; window.__errors = []; addEventListener("error", (e) => __errors.push(String(e.message))); addEventListener("unhandledrejection", (e) => __errors.push(String(e.reason)));</script><script src="/extras.js"></script></body></html>`;
 function aboutBody() {
-  const base = fontAboutProjection(server.records === "shipped" ? SHIPPED : FIXTURE, FONTS);
+  const withoutKalamBold = () => { const { "Kalam Bold": _gone, ...rest } = SHIPPED.records; return { ...SHIPPED, records: rest }; };
+  const base = fontAboutProjection(server.records === "shipped" ? SHIPPED : server.records === "shipped-no-kalam-bold" ? withoutKalamBold() : FIXTURE, FONTS);
   if (server.aboutMode === "mismatch") return { ...base, listVersion: FONTS.listVersion + 1 };
   if (server.aboutMode === "html") return { ...base, records: { ...base.records, "Klee One": { ...base.records["Klee One"], desc: '<img src=x onerror="window.__xss=1"> & <b>bold</b>' } } };
   return base;
@@ -681,13 +682,36 @@ test("7A: a font with no record: one muted line in the panel and docked card; ho
   assert.deepEqual(await ev("window.__errors"), []);
 });
 
-test("list 4: Kalam Bold has no record yet: the panel shows one muted line, nothing throws; Kalam's own card still shows", { timeout: 90_000, skip: (!HAVE_SHIPPED || !fontFile("kalam-latin-700.woff2")) && "shipped records or font files not found (set T3X_FONTS_DIR)" }, async () => {
-  await load({ records: "shipped", settings: { ...SETTINGS, fontMain: { family: "Kalam Bold", size: null } } });
+// List 4's eleven About records (Andy, 4 Dec 2026, ~3:42 AM, card "1. About"), and item G on Kalam's trait.
+const NEW11 = ["Kalam Bold", "Playpen Sans Bold", "Zen Maru Gothic Bold", "Yanone Kaffeesatz Bold", "Fira Sans Condensed Bold", "Potta One", "Baloo 2", "Lilita One", "Boogaloo", "Grandstander", "Big Shoulders Display"];
+const HAVE_NEW11 = HAVE_SHIPPED && NEW11.every((n) => fontFile(FONTS.families.find((f) => f.name === n).file));
+test("list 4: each of the eleven Bold faces shows its real About panel (Kalam Bold included); Kalam's shows item G's trait", { timeout: 240_000, skip: !HAVE_NEW11 && "shipped records or list-4 font files not found (set T3X_FONTS_DIR)" }, async () => {
+  const panel = `document.querySelector(".t3x-fabout:not(.t3x-fabout-docked)")`;
+  for (const name of NEW11) {
+    const rec = SHIPPED.records[name];
+    await load({ records: "shipped", settings: { ...SETTINGS, fontMain: { family: name, size: null } } });
+    await openFonts();
+    const s = await ev(`(() => { const p = ${panel}; return { hidden: p.hidden, name: p.querySelector(".t3x-fabout-name")?.textContent ?? null, text: p.textContent, heads: [...p.querySelectorAll("h4")].map((h) => h.textContent) }; })()`);
+    assert.equal(s.hidden, false, name);
+    assert.equal(s.name, name, `${name}: its own panel`);
+    assert.doesNotMatch(s.text, /No details for this font/, name);
+    assert.ok(s.heads.includes("What sets it apart"), `${name}: ${s.heads}`);
+    for (const t of [...rec.apart, rec.weight, rec.letters]) assert.ok(s.text.includes(t), `${name}: shows "${t}"`);
+  }
+  await load({ records: "shipped", settings: { ...SETTINGS, fontMain: { family: "Kalam", size: null } } });
+  await openFonts();
+  const text = await ev(`document.querySelector(".t3x-fabout:not(.t3x-fabout-docked)").textContent`);
+  assert.ok(text.includes("Strokes as from a felt-tip or ballpoint pen"), "item G's wording");
+  assert.doesNotMatch(text, /Thin strokes, as from a felt-tip/);
+  assert.deepEqual(await ev("window.__errors"), []);
+});
+
+test("a record missing from the list (synthetic: no Kalam Bold): one muted line, nothing throws; Kalam's own card still shows", { timeout: 90_000, skip: (!HAVE_SHIPPED || !fontFile("kalam-latin-700.woff2")) && "shipped records or font files not found (set T3X_FONTS_DIR)" }, async () => {
+  await load({ records: "shipped-no-kalam-bold", settings: { ...SETTINGS, fontMain: { family: "Kalam Bold", size: null } } });
   await openFonts();
   const panel = `document.querySelector(".t3x-fabout:not(.t3x-fabout-docked)")`;
   assert.deepEqual(await ev(`[${panel}.hidden, ${panel}.textContent]`), [false, "No details for this font.Hide this fontHides it from every font list; Show hidden brings it back."], "no record: one line, then Hide");
-  // Regular Kalam, one of the 71 records, still has its card.
-  await load({ records: "shipped", settings: { ...SETTINGS, fontMain: { family: "Kalam", size: null } } });
+  await load({ records: "shipped-no-kalam-bold", settings: { ...SETTINGS, fontMain: { family: "Kalam", size: null } } });
   await openFonts();
   const text = await ev(`${panel}.textContent`);
   assert.doesNotMatch(text, /^No details for this font/);

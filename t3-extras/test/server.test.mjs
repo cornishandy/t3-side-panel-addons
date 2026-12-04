@@ -766,7 +766,7 @@ test("/font-about sends the records' public fields at the list's version, never 
   const r = await get("/font-about", { Origin: "t3code://app" });
   const about = JSON.parse(r.body);
   assert.equal(about.listVersion, 4);
-  assert.equal(Object.keys(about.records).length, 71, "the eleven list-4 faces have no record yet");
+  assert.equal(Object.keys(about.records).length, 82, "every list-4 family, the eleven Bold faces included");
   assert.doesNotMatch(r.body, /"sources"|tech-mac\.json|\/Users\//);
   assert.equal(typeof about.records["Klee One"].desc, "string");
   const cat = JSON.parse((await get("/font-catalog", { Origin: "t3code://app" })).body);

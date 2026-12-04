@@ -203,7 +203,8 @@ for (const [label, records] of recordSets) {
       assert.ok(r.desc.trim().split(/\s+/).length <= 20, `${name}: desc has ${r.desc.split(/\s+/).length} words`);
       assert.doesNotMatch(r.strip, /\d/, `${name}: strip has digits`);
       assert.ok(Array.isArray(r.apart) && r.apart.length >= 2 && r.apart.length <= 3, `${name}: 2-3 traits`);
-      assert.ok(["Regular", "Light", "Thin", "Bold", "Medium", "SemiBold"].includes(r.weightLoaded), `${name}: weightLoaded ${r.weightLoaded}`);
+      // "Extra Bold" (two words, as the records spell weight names) and "Black": the list-4 cuts (R2/R3, 4 Dec 2026).
+      assert.ok(["Regular", "Light", "Thin", "Bold", "Medium", "SemiBold", "Extra Bold", "Black"].includes(r.weightLoaded), `${name}: weightLoaded ${r.weightLoaded}`);
       assert.equal(typeof r.copyLatinOnly, "boolean", name);
       assert.ok(Array.isArray(r.familyScripts), name);
       if (r.copyLatinOnly && r.familyScripts.length) assert.match(r.letters, /This copy is Latin only; the full font also has [^.]+\.$/, name);
@@ -227,12 +228,14 @@ for (const [label, records] of recordSets) {
   });
 }
 
-test("every family before list 4 has a record; the eleven list-4 faces have none until Andy confirms their wording", (t) => {
+test("every family has a record: the 71 earlier ones and the eleven list-4 faces Andy confirmed (4 Dec 2026)", (t) => {
   if (!shipped) return t.todo("font-about.json is not in the repo yet: the writer's checked records arrive later");
   assert.equal(shipped.listVersion, fonts.listVersion);
   const missing = F.filter((f) => !shipped.records[f.name]).map((f) => f.name);
-  assert.deepEqual(missing, NEW11, "all 71 earlier families have a record; the eleven new ones wait for their drafts");
-  assert.equal(Object.keys(shipped.records).length, F.length - NEW11.length);
+  assert.deepEqual(missing, [], "every family in the list has a record");
+  assert.equal(Object.keys(shipped.records).length, F.length);
+  assert.equal(F.length, 82);
+  for (const n of NEW11) assert.ok(shipped.records[n], `${n}: its confirmed record`);
   assert.ok(shipped.records.Yomogi.letters, "Yomogi's record");
 });
 

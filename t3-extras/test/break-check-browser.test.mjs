@@ -429,3 +429,69 @@ test('break-check names: approved labels, visible pieces, anchors, copy and refr
   });
   assert.deepEqual(c.errors,[]);await ev('window.t3xTeardown();1');
 });
+
+// Bold font digits (Andy, 4 Dec 2026, card "4. Sys check": "Add keeper runtime check"). A Bold-group catalogue entry on
+// the fixture font; a page variant where "System Font Regular" no longer resolves (as in bold-digits.test.mjs).
+const BOLD_FIXTURE={name:'Bold fixture',source:'google',group:'bold',style:'print',file:'fixture.ttf',size:100};
+const failSystemFont=`<script>{const F=window.FontFace;window.FontFace=function(family,src,opts){if(typeof src==='string'&&src.includes('System Font Regular'))src='local("T3X No Such Font For This Test")';return new F(family,src,opts);};window.FontFace.prototype=F.prototype;}</script>`;
+const boldPage=fail=>args=>page(args).replace('<script id="t3x-js">',()=>(fail?failSystemFont:'')+'<script id="t3x-js">');
+const boldSent=f=>f.requests.filter(x=>x.startsWith('/screen?')&&new URLSearchParams(x.slice(8)).get('addon')==='bolddigits');
+
+test('Bold font digits (a, c): not checked without a Bold pick; a Bold pick whose system digits load reads ok and is sent after two readings',{timeout:90000},async t=>{
+  const f=await fixture(t,boldPage(false),{families:[BOLD_FIXTURE]}),{ev,until,errors}=await chrome(t,f.base+'/',f.dir);
+  const read=()=>ev('window.__T3X_CHECK_TEST__.read().bolddigits');
+  // (c) An ordinary downloaded pick and T3's own font: no reading, and a full pair stores and sends nothing for it.
+  await ev(`window.__T3X_CHECK_TEST__.change({fontThreadtitles:{family:'Downloaded fixture',size:null}});1`);
+  await until(`[...document.fonts].some(f=>f.family==='T3X Thread titles'&&f.status==='loaded')`);
+  assert.equal(await read(),undefined,'an ordinary pick is not checked');
+  await ev('window.__T3X_CHECK_TEST__.cancel();window.__T3X_CHECK_TEST__.wake(true);1');await wait(5300);
+  assert.equal(await ev('window.__T3X_CHECK_TEST__.snapshot().results.bolddigits'),undefined);
+  assert.equal(boldSent(f).length,0);
+  // (a) The Bold pick: its digit face loads; the commit starts a pair (no state poll needed), which agrees and sends ok.
+  await ev(`window.__T3X_CHECK_TEST__.change({fontThreadtitles:{family:'Bold fixture',size:null}});1`);
+  await until(`window.__T3X_CHECK_TEST__.read().bolddigits?.seen===1`);
+  assert.deepEqual(await read(),{result:'ok',seen:1,matched:1});
+  assert.ok(await ev(`[...document.fonts].some(f=>f.family.replace(/^["']|["']$/g,'')==='T3X Thread titles Digits'&&f.status==='loaded')`),'the digit face is in the document');
+  await until(`window.__T3X_CHECK_TEST__.snapshot().results.bolddigits?.result==='ok'`);
+  for(let i=0;i<100&&!boldSent(f).length;i++) await wait(50);
+  assert.deepEqual(boldSent(f).map(x=>{const q=new URLSearchParams(x.slice(8));return [q.get('kind'),q.get('result'),q.get('seen'),q.get('matched')];}),[['result','ok','1','1']]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.screen)).results.filter(x=>x.id==='bolddigits').map(({addon,result,seen,matched})=>({addon,result,seen,matched})),[{addon:'Bold font digits',result:'ok',seen:1,matched:1}]);
+  assert.equal(await ev(`Boolean(document.querySelector('.t3x-breakcheck,.t3x-check-dot'))`),false);
+  assert.doesNotMatch(boldSent(f).join('\n'),/Bold%20fixture|Bold\+fixture|T3X|PRIVATE/,'counts only, no family names');
+  assert.deepEqual(errors,[]);
+});
+
+test('Bold font digits (b, c): when System Font Regular fails, two agreeing readings report broken, post /screen and name it with the keeper commands; off a Bold pick it is never shown',{timeout:90000},async t=>{
+  const f=await fixture(t,boldPage(true),{families:[BOLD_FIXTURE]}),{ev,until,errors}=await chrome(t,f.base+'/',f.dir);
+  const read=()=>ev('window.__T3X_CHECK_TEST__.read().bolddigits');
+  await ev(`window.__T3X_CHECK_TEST__.change({fontThreadtitles:{family:'Bold fixture',size:null}});1`);
+  await until(`window.__T3X_CHECK_TEST__.read().bolddigits?.seen===1`);
+  assert.deepEqual(await read(),{result:'broken',seen:1,matched:0},'letters load, the digit face does not');
+  assert.equal(await ev(`[...document.fonts].some(f=>/ Digits["']?$/.test(f.family))`),false);
+  assert.equal((await ev('window.__T3X_CHECK_TEST__.read()')).threadtitles.result,'ok','the letter face itself still applies');
+  assert.equal(boldSent(f).length,0,'one reading sends nothing');
+  await until(`window.__T3X_CHECK_TEST__.snapshot().results.bolddigits?.result==='broken'`);
+  for(let i=0;i<100&&!boldSent(f).length;i++) await wait(50);
+  assert.deepEqual(boldSent(f).map(x=>{const q=new URLSearchParams(x.slice(8));return [q.get('kind'),q.get('result'),q.get('seen'),q.get('matched')];}),[['result','broken','1','0']]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.screen)).results.filter(x=>x.id==='bolddigits').map(({addon,result,seen,matched})=>({addon,result,seen,matched})),[{addon:'Bold font digits',result:'broken',seen:1,matched:0}]);
+  assert.deepEqual(await ev('window.__T3X_CHECK_TEST__.broken()'),['bolddigits']);
+  await ev(`window.__T3X_CHECK_TEST__.openPanel(document.querySelector('#anchor'));1`);
+  await until(`document.querySelector('.t3x-breakcheck')`);
+  assert.equal(await ev(`document.querySelector('.t3x-breakcheck > div').textContent`),"On T3 build 4736, Bold font digits aren't showing.");
+  assert.equal(await ev(`document.querySelector('.t3x-breakcheck').dataset.checkIds`),'bolddigits');
+  await ev(`document.querySelector('.t3x-check-copy').click();1`);await until('window.copied');
+  const copied=await ev('window.copied');
+  assert.match(copied,/^bolddigits: Bold font digits \(as shown on the thread open when copied\)\.$/m);
+  assert.match(copied,/^Bold font digits — Fonts… → Bold group$/m);
+  assert.ok(copied.includes(`from local("System Font Regular"), weight 600 1000`),copied);
+  assert.match(copied,/Bold-group font areas seen: 1; areas matched: 0\.$/m);
+  assert.ok(copied.includes(`node ~/.local/share/t3-sidebar-keeper/keeper.mjs --false-alarm "Bold font digits" --build "${BUILD}"`));
+  assert.ok(copied.includes(`node ~/.local/share/t3-sidebar-keeper/keeper.mjs --confirm-real "Bold font digits" --build "${BUILD}"`));
+  assert.doesNotMatch(copied,/Bold fixture|PRIVATE/);
+  // (c) Back to T3's own font: no reading, nothing named, though the broken result stays stored for this build.
+  await ev(`window.__T3X_CHECK_TEST__.change({fontThreadtitles:{family:'T3 system font',size:null}});1`);
+  await until(`window.__T3X_CHECK_TEST__.read().bolddigits===undefined`);
+  await until(`!document.querySelector('.t3x-breakcheck')`);
+  assert.deepEqual(await ev('window.__T3X_CHECK_TEST__.broken()'),[]);
+  assert.deepEqual(errors,[]);
+});
