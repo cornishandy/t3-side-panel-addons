@@ -1,0 +1,113 @@
+// The Reply footer font reaches the whole footer (4 Dec 2026): the verdict table, a Made so far fold, a Team fold
+// after it, and the closing small line, in both of its forms (a bare <sub>, or <p> holding only a <sub>), with zero,
+// one or two folds. Controls, links, file paths and code keep their own fonts there, as in the first fold. It reaches
+// nothing outside the footer: an ordinary table and fold before the verdict table, and content after the small line.
+// Real extras.css in T3's headless Chromium; computed font-family only (no font files). Never attaches to T3.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const SRC = fileURLToPath(new URL("..", import.meta.url));
+function newestHeadlessChrome() {
+  const root = path.join(os.homedir(), ".t3/tools/chrome-headless-shell/mac-arm64");
+  const versions = fs.existsSync(root) ? fs.readdirSync(root).filter((v) => /^\d+(\.\d+)+$/.test(v)) : [];
+  versions.sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+  return path.join(root, versions[0] ?? "missing", "chrome-headless-shell");
+}
+const CHROME = process.env.T3X_CHROME || newestHeadlessChrome();
+const OUT_ROOT = process.env.T3X_GROUPING_OUT || path.join(SRC, "task-output");
+
+// T3's fold markup (its ChatMarkdown collapsible), with a table and the usual inline pieces in each cell.
+const bits = (id) => `<span data-k="${id}-text">text 12</span> <a data-k="${id}-link" href="https://example.com/x">a link</a> <a data-k="${id}-path" class="chat-markdown-file-link" href="#f">notes.md</a> <code data-k="${id}-code">x = 1</code> <button data-k="${id}-control" type="button">Go</button>`;
+const fold = (id, summary) => `<div class="my-2 border-y"><div data-slot="collapsible" data-markdown-details="" data-markdown-details-open="true"><button type="button" data-slot="collapsible-trigger" data-markdown-details-summary=""><span>${summary}</span></button><div><div data-markdown-details-content=""><h3 data-k="${id}-heading">Fold heading</h3><p data-k="${id}-p">Fold prose</p><div class="chat-markdown-table-container"><table><thead><tr><th data-k="${id}-th">Who</th><th>What</th><th>When</th></tr></thead><tbody><tr><td data-k="${id}-td">${bits(id)}</td><td>b</td><td>c</td></tr></tbody></table></div></div></div></div></div>`;
+const card = (id) => `<div class="chat-markdown-table-container"><table><thead><tr><th data-k="${id}-verdict"><span itemprop="settle-no">Don't settle yet</span></th><th>reason</th><th>1 of 2 done</th></tr></thead><tbody><tr><td data-k="${id}-cardtd">${bits(`${id}-card`)}</td><td>b</td><td>c</td></tr></tbody></table></div>`;
+const usage = (id, form) => form === "p" ? `<p><sub data-k="${id}-usage">${bits(`${id}-usage`)}</sub></p>` : `<sub data-k="${id}-usage">${bits(`${id}-usage`)}</sub>`;
+// Before the footer: an ordinary table and an ordinary fold. After it: a fold, a small line in each form, prose.
+const message = (id, folds, form) => `<div data-message-role="assistant"><div class="chat-markdown" data-msg="${id}">
+<p>Body prose.</p>
+<div class="chat-markdown-table-container"><table><thead><tr><th>A</th><th>B</th><th>C</th></tr></thead><tbody><tr><td data-k="${id}-before-td">ordinary 3</td><td>x</td><td>y</td></tr></tbody></table></div>
+${fold(`${id}-before`, "An ordinary fold")}
+<hr>
+${card(id)}${folds >= 1 ? fold(`${id}-made`, '<span itemprop="made">Made so far</span> · 2 items') : ""}${folds >= 2 ? fold(`${id}-team`, "Team · Opus wrote this reply") : ""}${usage(id, form)}
+${fold(`${id}-after`, "A fold after the footer")}
+<p><sub data-k="${id}-after-psub">after 1</sub></p>
+<p data-k="${id}-after-p">After prose</p>
+</div></div>`;
+const CASES = [0, 1, 2].flatMap((folds) => ["sub", "p"].map((form) => ({ id: `f${folds}${form}`, folds, form })));
+const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>:root { --font-sans: Arial, sans-serif; --font-mono: Menlo, monospace; } body { font-family: var(--font-sans); }</style>
+<link rel="stylesheet" href="/extras.css"></head><body>${CASES.map((c) => message(c.id, c.folds, c.form)).join("\n")}</body></html>`;
+
+test("the footer font reaches every fold and the small line, keeps its exclusions, and nothing outside the footer", { timeout: 60_000 }, async (t) => {
+  assert.ok(fs.existsSync(CHROME), `headless Chrome missing: ${CHROME}`);
+  const srv = http.createServer((req, res) => {
+    const name = new URL(req.url, "http://x").pathname;
+    if (name === "/extras.css") { res.writeHead(200, { "Content-Type": "text/css; charset=utf-8" }); return res.end(fs.readFileSync(path.join(SRC, "public/extras.css"))); }
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); res.end(PAGE);
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  fs.mkdirSync(path.join(OUT_ROOT, "tmp"), { recursive: true });
+  const profile = fs.mkdtempSync(path.join(OUT_ROOT, "tmp", "chprof-"));
+  const chrome = spawn(CHROME, ["--headless", "--disable-gpu", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], { stdio: "ignore" });
+  let ws;
+  t.after(() => { try { ws?.close(); } catch {} chrome.kill("SIGKILL"); srv.close(); fs.rmSync(profile, { recursive: true, force: true }); });
+  let url = "";
+  for (let i = 0; i < 150 && !url; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    try { const [port] = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n"); url = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((x) => x.type === "page")?.webSocketDebuggerUrl ?? ""; } catch {}
+  }
+  ws = new WebSocket(url);
+  await new Promise((r) => ws.addEventListener("open", r, { once: true }));
+  let id = 0;
+  const pending = new Map();
+  ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id) { pending.get(m.id)?.(m); pending.delete(m.id); } });
+  const send = (method, params = {}) => new Promise((resolve) => { const n = ++id; pending.set(n, resolve); ws.send(JSON.stringify({ id: n, method, params })); });
+  const ev = async (expression) => { const m = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }); assert.ok(!m.result?.exceptionDetails, JSON.stringify(m.result?.exceptionDetails)); return m.result.result.value; };
+  await send("Page.navigate", { url: `http://127.0.0.1:${srv.address().port}/` });
+  for (let i = 0; i < 100 && !(await ev(`document.readyState === "complete" && document.styleSheets.length > 1`)); i++) await new Promise((r) => setTimeout(r, 50));
+  // First family of every marked element, under a given set of areas switched on.
+  const fontsWith = (attrs) => ev(`(() => { const h = document.documentElement; for (const a of [...h.attributes]) if (a.name.startsWith("data-t3x-")) h.removeAttribute(a.name);
+    for (const a of ${JSON.stringify(attrs)}) h.setAttribute(a, "");
+    return Object.fromEntries([...document.querySelectorAll("[data-k]")].map((e) => [e.dataset.k, getComputedStyle(e).fontFamily.split(",")[0].trim().replace(/^["']|["']$/g, "")])); })()`);
+
+  const FOOTER_ONLY = ["data-t3x-ffooter"];
+  const ALL = ["data-t3x-ffooter", "data-t3x-flinks", "data-t3x-fpaths", "data-t3x-ftables", "data-t3x-fm", "data-t3x-ft-replies", "data-t3x-fh", "data-t3x-ft-headings"];
+  for (const [label, attrs] of [["footer alone", FOOTER_ONLY], ["footer with Links, File paths, Tables, Replies and Headings", ALL]]) {
+    const f = await fontsWith(attrs);
+    const on = (a) => attrs.includes(a);
+    for (const c of CASES) {
+      const parts = [`${c.id}-card`, `${c.id}-usage`, ...(c.folds >= 1 ? [`${c.id}-made`] : []), ...(c.folds >= 2 ? [`${c.id}-team`] : [])];
+      const where = `${label}, ${c.folds} fold(s), small line as ${c.form === "p" ? "<p><sub>" : "<sub>"}`;
+      assert.equal(f[`${c.id}-verdict`], "T3X Footer", `${where}: verdict`);
+      assert.equal(f[`${c.id}-usage`], "T3X Footer", `${where}: the small line`);
+      for (const p of parts) {
+        assert.equal(f[`${p}-text`], "T3X Footer", `${where}: ${p} text`);
+        assert.equal(f[`${p}-control`], "Arial", `${where}: ${p} control keeps T3's font`);
+        assert.equal(f[`${p}-link`], on("data-t3x-flinks") ? "T3X Links" : "Arial", `${where}: ${p} link`);
+        assert.equal(f[`${p}-path`], on("data-t3x-fpaths") ? "T3X Paths" : "Arial", `${where}: ${p} file path`);
+        assert.equal(f[`${p}-code`], "Menlo", `${where}: ${p} code`);
+      }
+      for (const fd of [...(c.folds >= 1 ? ["made"] : []), ...(c.folds >= 2 ? ["team"] : [])]) {
+        assert.equal(f[`${c.id}-${fd}-td`], "T3X Footer", `${where}: ${fd} fold cell`);
+        assert.equal(f[`${c.id}-${fd}-th`], "T3X Footer", `${where}: ${fd} fold header`);
+        assert.equal(f[`${c.id}-${fd}-p`], "T3X Footer", `${where}: ${fd} fold prose`);
+        assert.notEqual(f[`${c.id}-${fd}-heading`], "T3X Heading", `${where}: ${fd} fold heading is not a reply heading`);
+      }
+      // Outside the footer: before the verdict table and after the small line keep their own fonts.
+      assert.equal(f[`${c.id}-before-td`], on("data-t3x-ftables") ? "T3X Tables" : "Arial", `${where}: ordinary table before`);
+      assert.equal(f[`${c.id}-before-text`], on("data-t3x-ftables") ? "T3X Tables" : "Arial", `${where}: ordinary fold before`);
+      assert.equal(f[`${c.id}-before-p`], on("data-t3x-ft-replies") ? "T3X Main" : "Arial", `${where}: ordinary fold prose before`);
+      assert.equal(f[`${c.id}-before-heading`], on("data-t3x-ft-headings") ? "T3X Heading" : "Arial", `${where}: ordinary fold heading before`);
+      for (const k of ["after-td", "after-text", "after-th", "after-p", "after-psub", "after-heading"]) assert.notEqual(f[`${c.id}-${k}`], "T3X Footer", `${where}: ${k} after the footer`);
+      assert.equal(f[`${c.id}-after-td`], on("data-t3x-ftables") ? "T3X Tables" : "Arial", `${where}: a fold's table after the footer`);
+      assert.equal(f[`${c.id}-after-p`], on("data-t3x-ft-replies") ? "T3X Main" : "Arial", `${where}: prose after the footer`);
+    }
+  }
+  // Without the footer area switched on, nothing in the footer takes its font.
+  const off = await fontsWith(["data-t3x-ftables"]);
+  assert.ok(Object.values(off).every((v) => v !== "T3X Footer"));
+});

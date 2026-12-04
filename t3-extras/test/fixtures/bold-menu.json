@@ -1,0 +1,82 @@
+{
+ "note": "The Thread titles menu Andy confirmed on the board (4 Dec 2026, card \"1. Confirm\": \"Yes, build it (Recommended)\"): confirm/order.json withKalamBold, with the filter settings it was drawn with (print only on, show semi-cursive off, nothing hidden; current pick Mochiy Pop One).",
+ "settings": {
+  "printOnly": true,
+  "showPartly": false,
+  "showHidden": false,
+  "hiddenFonts": [],
+  "current": "Mochiy Pop One"
+ },
+ "groups": [
+  {
+   "label": "T3 Code settings",
+   "rows": 4
+  },
+  {
+   "label": "Handwritten",
+   "rows": 41
+  },
+  {
+   "label": "Rounded print",
+   "rows": 7
+  },
+  {
+   "label": "Condensed print",
+   "rows": 7
+  },
+  {
+   "label": "Bold",
+   "rows": 12
+  }
+ ],
+ "bold": [
+  {
+   "name": "Yanone Kaffeesatz Bold",
+   "label": "Yanone Kaffeesatz Bold · new, narrow, tall"
+  },
+  {
+   "name": "Boogaloo",
+   "label": "Boogaloo · new, narrow, tall"
+  },
+  {
+   "name": "Big Shoulders Display",
+   "label": "Big Shoulders Display · new, tall"
+  },
+  {
+   "name": "Fira Sans Condensed Bold",
+   "label": "Fira Sans Condensed Bold · new"
+  },
+  {
+   "name": "Lilita One",
+   "label": "Lilita One · new"
+  },
+  {
+   "name": "Zen Maru Gothic Bold",
+   "label": "Zen Maru Gothic Bold · new"
+  },
+  {
+   "name": "Kalam Bold",
+   "label": "Kalam Bold · new"
+  },
+  {
+   "name": "Baloo 2",
+   "label": "Baloo 2 · new"
+  },
+  {
+   "name": "Grandstander",
+   "label": "Grandstander · new"
+  },
+  {
+   "name": "Playpen Sans Bold",
+   "label": "Playpen Sans Bold · new"
+  },
+  {
+   "name": "Potta One",
+   "label": "Potta One · new"
+  },
+  {
+   "name": "Mochiy Pop One",
+   "label": "Mochiy Pop One"
+  }
+ ]
+}

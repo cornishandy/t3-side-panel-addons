@@ -484,15 +484,18 @@ for (const popMove of [true, false]) {
   });
 }
 
-test("the menu: \"new\" on list 3, Iansui's note, Rounded print between Handwritten and Condensed print", { timeout: 60_000 }, async () => {
+test("the menu: \"new\" on list 4, Iansui's note, Rounded print between Handwritten and Condensed print, Bold last", { timeout: 60_000 }, async () => {
   await load();
   await openFonts();
   const m = await ev(`(() => { const s = document.getElementById("t3x-font-family"); const labelOf = (o) => [...o.childNodes].filter((n) => !(n.classList && (n.classList.contains("mk") || n.classList.contains("mkt")))).map((n) => n.textContent).join(""); return { groups: [...s.querySelectorAll("optgroup")].map((g) => g.label), round: [...s.querySelectorAll("optgroup")].find((g) => g.label === "Rounded print") ? [...[...s.querySelectorAll("optgroup")].find((g) => g.label === "Rounded print").querySelectorAll("option")].map((o) => o.value).sort() : null, labels: Object.fromEntries([...s.querySelectorAll("option")].map((o) => [o.value, labelOf(o)])) }; })()`);
-  assert.deepEqual(m.groups, ["T3 Code settings", "Handwritten", "Rounded print", "Condensed print"]);
-  assert.deepEqual(m.round, ["Chiron GoRound TC", "Darumadrop One", "Gowun Dodum", "Kiwi Maru", "Mochiy Pop One", "Stick", "Tsukimi Rounded", "Zen Maru Gothic"]);
+  assert.deepEqual(m.groups, ["T3 Code settings", "Handwritten", "Rounded print", "Condensed print", "Bold"]);
+  assert.deepEqual(m.round, ["Chiron GoRound TC", "Darumadrop One", "Gowun Dodum", "Kiwi Maru", "Stick", "Tsukimi Rounded", "Zen Maru Gothic"], "Mochiy Pop One moved to Bold in list 4");
   assert.equal(m.labels.Iansui, "Iansui · a darker Klee One");
   for (const n of ["Yomogi", "Yusei Magic", "LXGW Marker Gothic", "Gowun Dodum", "Kiwi Maru", "Zen Maru Gothic", "Tsukimi Rounded"]) assert.equal(m.labels[n], n);
-  for (const n of ["Chiron GoRound TC", "Mochiy Pop One", "Stick", "Darumadrop One", "Short Stack", "Itim", "Mali", "Comic Relief", "Crafty Girls", "Swanky and Moo Moo", "Fuzzy Bubbles", "Delius"]) assert.equal(m.labels[n], `${n} · new`);
+  for (const n of ["Chiron GoRound TC", "Mochiy Pop One", "Stick", "Darumadrop One", "Short Stack", "Itim", "Mali", "Comic Relief", "Crafty Girls", "Swanky and Moo Moo", "Fuzzy Bubbles", "Delius"]) assert.equal(m.labels[n], n, "list 3's twelve are no longer new");
+  for (const n of ["Kalam Bold", "Playpen Sans Bold", "Zen Maru Gothic Bold", "Fira Sans Condensed Bold", "Potta One", "Baloo 2", "Lilita One", "Grandstander"]) assert.equal(m.labels[n], `${n} · new`);
+  assert.equal(m.labels["Yanone Kaffeesatz Bold"], "Yanone Kaffeesatz Bold · new, narrow, tall");
+  assert.equal(m.labels["Big Shoulders Display"], "Big Shoulders Display · new, tall");
   assert.equal(m.labels["Klee One"], "Klee One");
 });
 
@@ -675,6 +678,20 @@ test("7A: a font with no record: one muted line in the panel and docked card; ho
   await load({ aboutMode: "fail", settings: dekko });
   await openFonts();
   assert.equal(await ev(`${panel}.textContent`), "Font details couldn't load.Hide this fontHides it from every font list; Show hidden brings it back.", "a real failure keeps its line, then Hide");
+  assert.deepEqual(await ev("window.__errors"), []);
+});
+
+test("list 4: Kalam Bold has no record yet: the panel shows one muted line, nothing throws; Kalam's own card still shows", { timeout: 90_000, skip: (!HAVE_SHIPPED || !fontFile("kalam-latin-700.woff2")) && "shipped records or font files not found (set T3X_FONTS_DIR)" }, async () => {
+  await load({ records: "shipped", settings: { ...SETTINGS, fontMain: { family: "Kalam Bold", size: null } } });
+  await openFonts();
+  const panel = `document.querySelector(".t3x-fabout:not(.t3x-fabout-docked)")`;
+  assert.deepEqual(await ev(`[${panel}.hidden, ${panel}.textContent]`), [false, "No details for this font.Hide this fontHides it from every font list; Show hidden brings it back."], "no record: one line, then Hide");
+  // Regular Kalam, one of the 71 records, still has its card.
+  await load({ records: "shipped", settings: { ...SETTINGS, fontMain: { family: "Kalam", size: null } } });
+  await openFonts();
+  const text = await ev(`${panel}.textContent`);
+  assert.doesNotMatch(text, /^No details for this font/);
+  assert.ok(text.length > 200, "Kalam's About panel has its record");
   assert.deepEqual(await ev("window.__errors"), []);
 });
 

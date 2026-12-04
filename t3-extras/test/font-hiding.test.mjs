@@ -35,7 +35,7 @@ test("a hidden font leaves every list, stays when it is the current choice, and 
   const hidden = { ...base, hiddenFonts: ["Klee One"] };
   const print = names(C.fontOptions(catalog, hidden, "off"));
   assert.equal(print.includes("Klee One"), false);
-  assert.equal(print.length, 71 - 13 - 2 - 1);
+  assert.equal(print.length, 82 - 13 - 2 - 1);
   const kept = C.fontOptions(catalog, hidden, "Klee One").flatMap((g) => g.options).find((o) => o.name === "Klee One");
   assert.equal(kept.userHidden, true);
   assert.equal(kept.hidden, false);
@@ -43,7 +43,7 @@ test("a hidden font leaves every list, stays when it is the current choice, and 
   assert.doesNotMatch(kept.label, /Hide|Unhide|hidden by the filter/);
   const shown = names(C.fontOptions(catalog, { ...hidden, showHidden: true }, "off"));
   assert.equal(shown.includes("Klee One"), true);
-  assert.equal(shown.length, 71 - 13 - 2);
+  assert.equal(shown.length, 82 - 13 - 2);
   // Show hidden does not override Print only.
   const both = { ...base, hiddenFonts: ["Caveat"], showHidden: true };
   assert.equal(names(C.fontOptions(catalog, both, "off")).includes("Caveat"), false);
@@ -64,12 +64,12 @@ test("‹ › and the list length skip a hidden font, unless it is the current c
     cur = C.fontNeighbor(catalog, hidden, cur, 1);
   }
   assert.equal(seen.has("Klee One"), false);
-  assert.equal(seen.size, 71 - 13 - 2 - 1);
+  assert.equal(seen.size, 82 - 13 - 2 - 1);
   const back = { ...hidden, showHidden: true };
   assert.equal(names(C.fontOptions(catalog, back, "off")).includes("Klee One"), true);
   const staying = names(C.fontOptions(catalog, hidden, "Klee One"));
   assert.equal(staying.includes("Klee One"), true);
-  assert.equal(staying.length, 71 - 13 - 2);
+  assert.equal(staying.length, 82 - 13 - 2);
 });
 
 test("Width lines use the unrounded ratio, merge equal sizes, and name a third size", () => {
@@ -156,13 +156,14 @@ test("projections pass screen, uiWidth, story and storySources, and drop a non-h
   const kept = aboutRecords({ "Gowun Dodum": { desc: "d", story, storySources: { text: "From the page.", links: [] }, sources: [{ claim: "secret" }] } }, fonts);
   assert.deepEqual(kept.records["Gowun Dodum"].story, story);
   assert.equal("sources" in kept.records["Gowun Dodum"], false);
-  assert.equal(kept.listVersion, 3);
+  assert.equal(kept.listVersion, fonts.listVersion);
 });
 
 test("the twelve new families are list 3, print, and carry a screen score", () => {
   assert.deepEqual(F.filter((f) => f.newIn === 3).map((f) => f.name), NEW12);
   const sizes = { "Chiron GoRound TC": 105, "Mochiy Pop One": 90, Stick: 100, "Darumadrop One": 110, "Short Stack": 95, Itim: 120, Mali: 100, "Comic Relief": 95, "Crafty Girls": 100, "Swanky and Moo Moo": 150, "Fuzzy Bubbles": 95, Delius: 100 };
-  const groups = { "Chiron GoRound TC": "round", "Mochiy Pop One": "round", Stick: "round", "Darumadrop One": "round", "Short Stack": "hand", Itim: "hand", Mali: "hand", "Comic Relief": "hand", "Crafty Girls": "hand", "Swanky and Moo Moo": "hand", "Fuzzy Bubbles": "hand", Delius: "hand" };
+  // Mochiy Pop One moved to Bold in list 4 (4 Dec 2026); its newIn stays 3.
+  const groups = { "Chiron GoRound TC": "round", "Mochiy Pop One": "bold", Stick: "round", "Darumadrop One": "round", "Short Stack": "hand", Itim: "hand", Mali: "hand", "Comic Relief": "hand", "Crafty Girls": "hand", "Swanky and Moo Moo": "hand", "Fuzzy Bubbles": "hand", Delius: "hand" };
   for (const f of F.filter((x) => x.newIn === 3)) {
     assert.equal(f.group, groups[f.name], f.name);
     assert.equal(f.style, "print", f.name);
@@ -296,10 +297,11 @@ test("G8: the three re-measured screen scores keep their Defaults", () => {
   }
 });
 
-test("G9: eight list-3 families are Handwritten; four stay Rounded print", () => {
+test("G9: eight list-3 families are Handwritten; three stay Rounded print, Mochiy Pop One moved to Bold in list 4", () => {
   const hand = ["Short Stack", "Itim", "Mali", "Comic Relief", "Crafty Girls", "Swanky and Moo Moo", "Fuzzy Bubbles", "Delius"];
-  const round = ["Chiron GoRound TC", "Mochiy Pop One", "Stick", "Darumadrop One"];
+  const round = ["Chiron GoRound TC", "Stick", "Darumadrop One"];
   for (const name of hand) assert.equal(F.find((f) => f.name === name).group, "hand", name);
   for (const name of round) assert.equal(F.find((f) => f.name === name).group, "round", name);
+  assert.equal(F.find((f) => f.name === "Mochiy Pop One").group, "bold");
   assert.equal(F.find((f) => f.name === "Just Another Hand").group, "hand");
 });

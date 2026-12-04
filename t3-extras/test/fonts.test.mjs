@@ -7,15 +7,19 @@ import { latinWoff2, deriveTags, slug } from "../tools/fonts.mjs";
 const data = JSON.parse(fs.readFileSync(new URL("../fonts.json", import.meta.url), "utf8"));
 const F = data.families;
 
-const ROUND = ["Gowun Dodum", "Kiwi Maru", "Zen Maru Gothic", "Tsukimi Rounded", "Chiron GoRound TC", "Mochiy Pop One", "Stick", "Darumadrop One"];
+// Mochiy Pop One moved from Rounded print to Bold in list 4 (4 Dec 2026).
+const ROUND = ["Gowun Dodum", "Kiwi Maru", "Zen Maru Gothic", "Tsukimi Rounded", "Chiron GoRound TC", "Stick", "Darumadrop One"];
+const BOLD = ["Mochiy Pop One", "Kalam Bold", "Playpen Sans Bold", "Zen Maru Gothic Bold", "Yanone Kaffeesatz Bold", "Fira Sans Condensed Bold", "Potta One", "Baloo 2", "Lilita One", "Boogaloo", "Grandstander", "Big Shoulders Display"];
 
-test("71 families: 66 from Google Fonts, 5 built into macOS, names unique", () => {
-  assert.equal(F.length, 71);
-  assert.equal(F.filter((f) => f.source === "google").length, 66);
+test("82 families: 77 from Google Fonts, 5 built into macOS, names unique", () => {
+  assert.equal(F.length, 82);
+  assert.equal(F.filter((f) => f.source === "google").length, 77);
   assert.deepEqual(F.filter((f) => f.source === "mac").map((f) => f.name), ["Noteworthy", "Marker Felt", "Chalkboard SE", "Bradley Hand", "SignPainter"]);
-  assert.equal(new Set(F.map((f) => f.name)).size, 71);
+  assert.equal(new Set(F.map((f) => f.name)).size, 82);
   assert.equal(F.filter((f) => f.group === "cond").length, 7);
   assert.deepEqual(F.filter((f) => f.group === "round").map((f) => f.name), ROUND);
+  assert.deepEqual(F.filter((f) => f.group === "bold").map((f) => f.name), BOLD);
+  assert.deepEqual([...new Set(F.map((f) => f.group))].sort(), ["bold", "cond", "hand", "round"]);
 });
 
 test("Argon's style verdicts as data: 2 joined, 13 partly joined, the rest print; 8 stars, 7 hard to read", () => {
@@ -27,6 +31,9 @@ test("Argon's style verdicts as data: 2 joined, 13 partly joined, the rest print
   assert.equal(F.filter((f) => f.star).length, 8);
   assert.deepEqual(F.filter((f) => f.hard).map((f) => f.name).sort(), ["Amatic SC", "Give You Glory", "Just Another Hand", "Loved by the King", "Over the Rainbow", "Permanent Marker", "Rock Salt"]);
   assert.ok(F.filter((f) => f.group === "cond").every((f) => f.style === "print"));
+  assert.ok(F.filter((f) => f.group === "bold").every((f) => f.style === "print" && !f.star && !f.hard), "Bold: all print, unstarred, not hard (the board)");
+  assert.equal(F.find((f) => f.name === "Kalam Bold").style, "print", "rule K1");
+  assert.equal(F.find((f) => f.name === "Kalam").style, "partly", "regular Kalam stays semi-cursive");
 });
 
 test("every Google family is pinned: a gstatic woff2 and its real licence, each with a sha256", () => {
@@ -40,7 +47,14 @@ test("every Google family is pinned: a gstatic woff2 and its real licence, each 
     assert.ok(lic.url.startsWith(`https://raw.githubusercontent.com/google/fonts/${data.googleFontsCommit}/`), f.name);
     assert.match(f.licenceType, /^(OFL-1\.1|Apache-2\.0|UFL-1\.0)$/);
     for (const x of [font, lic]) assert.match(x.sha256, /^[0-9a-f]{64}$/);
-    assert.match(f.file, /^[a-z0-9-]+-latin-400\.woff2$/);
+    // The cut's weight is in the name: 400 for every family before list 4, the entry's weight for the Bold cuts.
+    assert.match(f.file, new RegExp(`^[a-z0-9-]+-latin-${f.weight ?? 400}\\.woff2$`), f.name);
+  }
+  // 66 families x (font + licence) + 11 fonts + 6 licences: the five "<Family> Bold" cuts share their family's licence.
+  assert.equal(data.files.length, 149);
+  assert.equal(new Set(data.files.map((x) => x.file)).size, data.files.length, "no file twice");
+  for (const name of ["Kalam", "Playpen Sans", "Zen Maru Gothic", "Yanone Kaffeesatz", "Fira Sans Condensed"]) {
+    assert.equal(F.find((f) => f.name === `${name} Bold`).licence, F.find((f) => f.name === name).licence, name);
   }
   assert.equal(F.find((f) => f.name === "Permanent Marker").licenceType, "Apache-2.0");
   for (const x of data.files) assert.match(x.file, /^[A-Za-z0-9._-]+$/, "install.sh's file-name rule");

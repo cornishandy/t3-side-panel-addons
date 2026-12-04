@@ -3,7 +3,7 @@
 #   ~/.local/share/t3-extras/ (server.mjs, lib.mjs, history.mjs, burn*.mjs, grouping*.mjs, fonts.json, public/, fonts/)
 #   (the service keeps its usage history there too: usage-history.jsonl, bounded)
 #   ~/Library/LaunchAgents/com.cornishandy.t3-extras.plist  (always on, 127.0.0.1:8793 only)
-# Fonts (46 Google families + their licences) are downloaded once from the pinned URLs in
+# Fonts (77 Google fonts + 72 licences: five Bold cuts share their family's) are downloaded once from the pinned URLs in
 # fonts.json and must match their sha256. The installer also creates an ECDSA P-256 key
 # (signing-key.pem, loader-key.json) and signs public/extras.sig. The private key stays here.
 # The loader inside T3 comes from the sidebar keeper (unit "extras"); install this first.

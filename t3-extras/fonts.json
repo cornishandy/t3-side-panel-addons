@@ -1,7 +1,7 @@
 {
  "note": "Fonts for the Heading and Body pickers: one place for the list, each family's style verdict and its measurements. Google families are fetched once by install.sh from the pinned fonts.gstatic.com URLs below (latin subset, one weight) with their licence from github.com/google/fonts at a pinned commit; each file must match its sha256. macOS families need nothing. Rebuild with tools/fonts.mjs. listVersion counts changes to this list: families added in a change carry newIn = that version and show \"new\" in the menus until the next change, which bumps listVersion. xRatio (lower case as a whole % of capital height), widthVsSystem (the sample sentence at the default size against T3’s built-in system font at 100%, signed whole %), sizeClamped and xRatioMedian come from tools/fonts.mjs measure; narrow and tall compare with the Handwritten medians of the families without newIn.",
- "listVersion": 3,
- "styleSource": "Gemini 4 Argon by eye, 19 Oct 2026 (coordinator: Noteworthy is print). star = Argon's top 8 for Andy's taste; hard = hard to read at 14-16 px. The eight families with newIn 2 (13 Nov 2026): Claude Opus 5.5, the builder, by eye at 14, 15 and 16 px in T3’s chrome-headless-shell 157 (a sentence, a pangram, 1Il|O0, curly quotes and dashes): all print, none hard to read small, none starred. oneWeight: the family has one weight (Google’s METADATA at the pinned commit: one weight and no weight axis; the Mac families’ files). smallCaps: the lower case is drawn as small capitals. dashesTouch: in T3 (its web UI, Chromium 152 and 157, 13 Nov 2026) the em dash runs into the next word (its ink reaches about twice its advance), so the record says so. hard re-judged 14 Nov 2026 by the consensus team at true size.",
+ "listVersion": 4,
+ "styleSource": "Gemini 4 Argon by eye, 19 Oct 2026 (coordinator: Noteworthy is print). star = Argon's top 8 for Andy's taste; hard = hard to read at 14-16 px. The eight families with newIn 2 (13 Nov 2026): Claude Opus 5.5, the builder, by eye at 14, 15 and 16 px in T3’s chrome-headless-shell 157 (a sentence, a pangram, 1Il|O0, curly quotes and dashes): all print, none hard to read small, none starred. oneWeight: the family has one weight (Google’s METADATA at the pinned commit: one weight and no weight axis; the Mac families’ files). smallCaps: the lower case is drawn as small capitals. dashesTouch: in T3 (its web UI, Chromium 152 and 157, 13 Nov 2026) the em dash runs into the next word (its ink reaches about twice its advance), so the record says so. hard re-judged 14 Nov 2026 by the consensus team at true size. The eleven families with newIn 4 (4 Dec 2026), the Bold group Andy confirmed on the board: all print, none starred, none hard to read (the board's verdicts; Kalam Bold is print by rule K1 while Kalam stays partly joined); \"<Family> Bold\" is a heavier cut of a family already in the list (rule N1) and weight is the cut loaded; measured in T3's chrome-headless-shell 158.0.8127.88, tags against the frozen medians (width 798.4, tallness 1.66).",
  "families": [
   {
    "name": "Amatic SC",
@@ -1503,7 +1503,7 @@
   {
    "name": "Mochiy Pop One",
    "source": "google",
-   "group": "round",
+   "group": "bold",
    "style": "print",
    "star": false,
    "hard": false,
@@ -1774,6 +1774,240 @@
     "letters": 1.055,
     "reading": 1.052
    }
+  },
+  {
+   "name": "Kalam Bold",
+   "source": "google",
+   "group": "bold",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 4,
+   "file": "kalam-latin-700.woff2",
+   "licence": "LICENSE-kalam.txt",
+   "licenceType": "OFL-1.1",
+   "weight": 700,
+   "width": 893.2,
+   "tallness": 1.6,
+   "narrow": false,
+   "tall": false,
+   "size": 95,
+   "sizeClamped": false,
+   "xRatio": 71,
+   "widthVsSystem": 1
+  },
+  {
+   "name": "Playpen Sans Bold",
+   "source": "google",
+   "group": "bold",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 4,
+   "file": "playpen-sans-latin-800.woff2",
+   "licence": "LICENSE-playpen-sans.txt",
+   "licenceType": "OFL-1.1",
+   "weight": 800,
+   "width": 1037.9,
+   "tallness": 1.45,
+   "narrow": false,
+   "tall": false,
+   "size": 90,
+   "sizeClamped": false,
+   "xRatio": 71,
+   "widthVsSystem": 11
+  },
+  {
+   "name": "Zen Maru Gothic Bold",
+   "source": "google",
+   "group": "bold",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 4,
+   "file": "zen-maru-gothic-latin-900.woff2",
+   "licence": "LICENSE-zen-maru-gothic.txt",
+   "licenceType": "OFL-1.1",
+   "weight": 900,
+   "width": 871.6,
+   "tallness": 1.54,
+   "narrow": false,
+   "tall": false,
+   "size": 105,
+   "sizeClamped": false,
+   "xRatio": 69,
+   "widthVsSystem": 9
+  },
+  {
+   "name": "Yanone Kaffeesatz Bold",
+   "source": "google",
+   "group": "bold",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 4,
+   "file": "yanone-kaffeesatz-latin-700.woff2",
+   "licence": "LICENSE-yanone-kaffeesatz.txt",
+   "licenceType": "OFL-1.1",
+   "weight": 700,
+   "width": 578,
+   "tallness": 2.33,
+   "narrow": true,
+   "tall": true,
+   "size": 100,
+   "sizeClamped": false,
+   "xRatio": 71,
+   "widthVsSystem": -31
+  },
+  {
+   "name": "Fira Sans Condensed Bold",
+   "source": "google",
+   "group": "bold",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 4,
+   "file": "fira-sans-condensed-latin-700.woff2",
+   "licence": "LICENSE-fira-sans-condensed.txt",
+   "licenceType": "OFL-1.1",
+   "weight": 700,
+   "width": 822.4,
+   "tallness": 1.62,
+   "narrow": false,
+   "tall": false,
+   "size": 95,
+   "sizeClamped": false,
+   "xRatio": 77,
+   "widthVsSystem": -7
+  },
+  {
+   "name": "Potta One",
+   "source": "google",
+   "group": "bold",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 4,
+   "file": "potta-one-latin-400.woff2",
+   "licence": "LICENSE-potta-one.txt",
+   "licenceType": "OFL-1.1",
+   "weight": 400,
+   "width": 1080.4,
+   "tallness": 1.41,
+   "narrow": false,
+   "tall": false,
+   "size": 90,
+   "sizeClamped": false,
+   "xRatio": 73,
+   "widthVsSystem": 16,
+   "oneWeight": true
+  },
+  {
+   "name": "Baloo 2",
+   "source": "google",
+   "group": "bold",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 4,
+   "file": "baloo-2-latin-800.woff2",
+   "licence": "LICENSE-baloo-2.txt",
+   "licenceType": "OFL-1.1",
+   "weight": 800,
+   "width": 904,
+   "tallness": 1.31,
+   "narrow": false,
+   "tall": false,
+   "size": 100,
+   "sizeClamped": false,
+   "xRatio": 80,
+   "widthVsSystem": 7
+  },
+  {
+   "name": "Lilita One",
+   "source": "google",
+   "group": "bold",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 4,
+   "file": "lilita-one-latin-400.woff2",
+   "licence": "LICENSE-lilita-one.txt",
+   "licenceType": "OFL-1.1",
+   "weight": 400,
+   "width": 840.8,
+   "tallness": 1.6,
+   "narrow": false,
+   "tall": false,
+   "size": 100,
+   "sizeClamped": false,
+   "xRatio": 72,
+   "widthVsSystem": 0,
+   "oneWeight": true
+  },
+  {
+   "name": "Boogaloo",
+   "source": "google",
+   "group": "bold",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 4,
+   "file": "boogaloo-latin-400.woff2",
+   "licence": "LICENSE-boogaloo.txt",
+   "licenceType": "OFL-1.1",
+   "weight": 400,
+   "width": 679,
+   "tallness": 2.05,
+   "narrow": true,
+   "tall": true,
+   "size": 105,
+   "sizeClamped": false,
+   "xRatio": 66,
+   "widthVsSystem": -15,
+   "oneWeight": true
+  },
+  {
+   "name": "Grandstander",
+   "source": "google",
+   "group": "bold",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 4,
+   "file": "grandstander-latin-800.woff2",
+   "licence": "LICENSE-grandstander.txt",
+   "licenceType": "OFL-1.1",
+   "weight": 800,
+   "width": 973.7,
+   "tallness": 1.29,
+   "narrow": false,
+   "tall": false,
+   "size": 95,
+   "sizeClamped": false,
+   "xRatio": 81,
+   "widthVsSystem": 10
+  },
+  {
+   "name": "Big Shoulders Display",
+   "source": "google",
+   "group": "bold",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 4,
+   "file": "big-shoulders-display-latin-800.woff2",
+   "licence": "LICENSE-big-shoulders-display.txt",
+   "licenceType": "OFL-1.1",
+   "weight": 800,
+   "width": 742.6,
+   "tallness": 2.07,
+   "narrow": false,
+   "tall": true,
+   "size": 85,
+   "sizeClamped": false,
+   "xRatio": 75,
+   "widthVsSystem": -25
   }
  ],
  "files": [
@@ -2436,6 +2670,91 @@
    "file": "LICENSE-delius.txt",
    "url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/delius/OFL.txt",
    "sha256": "d8eb8611f8c98d20cbf18a28425652d6022dc2a5cca15026b920f1f2bc92a612"
+  },
+  {
+   "file": "kalam-latin-700.woff2",
+   "url": "https://fonts.gstatic.com/s/kalam/v18/YA9Qr0Wd4kDdMtDqHTLMkiQqtbGs.woff2",
+   "sha256": "c1bc5092263cb16e72fa43621eb116966068950e1b77ffd38fd401dd43ce1120"
+  },
+  {
+   "file": "playpen-sans-latin-800.woff2",
+   "url": "https://fonts.gstatic.com/s/playpensans/v22/dg43_pj1p6gXP0gzAZgm4c8XQArSU7ACQSn4InRminM3FNuja01fTw.woff2",
+   "sha256": "d820e522909063eb8fbdd99a58c2ee37eb9766f99a69b359ad428fcac45e9924"
+  },
+  {
+   "file": "zen-maru-gothic-latin-900.woff2",
+   "url": "https://fonts.gstatic.com/s/zenmarugothic/v20/o-0XIpIxzW5b-RxT-6A8jWAtCp-caW9yO5Cb36v1vg.woff2",
+   "sha256": "3e04ec1d29dcfdd8dc0a52169a7ba78c0c07259ab6085cd6b1179ad955136dca"
+  },
+  {
+   "file": "yanone-kaffeesatz-latin-700.woff2",
+   "url": "https://fonts.gstatic.com/s/yanonekaffeesatz/v34/3y9I6aknfjLm_3lMKjiMgmUUYBs04aUXNxt9gW2LIftoEdKZd2GKKHD0VTtI.woff2",
+   "sha256": "b4ff5261d168702b855caa1a5e1bc8067ff32364a231fd16076284df9604b1c0"
+  },
+  {
+   "file": "fira-sans-condensed-latin-700.woff2",
+   "url": "https://fonts.gstatic.com/s/firasanscondensed/v11/wEOsEADFm8hSaQTFG18FErVhsC9x-tarWU3IuMR0cjRYhY8.woff2",
+   "sha256": "b21b9c5fee0a26a8735cf1ffc9f7dc5dcf71bdcc45889190654f5a75c0c27033"
+  },
+  {
+   "file": "potta-one-latin-400.woff2",
+   "url": "https://fonts.gstatic.com/s/pottaone/v19/FeVSS05Bp6cy7xI-Yfxg2pRmuWxWwg.woff2",
+   "sha256": "98914bb178221153c1fc926aa12dc4674b629977be6c0c425279d2a5dd577d72"
+  },
+  {
+   "file": "LICENSE-potta-one.txt",
+   "url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/pottaone/OFL.txt",
+   "sha256": "fe55933bcfad354914050fe0e7c879bd666a623f1e363a651198ac40c271cd26"
+  },
+  {
+   "file": "baloo-2-latin-800.woff2",
+   "url": "https://fonts.gstatic.com/s/baloo2/v23/wXK0E3kTposypRydzVT08TS3JnAmtdiayppo_leP6HcMqzQ.woff2",
+   "sha256": "05dada341dc76ec6b755324afb74e998c57db06147c4c6d362d51132050aa6f4"
+  },
+  {
+   "file": "LICENSE-baloo-2.txt",
+   "url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/baloo2/OFL.txt",
+   "sha256": "ad09b05dc8bc678c9daf7c4c5f7ef1f55e5726127f4330b2e98e40b9dffcb860"
+  },
+  {
+   "file": "lilita-one-latin-400.woff2",
+   "url": "https://fonts.gstatic.com/s/lilitaone/v17/i7dPIFZ9Zz-WBtRtedDbYEF8RXi4EwQ.woff2",
+   "sha256": "8d6cd0f298738a92ca9bf6e13f54a9191afd06ce04ea00ebbf24499c017191b7"
+  },
+  {
+   "file": "LICENSE-lilita-one.txt",
+   "url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/lilitaone/OFL.txt",
+   "sha256": "255d5debbb80eb2ea762644311f266a279e8778f00156655a516e2b7781a63e1"
+  },
+  {
+   "file": "boogaloo-latin-400.woff2",
+   "url": "https://fonts.gstatic.com/s/boogaloo/v25/kmK-Zq45GAvOdnaW6y1C9yvyoO1L.woff2",
+   "sha256": "331ce0e7ee747fd70870614975f9108a5eea203fa14bec587840a77d39121945"
+  },
+  {
+   "file": "LICENSE-boogaloo.txt",
+   "url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/boogaloo/OFL.txt",
+   "sha256": "4653c63a4bab99aa50de5190853fa21ea6c0a25d69d49f5a42cd51f0f67665e0"
+  },
+  {
+   "file": "grandstander-latin-800.woff2",
+   "url": "https://fonts.gstatic.com/s/grandstander/v20/ga6fawtA-GpSsTWrnNHPCSIMZhhKpFjyNZIQD9-5P3_ct_NDiQhJYQ.woff2",
+   "sha256": "f454e102920b2566a78d604e9162e148f6bac1bc9665b10818c9dff9e42fda07"
+  },
+  {
+   "file": "LICENSE-grandstander.txt",
+   "url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/grandstander/OFL.txt",
+   "sha256": "c98642ce049ee94f1868c47db44dbdc69e1800e2cf3edb539f030ac4abc22ceb"
+  },
+  {
+   "file": "big-shoulders-display-latin-800.woff2",
+   "url": "https://fonts.gstatic.com/s/bigshouldersdisplay/v24/fC1MPZJEZG-e9gHhdI4-NBbfd2ys3SjJCx12wPgf9g-_3F0YdQ88FFkwSDH92ZWI0g.woff2",
+   "sha256": "44241ec636f7d619bedaf3ee739abce7f4cb82ddef7658d90c65aa8408b2e3ca"
+  },
+  {
+   "file": "LICENSE-big-shoulders-display.txt",
+   "url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/bigshouldersdisplay/OFL.txt",
+   "sha256": "338f9c050f19daeda1d597243faf79f3a3d437c338af58cb7047617d0ce08771"
   }
  ],
  "googleFontsCommit": "47d54ca1ebb14fd864695f1d39dc734f39017c33",

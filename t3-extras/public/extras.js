@@ -546,8 +546,8 @@
   ].map(([name, css, note]) => Object.freeze({ name, css, note, source: "t3", group: "t3", style: "print", width: 0 })));
   const t3Font = (name) => T3_FONTS.find((f) => f.name === name) || null;
 
-  /** The menus' groups, in order (Rounded print added 13 Nov 2026, after Handwritten). */
-  const FONT_GROUPS = Object.freeze([["t3", "T3 Code settings"], ["hand", "Handwritten"], ["round", "Rounded print"], ["cond", "Condensed print"]]);
+  /** The menus' groups, in order (Rounded print added 13 Nov 2026, after Handwritten; Bold 4 Dec 2026, last). */
+  const FONT_GROUPS = Object.freeze([["t3", "T3 Code settings"], ["hand", "Handwritten"], ["round", "Rounded print"], ["cond", "Condensed print"], ["bold", "Bold"]]);
   /** The service's catalog as the pickers use it: T3's own fonts first, then the families (names checked, at most
    *  200), each marked isNew while its defined newIn equals the list's defined listVersion. A catalog from before
    *  list versions (no listVersion) marks nothing new. */
@@ -7165,6 +7165,15 @@
   // families and demanded picker names are fetched from the allowlist; macOS uses local().
 
   const DIGITLESS = "U+0-2F, U+3A-10FFFF";
+  // Bold-group picks (4 Dec 2026, D1): digits 0-9 stay in T3's system font but at weight 600, or the text's own
+  // weight when heavier. A second face, family "<alias> Digits", sits right after the alias in every area's CSS
+  // stack. "System Font Regular" reaches SF (Chromium blocks the .SFNS-* names); SF is variable, so the text's
+  // weight is held inside the face's range. No size-adjust: digits keep T3's size. Other picks load no digit face,
+  // so the name matches nothing and digits draw exactly as before; a failed local lookup does the same.
+  const DIGIT_RANGE = "U+30-39";
+  const DIGIT_SOURCE = 'local("System Font Regular")';
+  const DIGIT_WEIGHT = "600 1000";
+  const digitAlias = (alias) => `${alias} Digits`;
   const ROLE = {
     head: { key: "fontHead", alias: "T3X Heading", attr: "data-t3x-fh" },
     body: { key: "fontBody", alias: "T3X Body", attr: "data-t3x-fb" },
@@ -7354,8 +7363,17 @@
     for (const option of select.options) queueFontName(option.value);
   }
 
-  const roleFaces = Object.fromEntries(Object.keys(ROLE).map(k => [k, null])); // { key, face }
+  const roleFaces = Object.fromEntries(Object.keys(ROLE).map(k => [k, null])); // { key, group, face, digits }
   const roleTokens = Object.fromEntries(Object.keys(ROLE).map(k => [k, 0]));
+  /** Removes an area's letter face and its digit face (if any) from the document. */
+  function dropRoleFaces(role) {
+    const cur = roleFaces[role];
+    if (cur) {
+      D.fonts.delete(cur.face);
+      if (cur.digits) D.fonts.delete(cur.digits);
+    }
+    roleFaces[role] = null;
+  }
   /** An area set to one of T3's own fonts loads no face: its CSS falls back to this variable instead
    *  (written into the owned #t3x-dyn style as --t3x-base-<attr>). */
   const roleBases = {};
@@ -7402,7 +7420,7 @@
     try {
       await applyRoleNow(role, token);
     } catch {
-      if (!disposed && token === roleTokens[role]) { if (roleFaces[role]) D.fonts.delete(roleFaces[role].face); roleFaces[role] = null; D.documentElement.removeAttribute(ROLE[role].attr); if (role === "viz") publishVisualization(null); }
+      if (!disposed && token === roleTokens[role]) { dropRoleFaces(role); D.documentElement.removeAttribute(ROLE[role].attr); if (role === "viz") publishVisualization(null); }
     } finally {
       if (!disposed && typeof syncFontWorkspace === "function") syncFontWorkspace();
       // the ✦ panel's font names switch to their face once it loads
@@ -7419,8 +7437,7 @@
     const r = ROLE[role];
     const pick = activePick(role);
     const drop = () => {
-      if (roleFaces[role]) D.fonts.delete(roleFaces[role].face);
-      roleFaces[role] = null;
+      dropRoleFaces(role);
       setRoleBase(role, null);
       D.documentElement.removeAttribute(r.attr);
       if (role === "viz") publishVisualization(null);
@@ -7431,8 +7448,7 @@
     const f = cat?.find((x) => x.name === pick.family);
     if (!f || (f.source === "t3" && role === "viz")) return drop();
     if (f.source === "t3") {
-      if (roleFaces[role]) D.fonts.delete(roleFaces[role].face);
-      roleFaces[role] = null;
+      dropRoleFaces(role);
       setRoleBase(role, f.css);
       D.documentElement.setAttribute(r.attr, "");
       return;
@@ -7440,7 +7456,10 @@
     setRoleBase(role, null);
     const size = sizeOf(f, pick);
     const key = `${f.name}|${size}`;
-    if (roleFaces[role]?.key === key) {
+    // The face is reused only for the same family, size and group: a family that moves into (or out of) the
+    // Bold group between catalog versions gains (or loses) its digit face on the next load.
+    const group = typeof f.group === "string" ? f.group : null;
+    if (roleFaces[role]?.key === key && roleFaces[role].group === group) {
       D.documentElement.setAttribute(r.attr, "");
       if (role === "viz" && !vizWire?.face) await prepareVisualization(f, size, token);
       return;
@@ -7449,11 +7468,14 @@
     if (disposed || token !== roleTokens[role]) return;
     if (!src) return drop();
     const face = new FontFace(r.alias, src, { unicodeRange: DIGITLESS, sizeAdjust: `${size}%`, weight: "1 1000" });
-    await face.load();
+    const digitFace = group === "bold" ? new FontFace(digitAlias(r.alias), DIGIT_SOURCE, { unicodeRange: DIGIT_RANGE, weight: DIGIT_WEIGHT }) : null;
+    // A failed digit lookup (say macOS renames the system font) never blocks the letter face: digits stay as before.
+    const [, digits] = await Promise.all([face.load(), digitFace ? digitFace.load().then(() => digitFace, () => null) : null]);
     if (disposed || token !== roleTokens[role]) return;
-    if (roleFaces[role]) D.fonts.delete(roleFaces[role].face);
+    dropRoleFaces(role);
     D.fonts.add(face);
-    roleFaces[role] = { key, face };
+    if (digits) D.fonts.add(digits);
+    roleFaces[role] = { key, group, face, digits };
     D.documentElement.setAttribute(r.attr, "");
     if (role === "viz") await prepareVisualization(f, size, token);
   }
@@ -10124,8 +10146,7 @@
     for (const el of D.querySelectorAll(".t3x-made-hover")) el.classList.remove("t3x-made-hover");
     for (const role of Object.keys(ROLE)) {
       D.documentElement.removeAttribute(ROLE[role].attr);
-      if (roleFaces[role]) D.fonts.delete(roleFaces[role].face);
-      roleFaces[role] = null;
+      dropRoleFaces(role);
     }
     delete W.t3xTeardown;
   };
