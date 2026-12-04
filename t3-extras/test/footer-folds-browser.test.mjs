@@ -271,6 +271,16 @@ localStorage.setItem("t3x:settings:v1", JSON.stringify({
   assert.equal(await fam('[data-k="l1-second-td"]'), "T3X Tables");
   assert.equal(await fam('[data-k="l1-second-heading"]'), "T3X Heading");
   assert.equal(await fam("#l1-sub"), "Arial");
+  // Adding itemprop="settle-yes" onto an existing span keeps an adjacent Appendix in Replies on first paint.
+  const attrFirstPaint = await ev(`(async () => {
+    document.body.insertAdjacentHTML("afterbegin", '<div data-message-role="assistant"><div class="chat-markdown"><hr><div class="chat-markdown-table-container"><table><thead><tr><th><span id="attr-verdict">Settle</span></th><th>Reason</th><th>Status</th></tr></thead></table></div><div><div data-markdown-details><button data-markdown-details-summary>Appendix</button><div data-markdown-details-content><p id="attr-appendix">Ordinary prose</p></div></div></div></div></div>');
+    await new Promise((r) => requestAnimationFrame(() => {
+      document.getElementById("attr-verdict").setAttribute("itemprop", "settle-yes");
+      requestAnimationFrame(r);
+    }));
+    return getComputedStyle(document.getElementById("attr-appendix")).fontFamily.split(",")[0].trim().replace(/^["']|["']$/g, "");
+  })()`);
+  assert.equal(attrFirstPaint, "T3X Main", "itemprop verdict attribute mutation never flashes Footer on first paint");
   // Teardown clears both markers.
   await ev(`window.t3xTeardown(); 1`);
   assert.equal(await ev(`document.querySelectorAll("[data-t3x-footer-mixed]").length`), 0, "teardown clears data-t3x-footer-mixed");

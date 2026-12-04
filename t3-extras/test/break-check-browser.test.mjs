@@ -530,3 +530,13 @@ test('Heavier digits for Bold fonts (d, e): partial removal updates copied count
   assert.match(copied,/Bold-group font areas seen: 1; areas matched: 0\.$/m);
   assert.deepEqual(errors,[]);
 });
+
+test('Heavier digits for Bold fonts (f): a healthy Bold area plus a second selected Bold area whose asset fails reports broken 2/1',{timeout:60000},async t=>{
+  const MISSING_BOLD={name:'Missing Bold fixture',group:'bold',width:1,tall:1,style:'print',source:'google',file:'missing-bold-fixture.woff2',size:100};
+  const f=await fixture(t,page,{families:[BOLD_FIXTURE,MISSING_BOLD]}),{ev,until,errors}=await chrome(t,f.base+'/',f.dir);
+  await ev(`window.__T3X_CHECK_TEST__.change({fontThreadtitles:{family:'Bold fixture',size:null},fontFooter:{family:'Missing Bold fixture',size:null},fontSources:{threadtitles:'own',footer:'own'}});1`);
+  await until(`window.__T3X_CHECK_TEST__.snapshot().results.bolddigits?.seen===2`);
+  assert.deepEqual(await ev('window.__T3X_CHECK_TEST__.snapshot().results.bolddigits'),{result:'broken',seen:2,matched:1});
+  assert.deepEqual(await ev('window.__T3X_CHECK_TEST__.broken()'),['bolddigits']);
+  assert.deepEqual(errors,[]);
+});

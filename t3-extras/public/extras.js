@@ -5486,7 +5486,7 @@
     if (id === "onerow") return settings.oneRowTitles;
     if (id === "compact") return settings.compactThreads;
     if (id === "marker") return settings.marker !== "off";
-    if (id === "bolddigits") return boldDigitRoles().length > 0;
+    if (id === "bolddigits") return boldSelectedRoles().length > 0;
     return features[id].on();
   }
   // Both readings and display-time naming require the same current on-screen anchor.
@@ -5529,9 +5529,9 @@
         if (selected.length) result("marker", selected.length, selected.filter(el => settings.marker === "outline" ? getComputedStyle(el).outlineStyle === "solid" && markerOutlineWide(parseFloat(getComputedStyle(el).outlineWidth), devicePixelRatio) : getComputedStyle(el, "::after").content === '""' && parseFloat(getComputedStyle(el, "::after").width) === 3).length);
       }
     }
-    // Bold font digits: each area whose face is in the Bold group, matched when its digit face loaded and draws
-    // as T3's system font at 600. Counts only: no family, area or text enters the reading.
-    if (checkOn("bolddigits")) out.bolddigits = boldDigitsReading();
+    // Bold font digits: each area whose active pick is in the Bold group, matched when its digit face loaded and draws
+    // as T3's system font at 600 (skipped while any selected Bold area is still loading). Counts only: no family, area or text enters the reading.
+    if (checkOn("bolddigits") && !boldDigitsPending()) out.bolddigits = boldDigitsReading();
     // Inserted features: eligible only with their existing, unique anchor on screen.
     // Healthy = own connected node inside it; broken = that node missing. No anchor = unchecked.
     // Older also requires a qualifying age according to its existing folding function.
@@ -5623,6 +5623,7 @@
     checkVersionReady.then(() => {
       if (disposed) return;
       if (!checkOn("bolddigits")) { checkUI(); return; }
+      if (boldDigitsPending()) return;
       if (JSON.stringify(checkResults.bolddigits) === JSON.stringify(boldDigitsReading())) return;
       checkCancel("fonts");
       checkWake(true);
@@ -7427,8 +7428,21 @@
   }
 
   const roleFaces = Object.fromEntries(Object.keys(ROLE).map(k => [k, null])); // { key, group, face, digits }
-  /** The areas whose loaded face is in the Bold group (the break check's "Heavier digits for Bold fonts"). */
-  const boldDigitRoles = () => Object.values(roleFaces).filter((rf) => rf?.group === "bold");
+  const rolePending = new Set();
+  /** The font areas whose active pick is in the Bold group (from the loaded catalog, excluding legacy body). */
+  function boldSelectedRoles() {
+    if (!Array.isArray(catalog)) return [];
+    const out = [];
+    for (const role of Object.keys(ROLE)) {
+      if (role === "body") continue;
+      const pick = activePick(role);
+      if (!pick?.family || pick.family === "off") continue;
+      const f = catalog.find((x) => x.name === pick.family);
+      if (f?.group === "bold") out.push(role);
+    }
+    return out;
+  }
+  const boldDigitsPending = () => boldSelectedRoles().some((role) => rolePending.has(role));
   // One detached canvas for the break check's width readings; never attached, so the page is never changed.
   let boldDigitsCanvas = null;
   /** A Bold-group area's digits draw as intended: its digit face loaded and is in the document, and, where this
@@ -7444,8 +7458,9 @@
   }
   /** One break-check reading for "Heavier digits for Bold fonts": counts only, never a family, area or text. */
   function boldDigitsReading() {
-    const bold = boldDigitRoles(), matched = bold.filter(boldDigitsDraw).length;
-    return { result: matched === bold.length ? "ok" : "broken", seen: bold.length, matched };
+    const roles = boldSelectedRoles();
+    const matched = roles.filter((role) => roleFaces[role]?.group === "bold" && boldDigitsDraw(roleFaces[role])).length;
+    return { result: matched === roles.length ? "ok" : "broken", seen: roles.length, matched };
   }
   const roleTokens = Object.fromEntries(Object.keys(ROLE).map(k => [k, 0]));
   /** Removes an area's letter face and its digit face (if any) from the document. */
@@ -7499,18 +7514,23 @@
    *  failure can never switch off a newer choice or a newer copy of the add-ons. */
   async function applyRole(role) {
     const token = ++roleTokens[role];
+    const prevBold = roleFaces[role]?.group === "bold";
+    rolePending.add(role);
     if (role === "viz") beginVisualization(activePick("viz"));
     try {
       await applyRoleNow(role, token);
     } catch {
       if (!disposed && token === roleTokens[role]) {
-        const prevBold = roleFaces[role]?.group === "bold";
         dropRoleFaces(role);
         D.documentElement.removeAttribute(ROLE[role].attr);
         if (role === "viz") publishVisualization(null);
-        if (prevBold && typeof checkBoldCommitted === "function") checkBoldCommitted();
       }
     } finally {
+      if (token === roleTokens[role]) rolePending.delete(role);
+      if (!disposed && token === roleTokens[role]) {
+        const nowBold = roleFaces[role]?.group === "bold" || boldSelectedRoles().includes(role);
+        if ((prevBold || nowBold) && typeof checkBoldCommitted === "function") checkBoldCommitted();
+      }
       if (!disposed && typeof syncFontWorkspace === "function") syncFontWorkspace();
       // the ✦ panel's font names switch to their face once it loads
       if (!disposed && typeof pop === "object" && pop?.kind === "panel" && typeof fillPopover === "function" && !(typeof fontSelectOpen === "function" && fontSelectOpen())) {
@@ -7526,12 +7546,10 @@
     const r = ROLE[role];
     const pick = activePick(role);
     const drop = () => {
-      const prevBold = roleFaces[role]?.group === "bold";
       dropRoleFaces(role);
       setRoleBase(role, null);
       D.documentElement.removeAttribute(r.attr);
       if (role === "viz") publishVisualization(null);
-      if (prevBold && typeof checkBoldCommitted === "function") checkBoldCommitted();
     };
     if (pick.family === "off") return drop();
     const cat = await loadCatalog();
@@ -7539,11 +7557,9 @@
     const f = cat?.find((x) => x.name === pick.family);
     if (!f || (f.source === "t3" && role === "viz")) return drop();
     if (f.source === "t3") {
-      const prevBold = roleFaces[role]?.group === "bold";
       dropRoleFaces(role);
       setRoleBase(role, f.css);
       D.documentElement.setAttribute(r.attr, "");
-      if (prevBold && typeof checkBoldCommitted === "function") checkBoldCommitted();
       return;
     }
     setRoleBase(role, null);
@@ -7565,13 +7581,11 @@
     // A failed digit lookup (say macOS renames the system font) never blocks the letter face: digits stay as before.
     const [, digits] = await Promise.all([face.load(), digitFace ? digitFace.load().then(() => digitFace, () => null) : null]);
     if (disposed || token !== roleTokens[role]) return;
-    const prevBold = roleFaces[role]?.group === "bold";
     dropRoleFaces(role);
     D.fonts.add(face);
     if (digits) D.fonts.add(digits);
     roleFaces[role] = { key, group, face, digits };
     D.documentElement.setAttribute(r.attr, "");
-    if ((group === "bold" || prevBold) && typeof checkBoldCommitted === "function") checkBoldCommitted();
     if (role === "viz") await prepareVisualization(f, size, token);
   }
   function applyFonts() {
@@ -10029,6 +10043,13 @@
     let shouldSchedule = false;
     for (const r of records) {
       if (isOwned(r.target)) continue;
+      if (r.type === "attributes") {
+        if (r.target.nodeType === 1 && r.target.closest?.(".chat-markdown")) {
+          footerDirty = true;
+          shouldSchedule = true;
+        }
+        continue;
+      }
       if (r.type === "characterData") {
         const isFooter = footerText(r.target);
         if (isFooter) footerDirty = true;
@@ -10055,7 +10076,7 @@
       if (!disposed) rafId = requestAnimationFrame(run);
     });
   });
-  observer.observe(D.body, { childList: true, subtree: true, characterData: true });
+  observer.observe(D.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["itemprop", "data-markdown-details", "data-markdown-details-summary"] });
   cleanups.push(() => observer.disconnect());
   // React writes data-markdown-details-open a tick after the click. Re-read then, so a stored
   // choice is confirmed and an in-flight click is not repeated.
