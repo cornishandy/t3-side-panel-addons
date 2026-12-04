@@ -3224,32 +3224,50 @@
     }
   }
 
-  /** Marks (1) any non-Made fold directly after the verdict card or after Made so far whose summary is not
-   *  "Team" or "Team · …" (e.g. an unrelated Appendix) with data-t3x-footer-not-team="1", and (2) any paragraph
-   *  right after a footer (0, 1, or 2 folds) that holds non-whitespace text beside a lone <sub> (e.g.
-   *  "Water is H<sub>2</sub>O.") with data-t3x-footer-mixed="1". */
+  /** Positive opt-in classifier for footer folds and closing <sub> lines (sets data-t3x-footer-managed="1" on
+   *  <html> so CSS never defaults an unmarked fold or mixed-prose subscript to the Footer font, even on first paint
+   *  under arbitrary DOM/class/attribute mutations):
+   *  (1) Stamps data-t3x-footer-team-fold="1" ONLY on a non-Made fold directly after the verdict card or Made so far
+   *      whose summary is "Team" or "Team · …".
+   *  (2) Stamps data-t3x-footer-sub="1" ONLY on a closing bare <sub> or <p> > sub:only-child right after the footer
+   *      (0, 1, or 2 verified folds) that has no non-whitespace sibling text (so "Water is H<sub>2</sub>O." in either
+   *      <p> or bare form never takes the Footer font). */
   const FOOTER_TEAM_FOLD_CANDIDATES = `:is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}) + div:has(> [data-markdown-details]):not(:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]))`;
-  const FOOTER_SUB_CANDIDATES = `:is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}, :is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}) + div:not([data-t3x-footer-not-team]):has(> [data-markdown-details]):not(:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]))) + p:has(> sub:only-child)`;
+  const FOOTER_TAIL_BASE = `:is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}, :is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]))`;
+  const FOOTER_PSUB_CANDIDATES = `${FOOTER_TAIL_BASE} + p:has(> sub:only-child)`;
+  const FOOTER_BARE_SUB_CANDIDATES = `${FOOTER_TAIL_BASE} + sub`;
+  function bareSubHasText(sub) {
+    for (let n = sub.previousSibling; n && n.nodeType !== 1; n = n.previousSibling) if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return true;
+    for (let n = sub.nextSibling; n && n.nodeType !== 1; n = n.nextSibling) if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return true;
+    return false;
+  }
   function markFooterMixedSubs(root) {
     if (!root || !root.querySelectorAll) return;
+    const htmlEl = (root.ownerDocument || root).documentElement;
+    if (htmlEl && !htmlEl.hasAttribute("data-t3x-footer-managed")) htmlEl.setAttribute("data-t3x-footer-managed", "1");
     let teamFolds;
     try { teamFolds = new Set(root.querySelectorAll(FOOTER_TEAM_FOLD_CANDIDATES)); } catch { return; }
-    for (const el of root.querySelectorAll("[data-t3x-footer-not-team]")) if (!teamFolds.has(el)) el.removeAttribute("data-t3x-footer-not-team");
+    const okTeam = new Set();
     for (const div of teamFolds) {
       const sum = div.querySelector(":scope > [data-markdown-details] > [data-markdown-details-summary], :scope > [data-markdown-details] > summary");
-      const isTeam = Boolean(sum) && /^Team(?:\s*·|\s*$)/i.test((sum.textContent || "").trim());
-      if (!isTeam) { if (!div.hasAttribute("data-t3x-footer-not-team")) div.setAttribute("data-t3x-footer-not-team", "1"); }
-      else if (div.hasAttribute("data-t3x-footer-not-team")) div.removeAttribute("data-t3x-footer-not-team");
+      if (Boolean(sum) && /^Team(?:\s*·|\s*$)/i.test((sum.textContent || "").trim())) okTeam.add(div);
     }
-    let candidates;
-    try { candidates = new Set(root.querySelectorAll(FOOTER_SUB_CANDIDATES)); } catch { return; }
-    for (const el of root.querySelectorAll("[data-t3x-footer-mixed]")) if (!candidates.has(el)) el.removeAttribute("data-t3x-footer-mixed");
-    for (const p of candidates) {
+    for (const el of root.querySelectorAll("[data-t3x-footer-team-fold]")) if (!okTeam.has(el)) el.removeAttribute("data-t3x-footer-team-fold");
+    for (const div of okTeam) if (!div.hasAttribute("data-t3x-footer-team-fold")) div.setAttribute("data-t3x-footer-team-fold", "1");
+    let pSubs, bareSubs;
+    try {
+      pSubs = root.querySelectorAll(FOOTER_PSUB_CANDIDATES);
+      bareSubs = root.querySelectorAll(FOOTER_BARE_SUB_CANDIDATES);
+    } catch { return; }
+    const okSub = new Set();
+    for (const p of pSubs) {
       const sub = p.querySelector(":scope > sub:only-child");
-      const mixed = Boolean(sub) && [...p.childNodes].some((n) => n.nodeType === 3 && /\S/.test(n.nodeValue || ""));
-      if (mixed) { if (!p.hasAttribute("data-t3x-footer-mixed")) p.setAttribute("data-t3x-footer-mixed", "1"); }
-      else if (p.hasAttribute("data-t3x-footer-mixed")) p.removeAttribute("data-t3x-footer-mixed");
+      const mixed = !sub || [...p.childNodes].some((n) => n.nodeType === 3 && /\S/.test(n.nodeValue || ""));
+      if (!mixed) okSub.add(p);
     }
+    for (const sub of bareSubs) if (!bareSubHasText(sub)) okSub.add(sub);
+    for (const el of root.querySelectorAll("[data-t3x-footer-sub]")) if (!okSub.has(el)) el.removeAttribute("data-t3x-footer-sub");
+    for (const el of okSub) if (!el.hasAttribute("data-t3x-footer-sub")) el.setAttribute("data-t3x-footer-sub", "1");
   }
 
   /** The <html> attributes for the CSS-only parts (the footer team and Made modes are always set). */
@@ -10030,7 +10048,7 @@
   });
   const rowText = (n) => Boolean(n?.parentElement?.closest('[data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"]'));
   const footerText = (n) => Boolean(
-    n?.parentElement?.matches?.(".chat-markdown > p:has(> sub:only-child)") ||
+    n?.parentElement?.matches?.(".chat-markdown, .chat-markdown > p:has(> sub:only-child)") ||
     n?.parentElement?.closest?.("[data-markdown-details-summary], [data-markdown-details] > summary")
   );
   const footerNodeRelevant = (n) => n?.nodeType === 1 && !isOwned(n) && (
@@ -10045,8 +10063,10 @@
       if (isOwned(r.target)) continue;
       if (r.type === "attributes") {
         if (r.target.nodeType === 1 && r.target.closest?.(".chat-markdown")) {
-          footerDirty = true;
-          shouldSchedule = true;
+          if (r.attributeName !== "class" || r.target.matches?.(".chat-markdown, .chat-markdown > div")) {
+            footerDirty = true;
+            shouldSchedule = true;
+          }
         }
         continue;
       }
@@ -10065,8 +10085,8 @@
         if (targetEl?.closest?.(".chat-markdown") || nodes.some(footerNodeRelevant)) footerDirty = true;
       }
     }
-    // Classify footer folds and mixed <p><sub> synchronously in the observer microtask before first paint,
-    // even if the debounced full pass is already scheduled, so streamed folds never flash the footer font.
+    // Classify footer folds and closing <sub> lines synchronously in the observer microtask before first paint,
+    // even if the debounced full pass is already scheduled.
     if (footerDirty) {
       try { markFooterMixedSubs(D); } catch (e) { noteError("footer", e); }
     }
@@ -10076,7 +10096,7 @@
       if (!disposed) rafId = requestAnimationFrame(run);
     });
   });
-  observer.observe(D.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["itemprop", "data-markdown-details", "data-markdown-details-summary"] });
+  observer.observe(D.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["itemprop", "class", "data-markdown-details", "data-markdown-details-summary"] });
   cleanups.push(() => observer.disconnect());
   // React writes data-markdown-details-open a tick after the click. Re-read then, so a stored
   // choice is confirmed and an in-flight click is not repeated.
@@ -10283,8 +10303,9 @@
     for (const el of D.querySelectorAll("[data-t3x-older]")) el.removeAttribute("data-t3x-older");
     for (const el of D.querySelectorAll("[data-t3x-tailnet]")) el.removeAttribute("data-t3x-tailnet");
     for (const el of D.querySelectorAll("[data-t3x-clock]")) el.removeAttribute("data-t3x-clock");
-    for (const el of D.querySelectorAll("[data-t3x-footer-mixed]")) el.removeAttribute("data-t3x-footer-mixed");
-    for (const el of D.querySelectorAll("[data-t3x-footer-not-team]")) el.removeAttribute("data-t3x-footer-not-team");
+    D.documentElement.removeAttribute("data-t3x-footer-managed");
+    for (const el of D.querySelectorAll("[data-t3x-footer-team-fold]")) el.removeAttribute("data-t3x-footer-team-fold");
+    for (const el of D.querySelectorAll("[data-t3x-footer-sub]")) el.removeAttribute("data-t3x-footer-sub");
     for (const el of D.querySelectorAll("table")) madeDayCache.delete(el);
     for (const el of D.querySelectorAll('[data-t3x-title="1"]')) { el.removeAttribute("title"); el.removeAttribute("data-t3x-title"); }
     for (const el of D.querySelectorAll(".t3x-made-hover")) el.classList.remove("t3x-made-hover");
