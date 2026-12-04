@@ -39,14 +39,26 @@ ${fold(`${id}-after`, "A fold after the footer")}
 <p data-k="${id}-after-p">After prose</p>
 </div></div>`;
 const CASES = [0, 1, 2].flatMap((folds) => ["sub", "p"].map((form) => ({ id: `f${folds}${form}`, folds, form })));
+const EXTRA_MSGS = [
+  // Team-only footer followed by an unrelated Appendix fold (must stay outside the footer).
+  `<div data-message-role="assistant"><div class="chat-markdown" data-msg="team-appendix"><hr>${card("ta")}${fold("ta-team", "Team · Neon wrote this reply")}${fold("ta-appendix", "Appendix")}<p><sub>Usage: 1 min</sub></p></div></div>`,
+  // Mixed-text prose holding a lone <sub> ("Water is H2O.") right after 0, 1 (Made), 1 (Team), and 2 (Made+Team) folds.
+  `<div data-message-role="assistant"><div class="chat-markdown" data-msg="mix0"><hr>${card("m0")}<p data-k="m0-prose">Water is H<sub data-k="m0-chem">2</sub>O.</p></div></div>`,
+  `<div data-message-role="assistant"><div class="chat-markdown" data-msg="mix1m"><hr>${card("m1m")}${fold("m1m-made", '<span itemprop="made">Made so far</span> · 1 item')}<p data-k="m1m-prose">Water is H<sub data-k="m1m-chem">2</sub>O.</p></div></div>`,
+  `<div data-message-role="assistant"><div class="chat-markdown" data-msg="mix1t"><hr>${card("m1t")}${fold("m1t-team", "Team · Neon wrote this reply")}<p data-k="m1t-prose">Water is H<sub data-k="m1t-chem">2</sub>O.</p></div></div>`,
+  `<div data-message-role="assistant"><div class="chat-markdown" data-msg="mix2"><hr>${card("m2")}${fold("m2-made", '<span itemprop="made">Made so far</span> · 1 item')}${fold("m2-team", "Team · Neon wrote this reply")}<p data-k="m2-prose">Water is H<sub data-k="m2-chem">2</sub>O.</p></div></div>`,
+  // Whitespace- and comment-node-padded real footer small line must still take the Footer font.
+  `<div data-message-role="assistant"><div class="chat-markdown" data-msg="ws2"><hr>${card("ws2")}${fold("ws2-made", '<span itemprop="made">Made so far</span> · 1 item')}${fold("ws2-team", "Team · Neon wrote this reply")}<p><!-- -->  <sub data-k="ws2-sub">Needs you --</sub>  </p></div></div>`,
+].join("\n");
 const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>:root { --font-sans: Arial, sans-serif; --font-mono: Menlo, monospace; } body { font-family: var(--font-sans); }</style>
-<link rel="stylesheet" href="/extras.css"></head><body>${CASES.map((c) => message(c.id, c.folds, c.form)).join("\n")}</body></html>`;
+<link rel="stylesheet" href="/extras.css"><script>window.__T3X_TEST__ = {};</script><script src="/extras.js"></script></head><body>${CASES.map((c) => message(c.id, c.folds, c.form)).join("\n")}\n${EXTRA_MSGS}</body></html>`;
 
 test("the footer font reaches every fold and the small line, keeps its exclusions, and nothing outside the footer", { timeout: 60_000 }, async (t) => {
   assert.ok(fs.existsSync(CHROME), `headless Chrome missing: ${CHROME}`);
   const srv = http.createServer((req, res) => {
     const name = new URL(req.url, "http://x").pathname;
     if (name === "/extras.css") { res.writeHead(200, { "Content-Type": "text/css; charset=utf-8" }); return res.end(fs.readFileSync(path.join(SRC, "public/extras.css"))); }
+    if (name === "/extras.js") { res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" }); return res.end(fs.readFileSync(path.join(SRC, "public/extras.js"))); }
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); res.end(PAGE);
   });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
@@ -68,7 +80,8 @@ test("the footer font reaches every fold and the small line, keeps its exclusion
   const send = (method, params = {}) => new Promise((resolve) => { const n = ++id; pending.set(n, resolve); ws.send(JSON.stringify({ id: n, method, params })); });
   const ev = async (expression) => { const m = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }); assert.ok(!m.result?.exceptionDetails, JSON.stringify(m.result?.exceptionDetails)); return m.result.result.value; };
   await send("Page.navigate", { url: `http://127.0.0.1:${srv.address().port}/` });
-  for (let i = 0; i < 100 && !(await ev(`document.readyState === "complete" && document.styleSheets.length > 1`)); i++) await new Promise((r) => setTimeout(r, 50));
+  for (let i = 0; i < 100 && !(await ev(`document.readyState === "complete" && document.styleSheets.length > 1 && typeof window.__T3X_TEST__?.core?.markFooterMixedSubs === "function"`)); i++) await new Promise((r) => setTimeout(r, 50));
+  await ev(`window.__T3X_TEST__.core.markFooterMixedSubs(document); 1`);
   // First family of every marked element, under a given set of areas switched on.
   const fontsWith = (attrs) => ev(`(() => { const h = document.documentElement; for (const a of [...h.attributes]) if (a.name.startsWith("data-t3x-")) h.removeAttribute(a.name);
     for (const a of ${JSON.stringify(attrs)}) h.setAttribute(a, "");
@@ -106,7 +119,20 @@ test("the footer font reaches every fold and the small line, keeps its exclusion
       assert.equal(f[`${c.id}-after-td`], on("data-t3x-ftables") ? "T3X Tables" : "Arial", `${where}: a fold's table after the footer`);
       assert.equal(f[`${c.id}-after-p`], on("data-t3x-ft-replies") ? "T3X Main" : "Arial", `${where}: prose after the footer`);
     }
+    // Team-only footer + unrelated Appendix fold: Team takes Footer, Appendix keeps Tables/Replies/Headings.
+    assert.equal(f["ta-team-td"], "T3X Footer", `${label}: single Team fold`);
+    assert.equal(f["ta-appendix-td"], on("data-t3x-ftables") ? "T3X Tables" : "Arial", `${label}: Appendix table after Team-only footer`);
+    assert.equal(f["ta-appendix-p"], on("data-t3x-ft-replies") ? "T3X Main" : "Arial", `${label}: Appendix prose after Team-only footer`);
+    assert.equal(f["ta-appendix-heading"], on("data-t3x-ft-headings") ? "T3X Heading" : "Arial", `${label}: Appendix heading after Team-only footer`);
+    // Mixed-text prose with a lone <sub> ("Water is H2O.") after 0, 1 (Made/Team), or 2 folds stays outside the footer.
+    for (const m of ["m0", "m1m", "m1t", "m2"]) {
+      assert.equal(f[`${m}-prose`], on("data-t3x-ft-replies") ? "T3X Main" : "Arial", `${label}, ${m}: mixed prose keeps Replies font`);
+      assert.equal(f[`${m}-chem`], "Arial", `${label}, ${m}: subscript inside prose keeps native font`);
+    }
+    // Whitespace-padded real footer small line still gets the Footer font.
+    assert.equal(f["ws2-sub"], "T3X Footer", `${label}: whitespace-padded small line takes Footer font`);
   }
+  assert.equal(await ev(`document.querySelectorAll('[data-t3x-footer-mixed]').length`), 4, "exact 4 mixed paragraphs marked");
   // Without the footer area switched on, nothing in the footer takes its font.
   const off = await fontsWith(["data-t3x-ftables"]);
   assert.ok(Object.values(off).every((v) => v !== "T3X Footer"));

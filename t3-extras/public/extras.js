@@ -3224,6 +3224,22 @@
     }
   }
 
+  /** Marks any paragraph right after a footer (0, 1, or 2 folds) that holds non-whitespace text beside a
+   *  lone <sub> (e.g. "Water is H<sub>2</sub>O."), so CSS does not mistake prose with a subscript for the footer's small line. */
+  const FOOTER_SUB_CANDIDATES = `:is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}, :is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}) + div:has(> [data-markdown-details]):not(:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]))) + p:has(> sub:only-child)`;
+  function markFooterMixedSubs(root) {
+    if (!root || !root.querySelectorAll) return;
+    let candidates;
+    try { candidates = new Set(root.querySelectorAll(FOOTER_SUB_CANDIDATES)); } catch { return; }
+    for (const el of root.querySelectorAll("[data-t3x-footer-mixed]")) if (!candidates.has(el)) el.removeAttribute("data-t3x-footer-mixed");
+    for (const p of candidates) {
+      const sub = p.querySelector(":scope > sub:only-child");
+      const mixed = Boolean(sub) && [...p.childNodes].some((n) => n.nodeType === 3 && /\S/.test(n.nodeValue || ""));
+      if (mixed) { if (!p.hasAttribute("data-t3x-footer-mixed")) p.setAttribute("data-t3x-footer-mixed", "1"); }
+      else if (p.hasAttribute("data-t3x-footer-mixed")) p.removeAttribute("data-t3x-footer-mixed");
+    }
+  }
+
   /** The <html> attributes for the CSS-only parts (the footer team and Made modes are always set). */
   function rootAttrs(st) {
     const out = {
@@ -3529,7 +3545,7 @@
     FONT_GROUPS, normalizeCatalog, FONT_TEXT, BOLD_SAME_CHECKED, firstFamily, usageSentence, fontAbout, creditText, besideSpot, normId, fmtPct, fmtAge, fmtReset, fmtWhen,
     HUB_STALE_MS, fmtClockCompact, collectScoped, figureStale, hubCarrierStale, mergeHubClaude, withProjections, passed, future, exhausted, hubRead, hubAccountEval, hubChipCandidate, hubSummaryLine, hubTierLine, hubAccountTags, hubSourceText, effectiveClaudeRoute, windowForecast, fableForecastSuppressed, multiForecast,
     effectiveFontPick, resolveFontGraph, fontLinkWouldCycle, FONT_SIMILAR_GROUPS, similarFontAreas, usagePageHash, usageContainerMatches,
-    FOOTER_TEAM, FOOTER_MADE_MODES, FOOTER_MADE_GROUPS, FOOTER_MADE_BADGES, FOOTER_MADE_PREVIEWS, FOOTER_CARD, FOOTER_MADE, FOOTER_DETAILS, footerPass, madePass, madeCount, holdMadeFromEl, isTailnetUrl, dayHeadingFor, computeFloatPos, isMiniPlayerStore, isRightPanelStore, isBrowserSurfaceStore, findMiniPlayerStores, hasMeasuredBrowserSurface, isAlreadyFloatingTab, activeBrowserTabIdFromRightPanel, tryFloatViaStores, findMarkdownPreviewCtx, resolvePreviewTarget, findPreviewPanelFloatAction, enhanceMadeLists, newestAssistantId, timelineFromFiber, readHostTimeline, hostNewestId, laneIsWide, macAppOn, readMacPlatform, rootAttrs, parseThreadItem, burnView, burnTargets, needsTargets, needsPillText, needsAriaLabel, needsHeaderPillText, needsHeaderAriaSuffix, gateLabel, windowBounds, paceOf, projectT3Config, labsFromT3, mergeLabs, labView, views, visibleLabs, mostConstrained, composerSummary, compactLabel, bTooltip, bGeometry,
+    FOOTER_TEAM, FOOTER_MADE_MODES, FOOTER_MADE_GROUPS, FOOTER_MADE_BADGES, FOOTER_MADE_PREVIEWS, FOOTER_CARD, FOOTER_MADE, FOOTER_DETAILS, footerPass, madePass, madeCount, holdMadeFromEl, isTailnetUrl, dayHeadingFor, computeFloatPos, isMiniPlayerStore, isRightPanelStore, isBrowserSurfaceStore, findMiniPlayerStores, hasMeasuredBrowserSurface, isAlreadyFloatingTab, activeBrowserTabIdFromRightPanel, tryFloatViaStores, findMarkdownPreviewCtx, resolvePreviewTarget, findPreviewPanelFloatAction, enhanceMadeLists, markFooterMixedSubs, newestAssistantId, timelineFromFiber, readHostTimeline, hostNewestId, laneIsWide, macAppOn, readMacPlatform, rootAttrs, parseThreadItem, burnView, burnTargets, needsTargets, needsPillText, needsAriaLabel, needsHeaderPillText, needsHeaderAriaSuffix, gateLabel, windowBounds, paceOf, projectT3Config, labsFromT3, mergeLabs, labView, views, visibleLabs, mostConstrained, composerSummary, compactLabel, bTooltip, bGeometry,
     forecast, seriesSegments, mergeSeries, dGeometry, fmtClock, lowRefills, compactParts, composerLabel, labUsageFailedSince, antigravityUsageFailedSince, grokUsageFailedSince, toolGates, labsForMerge, labFailure, antigravityFailure, grokFailure, handoverGate, HANDOVER_REQUEST, chainLabel, contrast, STALE_MS, T3_STALE_MS,
     DETAILS_MODES, detailsCorridor, inRect,
     wrapMatchMedia, refreshNarrowSidebar, sidebarCands, lineCands, lineGroups, lineLayout, fitParts, plain, forecastBlocks, fableForecast, fableLegend, scopedRowText, spokenUsage, shortBarText, scopedModelOf, resetsTogether, stopLeftOf, lowScoped,
@@ -4594,7 +4610,7 @@
   // Display names and Settings labels share one source; keeper identifiers stay in CHECK_NAMES.
   const ADDON_NAMES = [
     { id: "threadtitles", name: "Thread titles font", plural: false, setting: null, settingsLabel: "Fonts… → Thread titles" },
-    { id: "bolddigits", name: "Bold font digits", plural: true, setting: null, settingsLabel: "Fonts… → Bold group" },
+    { id: "bolddigits", name: "Heavier digits for Bold fonts", plural: true, setting: null, settingsLabel: "Fonts… → Bold" },
     { id: "onerow", name: "One-row titles", plural: true, setting: "oneRowTitles", settingsLabel: "One-row titles" },
     { id: "compact", name: "Compact threads", plural: true, setting: "compactThreads", settingsLabel: "Compact threads" },
     { id: "marker", name: "Selected thread marker", plural: false, setting: "marker", settingsLabel: "Selected thread marker" },
@@ -5381,7 +5397,7 @@
   // ---------- break check (checker 1) ----------
   // No DOM text, ids, settings values or discovered font families enter a result.
   const CHECKER_VERSION = "1";
-  const CHECK_NAMES = { threadtitles: "Thread titles font", onerow: "One-row titles", compact: "Compact threads", marker: "Selected thread marker", panel: "panel", bars: "bars", header: "header", composer: "composer", older: "Older", bolddigits: "Bold font digits" };
+  const CHECK_NAMES = { threadtitles: "Thread titles font", onerow: "One-row titles", compact: "Compact threads", marker: "Selected thread marker", panel: "panel", bars: "bars", header: "header", composer: "composer", older: "Older", bolddigits: "Heavier digits for Bold fonts" };
   const CHECK_CACHE = "t3x:break-check:v1";
   let checkVersion = null, checkPair = null, checkEpoch = 0, checkIdentity = null;
   let checkResults = {};
@@ -5543,7 +5559,7 @@
     if (checkPair !== null) return;
     const active = Object.keys(CHECK_NAMES).filter(checkOn), before = checkRead();
     for (const id of checkUnsent) if (!active.includes(id)) checkUnsent.delete(id); // switched off since: nothing to resend
-    if (!force && !checkUnsent.size && active.every(id => before[id] && checkResults[id]?.result === "ok")) return;
+    if (!force && !checkUnsent.size && active.every(id => before[id]?.result === "ok" && checkResults[id]?.result === "ok")) return;
     const epoch = checkEpoch, hash = location.hash, options = JSON.stringify(settings);
     const fontsLoaded = D.fonts.status === "loaded";
     checkPairFonts = fontsLoaded;
@@ -5573,12 +5589,13 @@
       checkUI();
     });
   }
-  // A Bold face just committed (the letter face, with or without its digit face). A pick's own wake runs before
-  // the face loads, so without this its digits would wait for the next state poll. When they have no reading yet,
-  // or the stored one no longer matches, start a fresh pair now (as a settings change does). Once per commit.
+  // A Bold-group face just committed or was replaced/dropped. A pick's own wake runs before the face loads or
+  // drops, so without this its digits would keep stale counts or wait for the next state poll. When no Bold
+  // area remains, refresh the UI immediately; otherwise if the stored reading no longer matches, start a fresh pair.
   function checkBoldCommitted() {
     checkVersionReady.then(() => {
-      if (disposed || !checkOn("bolddigits")) return;
+      if (disposed) return;
+      if (!checkOn("bolddigits")) { checkUI(); return; }
       if (JSON.stringify(checkResults.bolddigits) === JSON.stringify(boldDigitsReading())) return;
       checkCancel("fonts");
       checkWake(true);
@@ -5611,7 +5628,7 @@
   function checkBroken() { return checkDisplay().parts.map(p => p.id); }
   function checkCopy(build, parts) {
     const checks = { threadtitles:`title hook with the add-on's font ("${ROLE.threadtitles.alias}"); failed check: title's font wasn't the add-on's font`, onerow:"title with one-row ellipsis", compact:"compact title layout", marker:"selected thread marker",
-      bolddigits:`each Bold-group font's digit face ("<alias> Digits" from ${DIGIT_SOURCE}, weight ${DIGIT_WEIGHT}); failed check: the digit face didn't load, or its digits didn't match T3's system font at 600` };
+      bolddigits:`a loaded digit face ("<alias> Digits" from ${DIGIT_SOURCE}, weight ${DIGIT_WEIGHT}) in each area using a font from the Bold group; failed check: the digit face was missing or failed to load, or (where system digits at 600 are wider than at 400) its digits at weight 400 did not match system digits at 600` };
     const counted = { bolddigits: ["Bold-group font areas", "areas"] };
     return [`T3 version: ${build.full}`, `Add-ons version: ${checkVersion}`, `Checker version: ${CHECKER_VERSION}`,
       ...parts.map(({id, names}) => [
@@ -7019,6 +7036,7 @@
       syncMadeHost();
       madePass(D, settings.footerMade, madeSession);
       enhanceMadeLists(D, { group: settings.footerMadeGroup, ownAttr: OWN });
+      markFooterMixedSubs(D);
       watchMadeLanes(D);
     } catch (e) {
       noteError("footer", e);
@@ -7382,7 +7400,7 @@
   }
 
   const roleFaces = Object.fromEntries(Object.keys(ROLE).map(k => [k, null])); // { key, group, face, digits }
-  /** The areas whose loaded face is in the Bold group (the break check's "Bold font digits"). */
+  /** The areas whose loaded face is in the Bold group (the break check's "Heavier digits for Bold fonts"). */
   const boldDigitRoles = () => Object.values(roleFaces).filter((rf) => rf?.group === "bold");
   // One detached canvas for the break check's width readings; never attached, so the page is never changed.
   let boldDigitsCanvas = null;
@@ -7397,7 +7415,7 @@
     const at400 = w(`400 40px "${rf.digits.family.replace(/^["']|["']$/g, "")}", monospace`), sys400 = w("400 40px BlinkMacSystemFont"), sys600 = w("600 40px BlinkMacSystemFont");
     return Math.abs(sys600 - sys400) > 0.5 ? Math.abs(at400 - sys600) < 0.05 : true;
   }
-  /** One break-check reading for "Bold font digits": counts only, never a family, area or text. */
+  /** One break-check reading for "Heavier digits for Bold fonts": counts only, never a family, area or text. */
   function boldDigitsReading() {
     const bold = boldDigitRoles(), matched = bold.filter(boldDigitsDraw).length;
     return { result: matched === bold.length ? "ok" : "broken", seen: bold.length, matched };
@@ -7458,7 +7476,13 @@
     try {
       await applyRoleNow(role, token);
     } catch {
-      if (!disposed && token === roleTokens[role]) { dropRoleFaces(role); D.documentElement.removeAttribute(ROLE[role].attr); if (role === "viz") publishVisualization(null); }
+      if (!disposed && token === roleTokens[role]) {
+        const prevBold = roleFaces[role]?.group === "bold";
+        dropRoleFaces(role);
+        D.documentElement.removeAttribute(ROLE[role].attr);
+        if (role === "viz") publishVisualization(null);
+        if (prevBold && typeof checkBoldCommitted === "function") checkBoldCommitted();
+      }
     } finally {
       if (!disposed && typeof syncFontWorkspace === "function") syncFontWorkspace();
       // the ✦ panel's font names switch to their face once it loads
@@ -7475,10 +7499,12 @@
     const r = ROLE[role];
     const pick = activePick(role);
     const drop = () => {
+      const prevBold = roleFaces[role]?.group === "bold";
       dropRoleFaces(role);
       setRoleBase(role, null);
       D.documentElement.removeAttribute(r.attr);
       if (role === "viz") publishVisualization(null);
+      if (prevBold && typeof checkBoldCommitted === "function") checkBoldCommitted();
     };
     if (pick.family === "off") return drop();
     const cat = await loadCatalog();
@@ -7486,9 +7512,11 @@
     const f = cat?.find((x) => x.name === pick.family);
     if (!f || (f.source === "t3" && role === "viz")) return drop();
     if (f.source === "t3") {
+      const prevBold = roleFaces[role]?.group === "bold";
       dropRoleFaces(role);
       setRoleBase(role, f.css);
       D.documentElement.setAttribute(r.attr, "");
+      if (prevBold && typeof checkBoldCommitted === "function") checkBoldCommitted();
       return;
     }
     setRoleBase(role, null);
@@ -7510,12 +7538,13 @@
     // A failed digit lookup (say macOS renames the system font) never blocks the letter face: digits stay as before.
     const [, digits] = await Promise.all([face.load(), digitFace ? digitFace.load().then(() => digitFace, () => null) : null]);
     if (disposed || token !== roleTokens[role]) return;
+    const prevBold = roleFaces[role]?.group === "bold";
     dropRoleFaces(role);
     D.fonts.add(face);
     if (digits) D.fonts.add(digits);
     roleFaces[role] = { key, group, face, digits };
     D.documentElement.setAttribute(r.attr, "");
-    if (group === "bold" && typeof checkBoldCommitted === "function") checkBoldCommitted();
+    if ((group === "bold" || prevBold) && typeof checkBoldCommitted === "function") checkBoldCommitted();
     if (role === "viz") await prepareVisualization(f, size, token);
   }
   function applyFonts() {
@@ -10180,6 +10209,7 @@
     for (const el of D.querySelectorAll("[data-t3x-older]")) el.removeAttribute("data-t3x-older");
     for (const el of D.querySelectorAll("[data-t3x-tailnet]")) el.removeAttribute("data-t3x-tailnet");
     for (const el of D.querySelectorAll("[data-t3x-clock]")) el.removeAttribute("data-t3x-clock");
+    for (const el of D.querySelectorAll("[data-t3x-footer-mixed]")) el.removeAttribute("data-t3x-footer-mixed");
     for (const el of D.querySelectorAll("table")) madeDayCache.delete(el);
     for (const el of D.querySelectorAll('[data-t3x-title="1"]')) { el.removeAttribute("title"); el.removeAttribute("data-t3x-title"); }
     for (const el of D.querySelectorAll(".t3x-made-hover")) el.classList.remove("t3x-made-hover");

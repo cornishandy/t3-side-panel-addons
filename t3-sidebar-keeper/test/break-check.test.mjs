@@ -89,18 +89,18 @@ test('actual auto/apply/restore command saves preserve compat and main asset onl
   assert.equal(fs.readFileSync(path.join(f.home,'compat.json'),'utf8'),original);
 });
 
-test('Bold font digits: the real ADDON_NAMES accepts it in --false-alarm and --confirm-real, and still refuses unknown names',t=>{
+test('Heavier digits for Bold fonts: the real ADDON_NAMES accepts it in --false-alarm and --confirm-real, and still refuses unknown names',t=>{
   const f=fixture(t);
-  // The keeper's own list, not the fixture's: the add-ons' break check reports "Bold font digits" by this name.
+  // The keeper's own list, not the fixture's: the add-ons' break check reports "Heavier digits for Bold fonts" by this name.
   const decl=ast.body.find(n=>n.type==='VariableDeclaration'&&n.declarations.some(d=>d.id.name==='ADDON_NAMES'));
   f.context.ADDON_NAMES=vm.runInContext(`(${source.slice(decl.declarations[0].init.start,decl.declarations[0].init.end)})`,f.context);
-  assert.ok(f.context.ADDON_NAMES.includes('Bold font digits'));
+  assert.ok(f.context.ADDON_NAMES.includes('Heavier digits for Bold fonts'));
   f.run('initCompat()'); f.write('state.json',{build});
-  f.write('screen.json',{results:[{build,id:'bolddigits',addon:'Bold font digits',result:'broken',seen:1,matched:0,firstShownAt:'2026-12-04T09:00:00.000Z'}]});
-  f.context.process.argv=['node','keeper','--false-alarm','Bold font digits','--build',build]; f.run(`cmdOutcome('false-alarm')`);
-  assert.deepEqual(f.read('compat.json').outcomes.map(({build,addon,outcome})=>({build,addon,outcome})),[{build,addon:'Bold font digits',outcome:'false-alarm'}]);
-  f.context.process.argv=['node','keeper','--confirm-real','Bold font digits','--build',build]; f.run(`cmdOutcome('real')`);
-  assert.deepEqual(f.read('compat.json').outcomes.map(({build,addon,outcome})=>({build,addon,outcome})),[{build,addon:'Bold font digits',outcome:'real'}],'a correction replaces the earlier outcome');
-  f.context.process.argv=['node','keeper','--false-alarm','Bold Font Digits','--build',build];
+  f.write('screen.json',{results:[{build,id:'bolddigits',addon:'Heavier digits for Bold fonts',result:'broken',seen:1,matched:0,firstShownAt:'2026-12-04T09:00:00.000Z'}]});
+  f.context.process.argv=['node','keeper','--false-alarm','Heavier digits for Bold fonts','--build',build]; f.run(`cmdOutcome('false-alarm')`);
+  assert.deepEqual(f.read('compat.json').outcomes.map(({build,addon,outcome})=>({build,addon,outcome})),[{build,addon:'Heavier digits for Bold fonts',outcome:'false-alarm'}]);
+  f.context.process.argv=['node','keeper','--confirm-real','Heavier digits for Bold fonts','--build',build]; f.run(`cmdOutcome('real')`);
+  assert.deepEqual(f.read('compat.json').outcomes.map(({build,addon,outcome})=>({build,addon,outcome})),[{build,addon:'Heavier digits for Bold fonts',outcome:'real'}],'a correction replaces the earlier outcome');
+  f.context.process.argv=['node','keeper','--false-alarm','Bold font digits','--build',build];
   assert.throws(()=>f.run(`cmdOutcome('false-alarm')`),/invalid outcome arguments/);
 });

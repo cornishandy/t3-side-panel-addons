@@ -177,7 +177,7 @@ function currentFiles() {
 const KEEPER_STATE = process.env.T3X_KEEPER_STATE || path.join(os.homedir(), ".local/share/t3-sidebar-keeper/state.json");
 const KEEPER_COMPAT = process.env.T3X_KEEPER_COMPAT || path.join(os.homedir(), ".local/share/t3-sidebar-keeper/compat.json");
 const SCREEN_FILE = process.env.T3X_SCREEN_FILE || path.join(DIR, "screen.json");
-const CHECK_ADDONS = Object.freeze({ threadtitles: "Thread titles font", onerow: "One-row titles", compact: "Compact threads", marker: "Selected thread marker", panel: "panel", bars: "bars", header: "header", composer: "composer", older: "Older", bolddigits: "Bold font digits" });
+const CHECK_ADDONS = Object.freeze({ threadtitles: "Thread titles font", onerow: "One-row titles", compact: "Compact threads", marker: "Selected thread marker", panel: "panel", bars: "bars", header: "header", composer: "composer", older: "Older", bolddigits: "Heavier digits for Bold fonts" });
 const validBuild = v => typeof v === "string" && /^[0-9][A-Za-z0-9.+-]{0,99}$/.test(v);
 function checkJson(file) {
   try { const j = JSON.parse(fs.readFileSync(file, "utf8")); return j && typeof j === "object" && !Array.isArray(j) ? j : {}; } catch { return {}; }
