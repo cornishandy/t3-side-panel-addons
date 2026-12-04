@@ -40,7 +40,8 @@ ${fold(`${id}-after`, "A fold after the footer")}
 </div></div>`;
 const CASES = [0, 1, 2].flatMap((folds) => ["sub", "p"].map((form) => ({ id: `f${folds}${form}`, folds, form })));
 const EXTRA_MSGS = [
-  // Team-only footer and Made-only footer followed by an unrelated Appendix fold (must stay outside the footer).
+  // Card-only, Team-only, and Made-only footers followed by an unrelated Appendix fold (must stay outside the footer).
+  `<div data-message-role="assistant"><div class="chat-markdown" data-msg="card-appendix"><hr>${card("ca")}${fold("ca-appendix", "Appendix")}<p><sub data-k="ca-after-sub">Usage: 1 min</sub></p></div></div>`,
   `<div data-message-role="assistant"><div class="chat-markdown" data-msg="team-appendix"><hr>${card("ta")}${fold("ta-team", "Team · Neon wrote this reply")}${fold("ta-appendix", "Appendix")}<p><sub data-k="ta-after-sub">Usage: 1 min</sub></p></div></div>`,
   `<div data-message-role="assistant"><div class="chat-markdown" data-msg="made-appendix"><hr>${card("ma")}${fold("ma-made", '<span itemprop="made">Made so far</span> · 1 item')}${fold("ma-appendix", "Appendix")}<p><sub data-k="ma-after-sub">Usage: 1 min</sub></p></div></div>`,
   // Mixed-text prose holding a lone <sub> ("Water is H2O.") right after 0, 1 (Made), 1 (Team), and 2 (Made+Team) folds.
@@ -118,7 +119,7 @@ test("the footer font reaches every fold and the small line, keeps its exclusion
         assert.equal(f[`${c.id}-${fd}-td`], "T3X Footer", `${where}: ${fd} fold cell`);
         assert.equal(f[`${c.id}-${fd}-th`], "T3X Footer", `${where}: ${fd} fold header`);
         assert.equal(f[`${c.id}-${fd}-p`], "T3X Footer", `${where}: ${fd} fold prose`);
-        assert.notEqual(f[`${c.id}-${fd}-heading`], "T3X Heading", `${where}: ${fd} fold heading is not a reply heading`);
+        assert.equal(f[`${c.id}-${fd}-heading`], "T3X Footer", `${where}: ${fd} fold heading takes Footer font`);
       }
       // Outside the footer: before the verdict table and after the small line keep their own fonts.
       assert.equal(f[`${c.id}-before-td`], on("data-t3x-ftables") ? "T3X Tables" : "Arial", `${where}: ordinary table before`);
@@ -129,7 +130,11 @@ test("the footer font reaches every fold and the small line, keeps its exclusion
       assert.equal(f[`${c.id}-after-td`], on("data-t3x-ftables") ? "T3X Tables" : "Arial", `${where}: a fold's table after the footer`);
       assert.equal(f[`${c.id}-after-p`], on("data-t3x-ft-replies") ? "T3X Main" : "Arial", `${where}: prose after the footer`);
     }
-    // Team-only and Made-only footers + unrelated Appendix fold: footer fold takes Footer, Appendix keeps Tables/Replies/Headings.
+    // Card-only, Team-only, and Made-only footers + unrelated Appendix fold: footer fold takes Footer, Appendix keeps Tables/Replies/Headings.
+    assert.equal(f["ca-appendix-td"], on("data-t3x-ftables") ? "T3X Tables" : "Arial", `${label}: Appendix table directly after verdict card`);
+    assert.equal(f["ca-appendix-p"], on("data-t3x-ft-replies") ? "T3X Main" : "Arial", `${label}: Appendix prose directly after verdict card`);
+    assert.equal(f["ca-appendix-heading"], on("data-t3x-ft-headings") ? "T3X Heading" : "Arial", `${label}: Appendix heading directly after verdict card`);
+    assert.notEqual(f["ca-after-sub"], "T3X Footer", `${label}: sub after first-fold Appendix stays outside footer`);
     assert.equal(f["ta-team-td"], "T3X Footer", `${label}: single Team fold`);
     assert.equal(f["ta-appendix-td"], on("data-t3x-ftables") ? "T3X Tables" : "Arial", `${label}: Appendix table after Team-only footer`);
     assert.equal(f["ta-appendix-p"], on("data-t3x-ft-replies") ? "T3X Main" : "Arial", `${label}: Appendix prose after Team-only footer`);
@@ -149,7 +154,7 @@ test("the footer font reaches every fold and the small line, keeps its exclusion
     assert.equal(f["ws2-sub"], "T3X Footer", `${label}: whitespace-padded small line takes Footer font`);
   }
   assert.equal(await ev(`document.querySelectorAll('[data-t3x-footer-mixed]').length`), 4, "exact 4 mixed paragraphs marked");
-  assert.equal(await ev(`document.querySelectorAll('[data-t3x-footer-not-team]').length`), 1, "exact 1 non-Team second fold marked");
+  assert.equal(await ev(`document.querySelectorAll('[data-t3x-footer-not-team]').length`), 2, "exact 2 non-Team folds marked (first-fold and second-fold Appendix)");
   // Without the footer area switched on, nothing in the footer takes its font.
   const off = await fontsWith(["data-t3x-ftables"]);
   assert.ok(Object.values(off).every((v) => v !== "T3X Footer"));
@@ -234,10 +239,11 @@ localStorage.setItem("t3x:settings:v1", JSON.stringify({
   // Re-apply mixed prose so teardown check verifies both markers are removed together.
   await ev(`{ const p = document.getElementById("live-p"); p.firstChild.data = "Water is H"; p.lastChild.data = "O."; } 1`);
   assert.ok(await waitFor(`document.getElementById("live-p").getAttribute("data-t3x-footer-mixed") === "1"`), "mixed marker re-applied before teardown");
-  // In-place characterData edit on second fold summary ("Appendix" -> "Team · Neon") moves fold and trailing <sub> into Footer.
+  // In-place characterData edit on second fold summary ("Appendix" -> "Team · Neon") moves fold (including headings) and trailing <sub> into Footer.
   await ev(`document.querySelector('[data-t3x-footer-not-team] [data-markdown-details-summary] span').firstChild.data = "Team · Neon"; 1`);
   assert.ok(await waitFor(`document.querySelectorAll("[data-t3x-footer-not-team]").length === 0`), "not-team marker cleared when summary becomes Team");
   assert.equal(await fam('[data-k="l1-second-td"]'), "T3X Footer");
+  assert.equal(await fam('[data-k="l1-second-heading"]'), "T3X Footer");
   assert.equal(await fam("#l1-sub"), "T3X Footer");
   // Editing summary to Team-prefixed ordinary titles ("Team planning appendix", "Team-building notes") and "Appendix" re-applies data-t3x-footer-not-team.
   for (const title of ["Team planning appendix", "Team-building notes", "Appendix"]) {
@@ -248,6 +254,23 @@ localStorage.setItem("t3x:settings:v1", JSON.stringify({
     assert.equal(await fam('[data-k="l1-second-heading"]'), "T3X Heading", `${title}: heading keeps Headings font`);
     assert.equal(await fam("#l1-sub"), "Arial", `${title}: trailing sub stays outside Footer`);
   }
+  // Streamed Appendix replacement stays in Replies on first painted frame (before the 250 ms debounced pass) and after settling.
+  const firstPaint = await ev(`(async () => {
+    const orig = document.querySelector("[data-t3x-footer-not-team]");
+    const html = orig.outerHTML.replace(/ data-t3x-footer-not-team="1"/g, "");
+    orig.outerHTML = html;
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return getComputedStyle(document.querySelector('[data-k="l1-second-p"]')).fontFamily.split(",")[0].trim().replace(/^["']|["']$/g, "");
+  })()`);
+  assert.equal(firstPaint, "T3X Main", "streamed Appendix never flashes Footer on first paint");
+  assert.equal(await fam('[data-k="l1-second-p"]'), "T3X Main", "streamed Appendix settles in Replies");
+  // Removing Made leaves Appendix immediately after the verdict card; it stays outside Footer too.
+  await ev(`document.querySelectorAll("[data-markdown-details]")[0].parentElement.remove(); 1`);
+  assert.ok(await waitFor(`document.querySelectorAll("[data-t3x-footer-not-team]").length === 1`), "first-fold Appendix stays marked non-Team");
+  assert.equal(await fam('[data-k="l1-second-p"]'), "T3X Main");
+  assert.equal(await fam('[data-k="l1-second-td"]'), "T3X Tables");
+  assert.equal(await fam('[data-k="l1-second-heading"]'), "T3X Heading");
+  assert.equal(await fam("#l1-sub"), "Arial");
   // Teardown clears both markers.
   await ev(`window.t3xTeardown(); 1`);
   assert.equal(await ev(`document.querySelectorAll("[data-t3x-footer-mixed]").length`), 0, "teardown clears data-t3x-footer-mixed");

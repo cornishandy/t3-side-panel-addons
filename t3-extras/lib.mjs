@@ -217,6 +217,11 @@ export function usageView(raw, fetchedAt, opts = {}) {
       hubWithRoomUnmatched: rawWithRoom.some((label) => !knownLabel(label)),
       hubWeekUsed: num(conserve.hub_week_used),
       hubFableShare: num(conserve.hub_fable_share),
+      // The hub's pooled pace (lab-usage conserve.pool, Andy 4 Dec 2026): the pooled Fable footer clause and note
+      // (from the runnable plan's own Fable reading), and whether the pooled tier is held from a stale reading.
+      fablePaceClause: typeof conserve.pool?.fable_clause === "string" && conserve.pool.fable_clause ? conserve.pool.fable_clause : null,
+      fablePaceNote: typeof conserve.pool?.fable_note === "string" && conserve.pool.fable_note ? conserve.pool.fable_note : null,
+      poolStale: Boolean(conserve.pool?.stale),
     };
   } else if (c && typeof c === "object") {
     out.claude = { ok: false, error: String(c.error ?? "unreadable") };
@@ -440,6 +445,7 @@ export function labsFromView(view) {
       ? {
         tier: lab.tier, tierName: lab.tierName, today: lab.today, stops: lab.stops, scoped: lab.scoped, fableStop: lab.fableStop,
         hubPool: lab.hubPool, hubWithRoom: lab.hubWithRoom, hubWithRoomUnmatched: lab.hubWithRoomUnmatched,
+        fablePaceClause: lab.fablePaceClause ?? null, fablePaceNote: lab.fablePaceNote ?? null, poolStale: Boolean(lab.poolStale),
       }
       : { gate: lab.gate, level: lab.level, challengeDay: lab.challengeDay, resetsAvailable: lab.resetsAvailable, resetsAtRisk: lab.resetsAtRisk, blocked: lab.blocked };
     // Per-model readings stay on verdict.scoped; they are not windows. The service logs each one

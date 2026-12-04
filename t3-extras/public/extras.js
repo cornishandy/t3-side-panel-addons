@@ -3224,17 +3224,18 @@
     }
   }
 
-  /** Marks (1) any second fold after Made so far whose summary is not a Team fold (e.g. an unrelated Appendix)
-   *  with data-t3x-footer-not-team="1", and (2) any paragraph right after a footer (0, 1, or 2 folds) that holds
-   *  non-whitespace text beside a lone <sub> (e.g. "Water is H<sub>2</sub>O.") with data-t3x-footer-mixed="1". */
-  const FOOTER_SECOND_FOLD_CANDIDATES = `${FOOTER_MADE_WRAP} + div:has(> [data-markdown-details]):not(:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]))`;
+  /** Marks (1) any non-Made fold directly after the verdict card or after Made so far whose summary is not
+   *  "Team" or "Team · …" (e.g. an unrelated Appendix) with data-t3x-footer-not-team="1", and (2) any paragraph
+   *  right after a footer (0, 1, or 2 folds) that holds non-whitespace text beside a lone <sub> (e.g.
+   *  "Water is H<sub>2</sub>O.") with data-t3x-footer-mixed="1". */
+  const FOOTER_TEAM_FOLD_CANDIDATES = `:is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}) + div:has(> [data-markdown-details]):not(:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]))`;
   const FOOTER_SUB_CANDIDATES = `:is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}, :is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}) + div:not([data-t3x-footer-not-team]):has(> [data-markdown-details]):not(:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]))) + p:has(> sub:only-child)`;
   function markFooterMixedSubs(root) {
     if (!root || !root.querySelectorAll) return;
-    let secondFolds;
-    try { secondFolds = new Set(root.querySelectorAll(FOOTER_SECOND_FOLD_CANDIDATES)); } catch { return; }
-    for (const el of root.querySelectorAll("[data-t3x-footer-not-team]")) if (!secondFolds.has(el)) el.removeAttribute("data-t3x-footer-not-team");
-    for (const div of secondFolds) {
+    let teamFolds;
+    try { teamFolds = new Set(root.querySelectorAll(FOOTER_TEAM_FOLD_CANDIDATES)); } catch { return; }
+    for (const el of root.querySelectorAll("[data-t3x-footer-not-team]")) if (!teamFolds.has(el)) el.removeAttribute("data-t3x-footer-not-team");
+    for (const div of teamFolds) {
       const sum = div.querySelector(":scope > [data-markdown-details] > [data-markdown-details-summary], :scope > [data-markdown-details] > summary");
       const isTeam = Boolean(sum) && /^Team(?:\s*·|\s*$)/i.test((sum.textContent || "").trim());
       if (!isTeam) { if (!div.hasAttribute("data-t3x-footer-not-team")) div.setAttribute("data-t3x-footer-not-team", "1"); }
@@ -3549,7 +3550,24 @@
     return m && m.index > 0 ? m[1] : "";
   }
 
+  /** The Claude verdict line's parts (tier name, today's points, the hub's pooled Fable warning, stops). `tier` is the
+   *  hub tier line when one is shown (then the tier name and stops are left to it). "(stale)" marks a stale read or
+   *  a pooled tier held from a stale reading, once. The pooled Fable clause names its plan, from the pooled note
+   *  ("Fable pace (hub: Ultra 2): ..."), so a warning about a backup plan never reads as the direct account's. */
+  function claudeVerdictParts(vd, vFresh, tier) {
+    if (!vd) return [];
+    const has = (x) => x !== undefined && x !== null && Number.isFinite(Number(x));
+    const today = vd.today && has(vd.today.share) ? `today ${has(vd.today.spent) ? Number(vd.today.spent).toFixed(1) : "—"} of ${Number(vd.today.share).toFixed(1)} points` : "";
+    const name = String(vd.tierName ?? vd.tier ?? "tier unknown");
+    const stale = (!vFresh || vd.poolStale) && !/\(stale\)/.test(name) ? " (stale)" : "";
+    const plan = typeof vd.fablePaceNote === "string" ? /^Fable pace \(hub: ([^)]{1,40})\)/.exec(vd.fablePaceNote)?.[1] : null;
+    const clause = typeof vd.fablePaceClause === "string" ? vd.fablePaceClause.replace(/^\s*·\s*/, "").trim() : "";
+    return [tier ? "" : name + stale, today, clause ? (plan ? `${plan}: ${clause}` : clause) : "",
+      !tier && vd.stops?.length ? `stops: ${vd.stops.join(", ")}` : ""].filter(Boolean);
+  }
+
   const core = {
+    claudeVerdictParts,
     rowAgeHours, olderCutoff, olderRows, olderTitle, OLDER_AFTER, TITLE_LINES, titleSuffix, gapsBefore,
     SHELF_UNITS, SHELF_UNIT_MS, SHELF_LIMITS, defaultShelfRule, normalizeShelfRule, shelfRuleEqual, isShelfTimeRule, shelfRuleSummary, parseShelfInput, parseSettledBadgeInterval, shelfSnapshotOrderValid, evaluateShelfRowTime, shelfFoldPlan, shelfScopeChanged,
     DEFAULTS, POP_KINDS, readSpots, spotFrom, clearSpot, LEGACY_PRESETS, INTERFACE_TARGETS, FONT_ROLES, HIST, bLegend, readSettings, fontVisible, fontUserHidden, fontListed, fontOptions, fontNeighbor, fontTags, T3_FONTS, parseRoute, widthPct, widthLines, screenBlock, storyBlock, fontMenuMark, fontMenuMarkAfterPill, hideFootCopy, fitSwapKeep,
@@ -4541,9 +4559,7 @@
       const vd = v.verdict;
       const vFresh = vd && v.verdictLive !== false && known(v.verdictAt) && now - v.verdictAt <= STALE_MS && !luFailed;
       if (gates.labUsage && vd && v.id === "claude" && (!v.hub || vd.tier != null || vd.tierName || vd.today || vd.stops?.length)) {
-        const today = vd.today && known(vd.today.share) ? `today ${known(vd.today.spent) ? vd.today.spent.toFixed(1) : "—"} of ${vd.today.share.toFixed(1)} points` : "";
-        const parts = [tier ? "" : (vd.tierName ?? vd.tier ?? "tier unknown") + (vFresh ? "" : " (stale)"), today,
-          !tier && vd.stops?.length ? `stops: ${vd.stops.join(", ")}` : ""].filter(Boolean);
+        const parts = claudeVerdictParts(vd, vFresh, tier);
         if (parts.length) rows.push(h("div", { class: "t3x-line", text: parts.join(" · ") }));
       }
       if (gates.labUsage && v.id === "codex") {
@@ -10003,19 +10019,41 @@
     n?.parentElement?.matches?.(".chat-markdown > p:has(> sub:only-child)") ||
     n?.parentElement?.closest?.("[data-markdown-details-summary], [data-markdown-details] > summary")
   );
+  const footerNodeRelevant = (n) => n?.nodeType === 1 && !isOwned(n) && (
+    Boolean(n.matches?.(".chat-markdown, [data-markdown-details], sub, p")) ||
+    Boolean(n.querySelector?.(".chat-markdown, [data-markdown-details], sub"))
+  );
   observer = new MutationObserver((records) => {
-    if (scheduled || paused) return;
+    if (paused || disposed) return;
+    let footerDirty = false;
+    let shouldSchedule = false;
     for (const r of records) {
       if (isOwned(r.target)) continue;
-      if (r.type === "characterData" && !rowText(r.target) && !footerText(r.target)) continue; // sidebar rows' text + footer mixed-sub / fold summaries
+      if (r.type === "characterData") {
+        const isFooter = footerText(r.target);
+        if (isFooter) footerDirty = true;
+        if (!rowText(r.target) && !isFooter) continue; // sidebar rows' text + footer mixed-sub / fold summaries
+        shouldSchedule = true;
+        continue;
+      }
       const nodes = [...r.addedNodes, ...r.removedNodes];
       if (nodes.length && nodes.every(isOwned)) continue; // our own insert/remove
-      scheduled = true;
-      later(Math.max(0, 250 - (performance.now() - lastRun)), () => {
-        if (!disposed) rafId = requestAnimationFrame(run);
-      });
-      return;
+      shouldSchedule = true;
+      if (!footerDirty) {
+        const targetEl = r.target.nodeType === 1 ? r.target : r.target.parentElement;
+        if (targetEl?.closest?.(".chat-markdown") || nodes.some(footerNodeRelevant)) footerDirty = true;
+      }
     }
+    // Classify footer folds and mixed <p><sub> synchronously in the observer microtask before first paint,
+    // even if the debounced full pass is already scheduled, so streamed folds never flash the footer font.
+    if (footerDirty) {
+      try { markFooterMixedSubs(D); } catch (e) { noteError("footer", e); }
+    }
+    if (!shouldSchedule || scheduled) return;
+    scheduled = true;
+    later(Math.max(0, 250 - (performance.now() - lastRun)), () => {
+      if (!disposed) rafId = requestAnimationFrame(run);
+    });
   });
   observer.observe(D.body, { childList: true, subtree: true, characterData: true });
   cleanups.push(() => observer.disconnect());

@@ -1636,3 +1636,14 @@ test("sidebar shelf fold plan (A''): rows vs time mode, zero-match header anchor
   assert.equal(C.shelfScopeChanged(k("a", 10), k("b", 10), "settled"), true, "disjoint project switch clears expandedAll");
   assert.equal(C.shelfScopeChanged(["a1"], ["b1"], "settled"), true, "disjoint singleton list clears expandedAll");
 });
+
+test("claudeVerdictParts preserves hub pooled Fable warning with plan name and stale marker", () => {
+  const parts = plain(C.claudeVerdictParts(
+    { tierName: "Direct", fablePaceNote: "Fable pace (hub: Ultra 2): running high", fablePaceClause: " · running high" },
+    true,
+    null,
+  ));
+  assert.deepEqual(parts, ["Direct", "Ultra 2: running high"]);
+  const stale = plain(C.claudeVerdictParts({ tierName: "Direct", poolStale: true, stops: ["Fable 90%"] }, true, null));
+  assert.deepEqual(stale, ["Direct (stale)", "stops: Fable 90%"]);
+});
