@@ -3236,7 +3236,7 @@
     for (const el of root.querySelectorAll("[data-t3x-footer-not-team]")) if (!secondFolds.has(el)) el.removeAttribute("data-t3x-footer-not-team");
     for (const div of secondFolds) {
       const sum = div.querySelector(":scope > [data-markdown-details] > [data-markdown-details-summary], :scope > [data-markdown-details] > summary");
-      const isTeam = Boolean(sum) && /^Team\b/i.test((sum.textContent || "").trim());
+      const isTeam = Boolean(sum) && /^Team(?:\s*·|\s*$)/i.test((sum.textContent || "").trim());
       if (!isTeam) { if (!div.hasAttribute("data-t3x-footer-not-team")) div.setAttribute("data-t3x-footer-not-team", "1"); }
       else if (div.hasAttribute("data-t3x-footer-not-team")) div.removeAttribute("data-t3x-footer-not-team");
     }

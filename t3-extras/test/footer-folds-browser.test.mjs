@@ -67,7 +67,16 @@ test("the footer font reaches every fold and the small line, keeps its exclusion
   const profile = fs.mkdtempSync(path.join(OUT_ROOT, "tmp", "chprof-"));
   const chrome = spawn(CHROME, ["--headless", "--disable-gpu", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], { stdio: "ignore" });
   let ws;
-  t.after(() => { try { ws?.close(); } catch {} chrome.kill("SIGKILL"); srv.close(); fs.rmSync(profile, { recursive: true, force: true }); });
+  t.after(async () => {
+    try { ws?.close(); } catch {}
+    if (chrome.exitCode === null && chrome.signalCode === null) {
+      const done = new Promise((r) => chrome.once("close", r));
+      chrome.kill("SIGKILL");
+      await done;
+    }
+    srv.close();
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+  });
   let url = "";
   for (let i = 0; i < 150 && !url; i++) {
     await new Promise((r) => setTimeout(r, 100));
@@ -176,7 +185,16 @@ localStorage.setItem("t3x:settings:v1", JSON.stringify({
   const profile = fs.mkdtempSync(path.join(OUT_ROOT, "tmp", "chprof-"));
   const chrome = spawn(CHROME, ["--headless", "--disable-gpu", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], { stdio: "ignore" });
   let ws;
-  t.after(() => { try { ws?.close(); } catch {} chrome.kill("SIGKILL"); srv.close(); fs.rmSync(profile, { recursive: true, force: true }); });
+  t.after(async () => {
+    try { ws?.close(); } catch {}
+    if (chrome.exitCode === null && chrome.signalCode === null) {
+      const done = new Promise((r) => chrome.once("close", r));
+      chrome.kill("SIGKILL");
+      await done;
+    }
+    srv.close();
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+  });
   let url = "";
   for (let i = 0; i < 150 && !url; i++) {
     await new Promise((r) => setTimeout(r, 100));
@@ -221,10 +239,15 @@ localStorage.setItem("t3x:settings:v1", JSON.stringify({
   assert.ok(await waitFor(`document.querySelectorAll("[data-t3x-footer-not-team]").length === 0`), "not-team marker cleared when summary becomes Team");
   assert.equal(await fam('[data-k="l1-second-td"]'), "T3X Footer");
   assert.equal(await fam("#l1-sub"), "T3X Footer");
-  // Editing summary back to "Appendix" re-applies data-t3x-footer-not-team.
-  await ev(`document.querySelectorAll("[data-markdown-details-summary]")[1].querySelector("span").firstChild.data = "Appendix"; 1`);
-  assert.ok(await waitFor(`document.querySelectorAll("[data-t3x-footer-not-team]").length === 1`), "not-team marker restored when summary becomes Appendix");
-  assert.equal(await fam('[data-k="l1-second-td"]'), "T3X Tables");
+  // Editing summary to Team-prefixed ordinary titles ("Team planning appendix", "Team-building notes") and "Appendix" re-applies data-t3x-footer-not-team.
+  for (const title of ["Team planning appendix", "Team-building notes", "Appendix"]) {
+    await ev(`document.querySelectorAll("[data-markdown-details-summary]")[1].querySelector("span").firstChild.data = ${JSON.stringify(title)}; 1`);
+    assert.ok(await waitFor(`document.querySelectorAll("[data-t3x-footer-not-team]").length === 1`), `not-team marker set when summary becomes ${title}`);
+    assert.equal(await fam('[data-k="l1-second-td"]'), "T3X Tables", `${title}: table keeps Tables font`);
+    assert.equal(await fam('[data-k="l1-second-p"]'), "T3X Main", `${title}: prose keeps Replies font`);
+    assert.equal(await fam('[data-k="l1-second-heading"]'), "T3X Heading", `${title}: heading keeps Headings font`);
+    assert.equal(await fam("#l1-sub"), "Arial", `${title}: trailing sub stays outside Footer`);
+  }
   // Teardown clears both markers.
   await ev(`window.t3xTeardown(); 1`);
   assert.equal(await ev(`document.querySelectorAll("[data-t3x-footer-mixed]").length`), 0, "teardown clears data-t3x-footer-mixed");
