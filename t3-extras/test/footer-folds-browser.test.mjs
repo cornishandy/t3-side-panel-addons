@@ -40,8 +40,9 @@ ${fold(`${id}-after`, "A fold after the footer")}
 </div></div>`;
 const CASES = [0, 1, 2].flatMap((folds) => ["sub", "p"].map((form) => ({ id: `f${folds}${form}`, folds, form })));
 const EXTRA_MSGS = [
-  // Team-only footer followed by an unrelated Appendix fold (must stay outside the footer).
-  `<div data-message-role="assistant"><div class="chat-markdown" data-msg="team-appendix"><hr>${card("ta")}${fold("ta-team", "Team · Neon wrote this reply")}${fold("ta-appendix", "Appendix")}<p><sub>Usage: 1 min</sub></p></div></div>`,
+  // Team-only footer and Made-only footer followed by an unrelated Appendix fold (must stay outside the footer).
+  `<div data-message-role="assistant"><div class="chat-markdown" data-msg="team-appendix"><hr>${card("ta")}${fold("ta-team", "Team · Neon wrote this reply")}${fold("ta-appendix", "Appendix")}<p><sub data-k="ta-after-sub">Usage: 1 min</sub></p></div></div>`,
+  `<div data-message-role="assistant"><div class="chat-markdown" data-msg="made-appendix"><hr>${card("ma")}${fold("ma-made", '<span itemprop="made">Made so far</span> · 1 item')}${fold("ma-appendix", "Appendix")}<p><sub data-k="ma-after-sub">Usage: 1 min</sub></p></div></div>`,
   // Mixed-text prose holding a lone <sub> ("Water is H2O.") right after 0, 1 (Made), 1 (Team), and 2 (Made+Team) folds.
   `<div data-message-role="assistant"><div class="chat-markdown" data-msg="mix0"><hr>${card("m0")}<p data-k="m0-prose">Water is H<sub data-k="m0-chem">2</sub>O.</p></div></div>`,
   `<div data-message-role="assistant"><div class="chat-markdown" data-msg="mix1m"><hr>${card("m1m")}${fold("m1m-made", '<span itemprop="made">Made so far</span> · 1 item')}<p data-k="m1m-prose">Water is H<sub data-k="m1m-chem">2</sub>O.</p></div></div>`,
@@ -119,11 +120,17 @@ test("the footer font reaches every fold and the small line, keeps its exclusion
       assert.equal(f[`${c.id}-after-td`], on("data-t3x-ftables") ? "T3X Tables" : "Arial", `${where}: a fold's table after the footer`);
       assert.equal(f[`${c.id}-after-p`], on("data-t3x-ft-replies") ? "T3X Main" : "Arial", `${where}: prose after the footer`);
     }
-    // Team-only footer + unrelated Appendix fold: Team takes Footer, Appendix keeps Tables/Replies/Headings.
+    // Team-only and Made-only footers + unrelated Appendix fold: footer fold takes Footer, Appendix keeps Tables/Replies/Headings.
     assert.equal(f["ta-team-td"], "T3X Footer", `${label}: single Team fold`);
     assert.equal(f["ta-appendix-td"], on("data-t3x-ftables") ? "T3X Tables" : "Arial", `${label}: Appendix table after Team-only footer`);
     assert.equal(f["ta-appendix-p"], on("data-t3x-ft-replies") ? "T3X Main" : "Arial", `${label}: Appendix prose after Team-only footer`);
     assert.equal(f["ta-appendix-heading"], on("data-t3x-ft-headings") ? "T3X Heading" : "Arial", `${label}: Appendix heading after Team-only footer`);
+    assert.notEqual(f["ta-after-sub"], "T3X Footer", `${label}: sub after Appendix after Team-only footer stays outside footer`);
+    assert.equal(f["ma-made-td"], "T3X Footer", `${label}: single Made fold`);
+    assert.equal(f["ma-appendix-td"], on("data-t3x-ftables") ? "T3X Tables" : "Arial", `${label}: Appendix table after Made-only footer`);
+    assert.equal(f["ma-appendix-p"], on("data-t3x-ft-replies") ? "T3X Main" : "Arial", `${label}: Appendix prose after Made-only footer`);
+    assert.equal(f["ma-appendix-heading"], on("data-t3x-ft-headings") ? "T3X Heading" : "Arial", `${label}: Appendix heading after Made-only footer`);
+    assert.notEqual(f["ma-after-sub"], "T3X Footer", `${label}: sub after Appendix after Made-only footer stays outside footer`);
     // Mixed-text prose with a lone <sub> ("Water is H2O.") after 0, 1 (Made/Team), or 2 folds stays outside the footer.
     for (const m of ["m0", "m1m", "m1t", "m2"]) {
       assert.equal(f[`${m}-prose`], on("data-t3x-ft-replies") ? "T3X Main" : "Arial", `${label}, ${m}: mixed prose keeps Replies font`);
@@ -133,7 +140,93 @@ test("the footer font reaches every fold and the small line, keeps its exclusion
     assert.equal(f["ws2-sub"], "T3X Footer", `${label}: whitespace-padded small line takes Footer font`);
   }
   assert.equal(await ev(`document.querySelectorAll('[data-t3x-footer-mixed]').length`), 4, "exact 4 mixed paragraphs marked");
+  assert.equal(await ev(`document.querySelectorAll('[data-t3x-footer-not-team]').length`), 1, "exact 1 non-Team second fold marked");
   // Without the footer area switched on, nothing in the footer takes its font.
   const off = await fontsWith(["data-t3x-ftables"]);
   assert.ok(Object.values(off).every((v) => v !== "T3X Footer"));
+});
+
+test("live extras.js refreshes footer markers on in-place text edits and clears them on teardown", { timeout: 60_000 }, async (t) => {
+  assert.ok(fs.existsSync(CHROME), `headless Chrome missing: ${CHROME}`);
+  const livePage = `<!doctype html><html><head><meta charset="utf-8"><style>:root { --font-sans: Arial, sans-serif; --font-mono: Menlo, monospace; } body { font-family: var(--font-sans); }</style>
+<link rel="stylesheet" href="/extras.css"></head><body>
+<div data-message-role="assistant"><div class="chat-markdown"><hr>${card("l0")}<p id="live-p"> <!-- --> <sub id="live-sub">2</sub> </p></div></div>
+<div data-message-role="assistant"><div class="chat-markdown"><hr>${card("l1")}${fold("l1-made", '<span itemprop="made">Made so far</span> · 1 item')}${fold("l1-second", "Appendix")}<p id="l1-sub-p"><sub id="l1-sub">Usage: 1 min</sub></p></div></div>
+<script>
+const nativeFetch = window.fetch.bind(window);
+window.fetch = (url, opts) => nativeFetch(typeof url === "string" ? url.replace("http://127.0.0.1:8793/", location.origin + "/") : url, opts);
+localStorage.setItem("t3x:settings:v1", JSON.stringify({
+  fontFooter: { family: "Chalkboard SE" }, fontTables: { family: "Chalkboard SE" },
+  fontMain: { family: "Chalkboard SE" }, fontHead: { family: "Chalkboard SE" },
+  fontTargets: { replies: true, headings: true },
+  fontSources: { footer: "own", tables: "own", main: "own", head: "own" },
+  footerTeam: "start-open", usageHeader: false, usageComposer: false, usageSidebar: false, burnTells: false, needsYou: false,
+}));
+</script><script src="/extras.js"></script></body></html>`;
+  const srv = http.createServer((req, res) => {
+    const name = new URL(req.url, "http://x").pathname;
+    if (name === "/extras.css") { res.writeHead(200, { "Content-Type": "text/css; charset=utf-8" }); return res.end(fs.readFileSync(path.join(SRC, "public/extras.css"))); }
+    if (name === "/extras.js") { res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" }); return res.end(fs.readFileSync(path.join(SRC, "public/extras.js"))); }
+    if (name === "/font-catalog") { res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" }); return res.end(fs.readFileSync(path.join(SRC, "fonts.json"))); }
+    if (name === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); return res.end(livePage); }
+    res.writeHead(404).end();
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  fs.mkdirSync(path.join(OUT_ROOT, "tmp"), { recursive: true });
+  const profile = fs.mkdtempSync(path.join(OUT_ROOT, "tmp", "chprof-"));
+  const chrome = spawn(CHROME, ["--headless", "--disable-gpu", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], { stdio: "ignore" });
+  let ws;
+  t.after(() => { try { ws?.close(); } catch {} chrome.kill("SIGKILL"); srv.close(); fs.rmSync(profile, { recursive: true, force: true }); });
+  let url = "";
+  for (let i = 0; i < 150 && !url; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    try { const [port] = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n"); url = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((x) => x.type === "page")?.webSocketDebuggerUrl ?? ""; } catch {}
+  }
+  ws = new WebSocket(url);
+  await new Promise((r) => ws.addEventListener("open", r, { once: true }));
+  let id = 0;
+  const pending = new Map();
+  ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id) { pending.get(m.id)?.(m); pending.delete(m.id); } });
+  const send = (method, params = {}) => new Promise((resolve) => { const n = ++id; pending.set(n, resolve); ws.send(JSON.stringify({ id: n, method, params })); });
+  const ev = async (expression) => { const m = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }); assert.ok(!m.result?.exceptionDetails, JSON.stringify(m.result?.exceptionDetails)); return m.result.result.value; };
+  await send("Page.navigate", { url: `http://127.0.0.1:${srv.address().port}/` });
+  const ready = `typeof window.t3xTeardown === "function" && ["ffooter","ftables","fm","fh"].every((k) => document.documentElement.hasAttribute("data-t3x-" + k))`;
+  for (let i = 0; i < 100 && !(await ev(ready)); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(await ev(ready), "live extras.js initialized");
+  const fam = (sel) => ev(`getComputedStyle(document.querySelector(${JSON.stringify(sel)})).fontFamily.split(",")[0].trim().replace(/^["']|["']$/g, "")`);
+  const waitFor = async (expr) => {
+    for (let i = 0; i < 40; i++) { if (await ev(expr)) return true; await new Promise((r) => setTimeout(r, 50)); }
+    return false;
+  };
+  // Initial state: whitespace-only <p><sub> is Footer; Appendix after Made is non-Team and outside Footer.
+  assert.equal(await fam("#live-sub"), "T3X Footer");
+  assert.equal(await fam('[data-k="l1-second-td"]'), "T3X Tables");
+  assert.equal(await fam('[data-k="l1-second-p"]'), "T3X Main");
+  assert.equal(await fam('[data-k="l1-second-heading"]'), "T3X Heading");
+  assert.equal(await fam("#l1-sub"), "Arial");
+  // In-place characterData edit turns whitespace-padded <sub> into "Water is H2O." -> marked mixed, takes Replies/Arial.
+  await ev(`{ const p = document.getElementById("live-p"); p.firstChild.data = "Water is H"; p.lastChild.data = "O."; } 1`);
+  assert.ok(await waitFor(`document.getElementById("live-p").getAttribute("data-t3x-footer-mixed") === "1"`), "mixed marker set after characterData edit");
+  assert.equal(await fam("#live-p"), "T3X Main");
+  assert.equal(await fam("#live-sub"), "Arial");
+  // Editing text nodes back to whitespace clears the mixed marker and restores Footer on <sub>.
+  await ev(`{ const p = document.getElementById("live-p"); p.firstChild.data = " "; p.lastChild.data = " "; } 1`);
+  assert.ok(await waitFor(`!document.getElementById("live-p").hasAttribute("data-t3x-footer-mixed")`), "mixed marker cleared when text reverts to whitespace");
+  assert.equal(await fam("#live-sub"), "T3X Footer");
+  // Re-apply mixed prose so teardown check verifies both markers are removed together.
+  await ev(`{ const p = document.getElementById("live-p"); p.firstChild.data = "Water is H"; p.lastChild.data = "O."; } 1`);
+  assert.ok(await waitFor(`document.getElementById("live-p").getAttribute("data-t3x-footer-mixed") === "1"`), "mixed marker re-applied before teardown");
+  // In-place characterData edit on second fold summary ("Appendix" -> "Team · Neon") moves fold and trailing <sub> into Footer.
+  await ev(`document.querySelector('[data-t3x-footer-not-team] [data-markdown-details-summary] span').firstChild.data = "Team · Neon"; 1`);
+  assert.ok(await waitFor(`document.querySelectorAll("[data-t3x-footer-not-team]").length === 0`), "not-team marker cleared when summary becomes Team");
+  assert.equal(await fam('[data-k="l1-second-td"]'), "T3X Footer");
+  assert.equal(await fam("#l1-sub"), "T3X Footer");
+  // Editing summary back to "Appendix" re-applies data-t3x-footer-not-team.
+  await ev(`document.querySelectorAll("[data-markdown-details-summary]")[1].querySelector("span").firstChild.data = "Appendix"; 1`);
+  assert.ok(await waitFor(`document.querySelectorAll("[data-t3x-footer-not-team]").length === 1`), "not-team marker restored when summary becomes Appendix");
+  assert.equal(await fam('[data-k="l1-second-td"]'), "T3X Tables");
+  // Teardown clears both markers.
+  await ev(`window.t3xTeardown(); 1`);
+  assert.equal(await ev(`document.querySelectorAll("[data-t3x-footer-mixed]").length`), 0, "teardown clears data-t3x-footer-mixed");
+  assert.equal(await ev(`document.querySelectorAll("[data-t3x-footer-not-team]").length`), 0, "teardown clears data-t3x-footer-not-team");
 });

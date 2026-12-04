@@ -3224,11 +3224,22 @@
     }
   }
 
-  /** Marks any paragraph right after a footer (0, 1, or 2 folds) that holds non-whitespace text beside a
-   *  lone <sub> (e.g. "Water is H<sub>2</sub>O."), so CSS does not mistake prose with a subscript for the footer's small line. */
-  const FOOTER_SUB_CANDIDATES = `:is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}, :is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}) + div:has(> [data-markdown-details]):not(:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]))) + p:has(> sub:only-child)`;
+  /** Marks (1) any second fold after Made so far whose summary is not a Team fold (e.g. an unrelated Appendix)
+   *  with data-t3x-footer-not-team="1", and (2) any paragraph right after a footer (0, 1, or 2 folds) that holds
+   *  non-whitespace text beside a lone <sub> (e.g. "Water is H<sub>2</sub>O.") with data-t3x-footer-mixed="1". */
+  const FOOTER_SECOND_FOLD_CANDIDATES = `${FOOTER_MADE_WRAP} + div:has(> [data-markdown-details]):not(:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]))`;
+  const FOOTER_SUB_CANDIDATES = `:is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}, :is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}) + div:not([data-t3x-footer-not-team]):has(> [data-markdown-details]):not(:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]))) + p:has(> sub:only-child)`;
   function markFooterMixedSubs(root) {
     if (!root || !root.querySelectorAll) return;
+    let secondFolds;
+    try { secondFolds = new Set(root.querySelectorAll(FOOTER_SECOND_FOLD_CANDIDATES)); } catch { return; }
+    for (const el of root.querySelectorAll("[data-t3x-footer-not-team]")) if (!secondFolds.has(el)) el.removeAttribute("data-t3x-footer-not-team");
+    for (const div of secondFolds) {
+      const sum = div.querySelector(":scope > [data-markdown-details] > [data-markdown-details-summary], :scope > [data-markdown-details] > summary");
+      const isTeam = Boolean(sum) && /^Team\b/i.test((sum.textContent || "").trim());
+      if (!isTeam) { if (!div.hasAttribute("data-t3x-footer-not-team")) div.setAttribute("data-t3x-footer-not-team", "1"); }
+      else if (div.hasAttribute("data-t3x-footer-not-team")) div.removeAttribute("data-t3x-footer-not-team");
+    }
     let candidates;
     try { candidates = new Set(root.querySelectorAll(FOOTER_SUB_CANDIDATES)); } catch { return; }
     for (const el of root.querySelectorAll("[data-t3x-footer-mixed]")) if (!candidates.has(el)) el.removeAttribute("data-t3x-footer-mixed");
@@ -9988,11 +9999,15 @@
     checkUI();
   });
   const rowText = (n) => Boolean(n?.parentElement?.closest('[data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"]'));
+  const footerText = (n) => Boolean(
+    n?.parentElement?.matches?.(".chat-markdown > p:has(> sub:only-child)") ||
+    n?.parentElement?.closest?.("[data-markdown-details-summary], [data-markdown-details] > summary")
+  );
   observer = new MutationObserver((records) => {
     if (scheduled || paused) return;
     for (const r of records) {
       if (isOwned(r.target)) continue;
-      if (r.type === "characterData" && !rowText(r.target)) continue; // only sidebar rows' text (titles, ages)
+      if (r.type === "characterData" && !rowText(r.target) && !footerText(r.target)) continue; // sidebar rows' text + footer mixed-sub / fold summaries
       const nodes = [...r.addedNodes, ...r.removedNodes];
       if (nodes.length && nodes.every(isOwned)) continue; // our own insert/remove
       scheduled = true;
@@ -10210,6 +10225,7 @@
     for (const el of D.querySelectorAll("[data-t3x-tailnet]")) el.removeAttribute("data-t3x-tailnet");
     for (const el of D.querySelectorAll("[data-t3x-clock]")) el.removeAttribute("data-t3x-clock");
     for (const el of D.querySelectorAll("[data-t3x-footer-mixed]")) el.removeAttribute("data-t3x-footer-mixed");
+    for (const el of D.querySelectorAll("[data-t3x-footer-not-team]")) el.removeAttribute("data-t3x-footer-not-team");
     for (const el of D.querySelectorAll("table")) madeDayCache.delete(el);
     for (const el of D.querySelectorAll('[data-t3x-title="1"]')) { el.removeAttribute("title"); el.removeAttribute("data-t3x-title"); }
     for (const el of D.querySelectorAll(".t3x-made-hover")) el.classList.remove("t3x-made-hover");
