@@ -366,24 +366,30 @@ localStorage.setItem("t3x:settings:v1", JSON.stringify({
   assert.deepEqual(interveningResults.afterTeamAndSub, ["T3X Footer", "T3X Heading", "Arial", "T3X Main", "Arial"], "intervening text stops footer before Team fold and before <p><sub>");
   assert.deepEqual(interveningResults.afterMade, ["T3X Heading", "T3X Tables", "T3X Heading", "Arial"], "intervening text before Made fold stops footer before Made");
   assert.deepEqual(interveningResults.restored, ["T3X Footer", "T3X Footer", "T3X Footer", "T3X Footer"], "clearing intervening text back to whitespace restores footer");
-  // Headings wrapped inside controls, links, file links, or code inside a footer fold keep their enclosing element's font.
+  // Headings wrapped inside controls, links, file links, or code — and elements that are themselves controls/editable —
+  // inside a footer fold keep their enclosing or native font while ordinary fold headings/prose keep Footer.
   const wrappedHeadings = await ev(`(async () => {
     const made = ${JSON.stringify(fold("wh-made", '<span itemprop="made">Made so far</span> · 1 item'))};
     const c = ${JSON.stringify(card("wh"))};
     const famOf = (sel) => getComputedStyle(document.querySelector(sel)).fontFamily.split(",")[0].trim().replace(/^["']|["']$/g, "");
     const stage = document.createElement("div");
-    stage.innerHTML = '<div data-message-role="assistant"><div class="chat-markdown"><hr>' + c + made + '</div></div>';
+    stage.innerHTML = '<div data-message-role="assistant"><div class="chat-markdown"><hr>' + c + made + '<p contenteditable="true"><sub id="wh-ed-sub">Editable sub</sub></p></div></div>';
     stage.querySelector("[data-markdown-details-content]").insertAdjacentHTML("afterbegin",
+      '<h3 role="button" tabindex="0" id="wh-btn-h">Expand</h3>' +
+      '<p contenteditable="true" id="wh-ed-p">Editable</p>' +
+      '<ul><li role="menuitem" id="wh-mi">Action</li></ul>' +
       '<details><summary id="wh-sum"><h3 id="wh-sum-h">Control heading</h3></summary><p id="wh-det-p">Details prose</p></details>' +
       '<a id="wh-a" href="#x"><h3 id="wh-a-h">Link heading</h3></a>' +
       '<a id="wh-path" class="chat-markdown-file-link" href="#f"><h4 id="wh-path-h">Path heading</h4></a>' +
       '<pre id="wh-pre"><h5 id="wh-code-h">Code heading</h5></pre>' +
       '<h2 id="wh-outer-h"><a id="wh-inner-a" href="#x">Heading with link</a></h2>');
+    stage.querySelector("tbody tr").insertAdjacentHTML("beforeend", '<td role="button" id="wh-td-btn">Cell btn</td>');
     document.body.append(stage);
     document.documentElement.setAttribute("data-t3x-flinks", "");
     document.documentElement.setAttribute("data-t3x-fpaths", "");
     await new Promise((r) => requestAnimationFrame(r));
     const on = {
+      btnH: famOf("#wh-btn-h"), edP: famOf("#wh-ed-p"), mi: famOf("#wh-mi"), tdBtn: famOf("#wh-td-btn"), edSub: famOf("#wh-ed-sub"),
       sum: famOf("#wh-sum"), sumH: famOf("#wh-sum-h"), detP: famOf("#wh-det-p"),
       a: famOf("#wh-a"), aH: famOf("#wh-a-h"),
       path: famOf("#wh-path"), pathH: famOf("#wh-path-h"),
@@ -399,12 +405,13 @@ localStorage.setItem("t3x:settings:v1", JSON.stringify({
     return { on, off };
   })()`);
   assert.deepEqual(wrappedHeadings.on, {
+    btnH: "Arial", edP: "Arial", mi: "Arial", tdBtn: "Arial", edSub: "Arial",
     sum: "Arial", sumH: "Arial", detP: "T3X Footer",
     a: "T3X Links", aH: "T3X Links",
     path: "T3X Paths", pathH: "T3X Paths",
     pre: "monospace", codeH: "monospace",
     outerH: "T3X Footer", innerA: "T3X Links",
-  }, "headings inside control/link/path/code keep enclosing font while ordinary fold headings/prose keep Footer");
+  }, "self-protected and wrapped footer elements keep native/enclosing font while ordinary fold headings/prose keep Footer");
   assert.deepEqual(wrappedHeadings.off, { aH: "Arial", pathH: "Arial", innerA: "Arial" }, "link/path headings stay native when Links/Paths fonts are off");
   // In-place characterData edit on second fold summary ("Appendix" -> "Team · Neon") moves fold (including headings) and trailing <sub> into Footer.
   await ev(`document.querySelectorAll("[data-markdown-details-summary]")[1].querySelector("span").firstChild.data = "Team · Neon"; 1`);
