@@ -3229,21 +3229,33 @@
    *  under arbitrary DOM/class/attribute mutations):
    *  (1) Stamps data-t3x-footer-team-fold="1" ONLY on a non-Made fold directly after the verdict card or Made so far
    *      whose summary is "Team" or "Team · …".
-   *  (2) Stamps data-t3x-footer-sub="1" ONLY on a closing bare <sub> or <p> > sub:only-child right after the footer
-   *      (0, 1, or 2 verified folds) that has no non-whitespace sibling text (so "Water is H<sub>2</sub>O." in either
-   *      <p> or bare form never takes the Footer font). */
+   *  (2) Stamps data-t3x-footer-sub="1" ONLY on a closing bare <sub> or <p> holding a single <sub> (plus optional
+   *      trailing <br> hard breaks) right after the footer (0, 1, or 2 verified folds) with no non-whitespace sibling
+   *      text (so "Water is H<sub>2</sub>O." or trailing inline prose in either <p> or bare form never takes Footer). */
   const FOOTER_TEAM_FOLD_CANDIDATES = `:is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}) + div:has(> [data-markdown-details]):not(:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]))`;
   const FOOTER_TAIL_BASE = `:is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}, :is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]))`;
-  const FOOTER_PSUB_CANDIDATES = `${FOOTER_TAIL_BASE} + p:has(> sub:only-child)`;
+  const FOOTER_PSUB_CANDIDATES = `${FOOTER_TAIL_BASE} + p:has(> sub)`;
   const FOOTER_BARE_SUB_CANDIDATES = `${FOOTER_TAIL_BASE} + sub`;
   const FOOTER_BLOCK_TAGS = /^(?:DIV|P|HR|H[1-6]|UL|OL|BLOCKQUOTE|PRE|TABLE|DETAILS|SECTION|ARTICLE|ASIDE|HEADER|FOOTER|NAV|MAIN|FIGURE|DL|FORM)$/i;
   function bareSubHasText(sub) {
     for (let n = sub.previousSibling; n && n.nodeType !== 1; n = n.previousSibling) if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return true;
     for (let n = sub.nextSibling; n; n = n.nextSibling) {
       if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return true;
-      if (n.nodeType === 1) return !FOOTER_BLOCK_TAGS.test(n.tagName || "");
+      if (n.nodeType === 1) {
+        if (n.tagName === "BR") continue;
+        return !FOOTER_BLOCK_TAGS.test(n.tagName || "");
+      }
     }
     return false;
+  }
+  function isCleanFooterSubParagraph(p) {
+    const kids = p.children;
+    if (!kids.length || kids[0].tagName !== "SUB") return false;
+    for (let i = 1; i < kids.length; i++) if (kids[i].tagName !== "BR") return false;
+    for (let n = p.firstChild; n; n = n.nextSibling) {
+      if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return false;
+    }
+    return true;
   }
   function markFooterMixedSubs(root) {
     if (!root || !root.querySelectorAll) return;
@@ -3264,11 +3276,7 @@
       bareSubs = root.querySelectorAll(FOOTER_BARE_SUB_CANDIDATES);
     } catch { return; }
     const okSub = new Set();
-    for (const p of pSubs) {
-      const sub = p.querySelector(":scope > sub:only-child");
-      const mixed = !sub || [...p.childNodes].some((n) => n.nodeType === 3 && /\S/.test(n.nodeValue || ""));
-      if (!mixed) okSub.add(p);
-    }
+    for (const p of pSubs) if (isCleanFooterSubParagraph(p)) okSub.add(p);
     for (const sub of bareSubs) if (!bareSubHasText(sub)) okSub.add(sub);
     for (const el of root.querySelectorAll("[data-t3x-footer-sub]")) if (!okSub.has(el)) el.removeAttribute("data-t3x-footer-sub");
     for (const el of okSub) if (!el.hasAttribute("data-t3x-footer-sub")) el.setAttribute("data-t3x-footer-sub", "1");
@@ -10052,7 +10060,7 @@
   });
   const rowText = (n) => Boolean(n?.parentElement?.closest('[data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"]'));
   const footerText = (n) => Boolean(
-    n?.parentElement?.matches?.(".chat-markdown, .chat-markdown > p:has(> sub:only-child)") ||
+    n?.parentElement?.matches?.(".chat-markdown, .chat-markdown > p:has(> sub)") ||
     n?.parentElement?.closest?.("[data-markdown-details-summary], [data-markdown-details] > summary")
   );
   const footerNodeRelevant = (n) => n?.nodeType === 1 && !isOwned(n) && (

@@ -261,6 +261,70 @@ localStorage.setItem("t3x:settings:v1", JSON.stringify({
     return getComputedStyle(document.getElementById("isotope-bare")).fontFamily.split(",")[0].trim().replace(/^["']|["']$/g, "");
   })()`);
   assert.equal(isotopeBare, "Arial", "bare <sub> followed by inline <sup> stays native");
+  // Standalone closing <sub> lines with a trailing <br> keep T3X Footer across 0, 1, and 2 folds (bare and <p>-wrapped),
+  // while inline text or inline elements after <br> stay native Arial (and <p> keeps T3X Main).
+  const brResults = await ev(`(async () => {
+    const made = ${JSON.stringify(fold("br-made", '<span itemprop="made">Made so far</span> · 1 item'))};
+    const team = ${JSON.stringify(fold("br-team", "Team · Neon"))};
+    const c = ${JSON.stringify(card("br"))};
+    const famOf = (sel) => getComputedStyle(document.querySelector(sel)).fontFamily.split(",")[0].trim().replace(/^["']|["']$/g, "");
+    const stage = document.createElement("div");
+    document.body.append(stage);
+    const clean = [];
+    for (const folds of [0, 1, 2]) {
+      const pre = '<div data-message-role="assistant"><div class="chat-markdown"><hr>' + c + (folds >= 1 ? made : "") + (folds >= 2 ? team : "");
+      for (const wrapped of [false, true]) {
+        const id = "br-" + folds + "-" + Number(wrapped);
+        const inner = '<sub id="' + id + '">Usage: 1 min · <a id="' + id + '-a" href="https://example.com">x</a> · <code id="' + id + '-c">k=1</code></sub><br>';
+        const html = pre + (wrapped ? "<p>" + inner + "</p>" : inner) + "<p>Next paragraph</p></div></div>";
+        stage.insertAdjacentHTML("beforeend", html);
+      }
+    }
+    stage.insertAdjacentHTML("beforeend",
+      '<div data-message-role="assistant"><div class="chat-markdown"><hr>' + c + '<p id="br-live-p"><sub id="br-live-sub">Usage: 1 min</sub><br> </p></div></div>' +
+      '<div data-message-role="assistant"><div class="chat-markdown"><hr>' + c + '<p id="br-bad-p"><sub id="br-bad-psub">Usage: 1 min</sub><br>More prose</p></div></div>' +
+      '<div data-message-role="assistant"><div class="chat-markdown"><hr>' + c + '<sub id="br-bad-bare">Usage: 1 min</sub><br>More prose<p>Next</p></div></div>' +
+      '<div data-message-role="assistant"><div class="chat-markdown"><hr>' + c + '<p><sub id="br-bad-sup">6</sub><br><sup>14</sup>C</p></div></div>' +
+      '<div data-message-role="assistant"><div class="chat-markdown"><hr>' + c + '<sub id="br-bad-baresup">6</sub><br><sup>14</sup>C</div></div>');
+    await new Promise((r) => requestAnimationFrame(r));
+    for (const folds of [0, 1, 2]) {
+      for (const wrapped of [false, true]) {
+        const id = "br-" + folds + "-" + Number(wrapped);
+        clean.push([id, famOf("#" + id), famOf("#" + id + "-a"), famOf("#" + id + "-c")]);
+      }
+    }
+    const liveInitial = famOf("#br-live-sub");
+    const liveP = document.getElementById("br-live-p");
+    liveP.lastChild.data = "More prose";
+    await new Promise((r) => requestAnimationFrame(r));
+    const liveEdited = [famOf("#br-live-p"), famOf("#br-live-sub")];
+    liveP.lastChild.data = " ";
+    await new Promise((r) => requestAnimationFrame(r));
+    const liveRestored = famOf("#br-live-sub");
+    const out = {
+      clean,
+      liveInitial,
+      liveEdited,
+      liveRestored,
+      badP: famOf("#br-bad-p"),
+      badPSub: famOf("#br-bad-psub"),
+      badBare: famOf("#br-bad-bare"),
+      badSup: famOf("#br-bad-sup"),
+      badBareSup: famOf("#br-bad-baresup"),
+    };
+    stage.remove();
+    await new Promise((r) => requestAnimationFrame(r));
+    return out;
+  })()`);
+  assert.deepEqual(brResults.clean, brResults.clean.map(([id]) => [id, "T3X Footer", "Arial", "Menlo"]), "closing <sub> with trailing <br> takes Footer font and keeps exclusions across 0/1/2 folds");
+  assert.equal(brResults.liveInitial, "T3X Footer", "<p><sub><br>whitespace starts in Footer");
+  assert.deepEqual(brResults.liveEdited, ["T3X Main", "Arial"], "editing trailing text after <br> switches <p> to Replies and <sub> to native");
+  assert.equal(brResults.liveRestored, "T3X Footer", "reverting trailing text after <br> to whitespace restores Footer");
+  assert.equal(brResults.badP, "T3X Main", "<p> holding <sub><br>prose keeps Replies font");
+  assert.equal(brResults.badPSub, "Arial", "<sub> inside <p> before <br>prose stays native");
+  assert.equal(brResults.badBare, "Arial", "bare <sub> before <br>prose stays native");
+  assert.equal(brResults.badSup, "Arial", "<sub> inside <p> before <br><sup> stays native");
+  assert.equal(brResults.badBareSup, "Arial", "bare <sub> before <br><sup> stays native");
   // In-place characterData edit on second fold summary ("Appendix" -> "Team · Neon") moves fold (including headings) and trailing <sub> into Footer.
   await ev(`document.querySelectorAll("[data-markdown-details-summary]")[1].querySelector("span").firstChild.data = "Team · Neon"; 1`);
   assert.ok(await waitFor(`document.querySelectorAll("[data-t3x-footer-team-fold]").length === 1`), "team-fold marker set when summary becomes Team");
