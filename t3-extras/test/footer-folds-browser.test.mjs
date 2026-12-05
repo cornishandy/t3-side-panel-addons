@@ -409,10 +409,37 @@ localStorage.setItem("t3x:settings:v1", JSON.stringify({
     sum: "Arial", sumH: "Arial", detP: "T3X Footer",
     a: "T3X Links", aH: "T3X Links",
     path: "T3X Paths", pathH: "T3X Paths",
-    pre: "monospace", codeH: "monospace",
+    pre: "Menlo", codeH: "Menlo",
     outerH: "T3X Footer", innerA: "T3X Links",
   }, "self-protected and wrapped footer elements keep native/enclosing font while ordinary fold headings/prose keep Footer");
   assert.deepEqual(wrappedHeadings.off, { aH: "Arial", pathH: "Arial", innerA: "Arial" }, "link/path headings stay native when Links/Paths fonts are off");
+  // Direct prose inside a recognized fold's content wrapper takes Footer (keeping inline controls/links/code excluded),
+  // and a bare closing <sub> before HTML5 block elements like <address> stays in Footer while <sub>2</sub><i>p</i> stays native.
+  const directAndBlock = await ev(`(async () => {
+    const team = ${JSON.stringify(fold("dp-team", "Team"))};
+    const c = ${JSON.stringify(card("dp"))};
+    const famOf = (sel) => getComputedStyle(document.querySelector(sel)).fontFamily.split(",")[0].trim().replace(/^["']|["']$/g, "");
+    const stage = document.createElement("div");
+    stage.innerHTML =
+      '<div data-message-role="assistant"><div class="chat-markdown"><hr>' + c + team + '</div></div>' +
+      '<div data-message-role="assistant"><div class="chat-markdown"><hr>' + c + '<sub id="dp-addr-sub">3 tokens</sub><br><address>Editorial office</address></div></div>' +
+      '<div data-message-role="assistant"><div class="chat-markdown"><hr>' + c + '<sub id="dp-chem-sub">2</sub><i>p</i> orbital</div></div>';
+    stage.querySelector("[data-markdown-details-content]").innerHTML =
+      'Reviewed by <strong id="dp-strong">Sol</strong> · <a id="dp-link" href="#x">link</a> · <code id="dp-code">x=1</code> · <button id="dp-btn" type="button">Go</button>';
+    document.body.append(stage);
+    await new Promise((r) => requestAnimationFrame(r));
+    const out = {
+      strong: famOf("#dp-strong"), link: famOf("#dp-link"), code: famOf("#dp-code"), btn: famOf("#dp-btn"),
+      addrSub: famOf("#dp-addr-sub"), chemSub: famOf("#dp-chem-sub"),
+    };
+    stage.remove();
+    await new Promise((r) => requestAnimationFrame(r));
+    return out;
+  })()`);
+  assert.deepEqual(directAndBlock, {
+    strong: "T3X Footer", link: "Arial", code: "Menlo", btn: "Arial",
+    addrSub: "T3X Footer", chemSub: "Arial",
+  }, "direct fold prose takes Footer with exclusions preserved; bare <sub> before <address> stays Footer while <sub>2</sub><i>p</i> stays native");
   // In-place characterData edit on second fold summary ("Appendix" -> "Team · Neon") moves fold (including headings) and trailing <sub> into Footer.
   await ev(`document.querySelectorAll("[data-markdown-details-summary]")[1].querySelector("span").firstChild.data = "Team · Neon"; 1`);
   assert.ok(await waitFor(`document.querySelectorAll("[data-t3x-footer-team-fold]").length === 1`), "team-fold marker set when summary becomes Team");

@@ -278,6 +278,24 @@ test("catalog upgrade from list 3 to list 4 loads the digit face for an active M
     await until(`window.__T3X_CHECK_TEST__.read().bolddigits?.matched === 1`, "catalog upgrade to list 4 loads the digit face and reaches ok 1/1");
     assert.deepEqual(await ev(`window.__T3X_CHECK_TEST__.read().bolddigits`), { result: "ok", seen: 1, matched: 1 });
     assert.deepEqual(await digitFaces(), ["T3X Thread titles Digits"]);
+    const sample = await ev(`(() => {
+      const e = document.querySelector(".t3x-workspace-sample"), c = document.createElement("canvas").getContext("2d");
+      const w = (s) => { c.font = s; return c.measureText("123").width; };
+      const family = getComputedStyle(e).fontFamily;
+      return { family, drawn: w("400 40px " + family), sys600: w("600 40px BlinkMacSystemFont") };
+    })()`);
+    assert.ok(sample.family.includes("T3X Thread titles Digits"), "Fonts… sample stack includes the digit face");
+    assert.ok(near(sample.drawn, sample.sys600), `Fonts… sample digits ${sample.drawn} match system 600 (${sample.sys600})`);
+    // Switching to an ordinary pick drops the digit face and reverts the Fonts… sample digits to system 400.
+    await ev(`window.__T3X_CHECK_TEST__.change({ fontThreadtitles: { family: ${JSON.stringify(PLAIN)}, size: 100 } }), 1`);
+    await until(`[...document.fonts].every((f) => !f.family.includes("Digits"))`, "ordinary pick drops digit face");
+    const plainSample = await ev(`(() => {
+      const e = document.querySelector(".t3x-workspace-sample"), c = document.createElement("canvas").getContext("2d");
+      const w = (s) => { c.font = s; return c.measureText("123").width; };
+      const family = getComputedStyle(e).fontFamily;
+      return { drawn: w("400 40px " + family), sys400: w("400 40px BlinkMacSystemFont") };
+    })()`);
+    assert.ok(near(plainSample.drawn, plainSample.sys400), `ordinary pick sample digits ${plainSample.drawn} match system 400 (${plainSample.sys400})`);
     assert.deepEqual(await ev("window.__errors"), []);
   } finally {
     catalogOverride = null;

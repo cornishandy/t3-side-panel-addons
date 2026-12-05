@@ -3236,7 +3236,13 @@
    *      intervening or sibling text. */
   const FOOTER_MADE_FOLD = 'div:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"])';
   const FOOTER_TEAM_FOLD = 'div:has(> [data-markdown-details]):not(:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]))';
-  const FOOTER_BLOCK_TAGS = /^(?:DIV|P|HR|H[1-6]|UL|OL|BLOCKQUOTE|PRE|TABLE|DETAILS|SECTION|ARTICLE|ASIDE|HEADER|FOOTER|NAV|MAIN|FIGURE|DL|FORM)$/i;
+  const FOOTER_BLOCK_TAGS = /^(?:ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|DD|DETAILS|DIALOG|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HGROUP|HR|LI|MAIN|MENU|NAV|OL|P|PRE|SEARCH|SECTION|TABLE|UL)$/i;
+  function isFooterBlockEl(el) {
+    if (FOOTER_BLOCK_TAGS.test(el.tagName || "")) return true;
+    const view = el.ownerDocument?.defaultView;
+    if (!view?.getComputedStyle || !el.isConnected) return false;
+    return /^(?:block|flex|grid|table|list-item|flow-root)$/i.test(view.getComputedStyle(el).display || "");
+  }
   function hasLeadingText(el) {
     for (let n = el.previousSibling; n && n.nodeType !== 1; n = n.previousSibling) {
       if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return true;
@@ -3249,7 +3255,7 @@
       if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return true;
       if (n.nodeType === 1) {
         if (n.tagName === "BR") continue;
-        return !FOOTER_BLOCK_TAGS.test(n.tagName || "");
+        return !isFooterBlockEl(n);
       }
     }
     return false;
@@ -8325,7 +8331,7 @@
     ui.fontNote.textContent=effective.family==="off"?"Your saved own font and size stay stored while this area uses the default or follows another area.":ef?.source==="t3"?(t3?"Follows your T3 setting as it changes. The size buttons don't apply to T3's own fonts.":"Visualizations can't use T3's own fonts, so they keep T3's default."):!loaded?"Loading this font, or unavailable. Text keeps T3’s font until the face is ready.":"Font ready. Digits 0–9 keep T3’s font.";
     ui.sample.textContent=area.sample;
     const native=id==="composer"?"var(--font-composer,var(--font-sans))":id==="paths"?"var(--font-mono,var(--font-sans))":"var(--font-sans)";
-    ui.sample.style.fontFamily=t3?ef.css:effective.family!=="off"&&loaded?`"${r.alias}",${native}`:native;
+    ui.sample.style.fontFamily=t3?ef.css:effective.family!=="off"&&loaded?`"${r.alias}","${digitAlias(r.alias)}",${native}`:native;
     ui.returnButton.hidden=!fontNav.returns.length;ui.returnButton.textContent=fontNav.returns.length?`Back to ${fontArea(fontNav.returns.at(-1)).label}`:"";
     syncFontAbout(ui,id==="viz"&&ef?.source==="t3"?"off":effective.family);
     ui.hover?.render();
@@ -9650,7 +9656,7 @@
         onpointerenter: (e) => rowCardStart(id, e.currentTarget),
         onpointerleave: () => rowCardHide(),
       }, pick.family);
-      name.style.fontFamily = t3 ? f.css : loaded ? `"${ROLE[id].alias}",var(--font-sans)` : "var(--font-sans)";
+      name.style.fontFamily = t3 ? f.css : loaded ? `"${ROLE[id].alias}","${digitAlias(ROLE[id].alias)}",var(--font-sans)` : "var(--font-sans)";
       const offer = similarOffer(id);
       const you = Boolean(f && fontUserHidden(f, settings));
       const hideWord = you ? "Unhide" : "Hide";
