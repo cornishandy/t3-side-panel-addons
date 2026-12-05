@@ -3226,19 +3226,25 @@
 
   /** Positive opt-in classifier for footer folds and closing <sub> lines (sets data-t3x-footer-managed="1" on
    *  <html> so CSS never defaults an unmarked fold or mixed-prose subscript to the Footer font, even on first paint
-   *  under arbitrary DOM/class/attribute mutations):
-   *  (1) Stamps data-t3x-footer-team-fold="1" ONLY on a non-Made fold directly after the verdict card or Made so far
-   *      whose summary is "Team" or "Team · …".
-   *  (2) Stamps data-t3x-footer-sub="1" ONLY on a closing bare <sub> or <p> holding a single <sub> (plus optional
-   *      trailing <br> hard breaks) right after the footer (0, 1, or 2 verified folds) with no non-whitespace sibling
-   *      text (so "Water is H<sub>2</sub>O." or trailing inline prose in either <p> or bare form never takes Footer). */
-  const FOOTER_TEAM_FOLD_CANDIDATES = `:is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}) + div:has(> [data-markdown-details]):not(:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]))`;
-  const FOOTER_TAIL_BASE = `:is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}, :is(${FOOTER_CARD}, ${FOOTER_MADE_WRAP}) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]))`;
-  const FOOTER_PSUB_CANDIDATES = `${FOOTER_TAIL_BASE} + p:has(> sub)`;
-  const FOOTER_BARE_SUB_CANDIDATES = `${FOOTER_TAIL_BASE} + sub`;
+   *  under arbitrary DOM/class/attribute mutations). Walks the exact DOM sibling chain from each verdict card and
+   *  stops at any intervening non-whitespace text node (which CSS + would otherwise skip):
+   *  (1) Stamps data-t3x-footer-made-fold="1" ONLY on a Made so far fold directly after the verdict card.
+   *  (2) Stamps data-t3x-footer-team-fold="1" ONLY on a non-Made fold directly after the verdict card or verified
+   *      Made so far fold whose summary is "Team" or "Team · …".
+   *  (3) Stamps data-t3x-footer-sub="1" ONLY on a closing bare <sub> or <p> holding a single <sub> (plus optional
+   *      trailing <br> hard breaks) directly after the footer (0, 1, or 2 verified folds) with no non-whitespace
+   *      intervening or sibling text. */
+  const FOOTER_MADE_FOLD = 'div:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"])';
+  const FOOTER_TEAM_FOLD = 'div:has(> [data-markdown-details]):not(:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]))';
   const FOOTER_BLOCK_TAGS = /^(?:DIV|P|HR|H[1-6]|UL|OL|BLOCKQUOTE|PRE|TABLE|DETAILS|SECTION|ARTICLE|ASIDE|HEADER|FOOTER|NAV|MAIN|FIGURE|DL|FORM)$/i;
+  function hasLeadingText(el) {
+    for (let n = el.previousSibling; n && n.nodeType !== 1; n = n.previousSibling) {
+      if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return true;
+    }
+    return false;
+  }
   function bareSubHasText(sub) {
-    for (let n = sub.previousSibling; n && n.nodeType !== 1; n = n.previousSibling) if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return true;
+    if (hasLeadingText(sub)) return true;
     for (let n = sub.nextSibling; n; n = n.nextSibling) {
       if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return true;
       if (n.nodeType === 1) {
@@ -3261,25 +3267,36 @@
     if (!root || !root.querySelectorAll) return;
     const htmlEl = (root.ownerDocument || root).documentElement;
     if (htmlEl && !htmlEl.hasAttribute("data-t3x-footer-managed")) htmlEl.setAttribute("data-t3x-footer-managed", "1");
-    let teamFolds;
-    try { teamFolds = new Set(root.querySelectorAll(FOOTER_TEAM_FOLD_CANDIDATES)); } catch { return; }
-    const okTeam = new Set();
-    for (const div of teamFolds) {
-      const sum = div.querySelector(":scope > [data-markdown-details] > [data-markdown-details-summary], :scope > [data-markdown-details] > summary");
-      if (Boolean(sum) && /^Team(?:\s*·|\s*$)/i.test((sum.textContent || "").trim())) okTeam.add(div);
+    let cards;
+    try { cards = root.querySelectorAll(FOOTER_CARD); } catch { return; }
+    const okMade = new Set(), okTeam = new Set(), okSub = new Set();
+    for (const card of cards) {
+      let cur = card;
+      let next = cur.nextElementSibling;
+      try {
+        if (next && next.tagName === "DIV" && !hasLeadingText(next) && next.matches(FOOTER_MADE_FOLD)) {
+          okMade.add(next);
+          cur = next;
+          next = cur.nextElementSibling;
+        }
+        if (next && next.tagName === "DIV" && !hasLeadingText(next) && next.matches(FOOTER_TEAM_FOLD)) {
+          const sum = next.querySelector(":scope > [data-markdown-details] > [data-markdown-details-summary], :scope > [data-markdown-details] > summary");
+          if (Boolean(sum) && /^Team(?:\s*·|\s*$)/i.test((sum.textContent || "").trim())) {
+            okTeam.add(next);
+            cur = next;
+            next = cur.nextElementSibling;
+          }
+        }
+      } catch { continue; }
+      if (next && !hasLeadingText(next)) {
+        if (next.tagName === "P" && isCleanFooterSubParagraph(next)) okSub.add(next);
+        else if (next.tagName === "SUB" && !bareSubHasText(next)) okSub.add(next);
+      }
     }
-    for (const el of root.querySelectorAll("[data-t3x-footer-team-fold]")) if (!okTeam.has(el)) el.removeAttribute("data-t3x-footer-team-fold");
-    for (const div of okTeam) if (!div.hasAttribute("data-t3x-footer-team-fold")) div.setAttribute("data-t3x-footer-team-fold", "1");
-    let pSubs, bareSubs;
-    try {
-      pSubs = root.querySelectorAll(FOOTER_PSUB_CANDIDATES);
-      bareSubs = root.querySelectorAll(FOOTER_BARE_SUB_CANDIDATES);
-    } catch { return; }
-    const okSub = new Set();
-    for (const p of pSubs) if (isCleanFooterSubParagraph(p)) okSub.add(p);
-    for (const sub of bareSubs) if (!bareSubHasText(sub)) okSub.add(sub);
-    for (const el of root.querySelectorAll("[data-t3x-footer-sub]")) if (!okSub.has(el)) el.removeAttribute("data-t3x-footer-sub");
-    for (const el of okSub) if (!el.hasAttribute("data-t3x-footer-sub")) el.setAttribute("data-t3x-footer-sub", "1");
+    for (const [attr, set] of [["data-t3x-footer-made-fold", okMade], ["data-t3x-footer-team-fold", okTeam], ["data-t3x-footer-sub", okSub]]) {
+      for (const el of root.querySelectorAll(`[${attr}]`)) if (!set.has(el)) el.removeAttribute(attr);
+      for (const el of set) if (!el.hasAttribute(attr)) el.setAttribute(attr, "1");
+    }
   }
 
   /** The <html> attributes for the CSS-only parts (the footer team and Made modes are always set). */
@@ -10316,6 +10333,7 @@
     for (const el of D.querySelectorAll("[data-t3x-tailnet]")) el.removeAttribute("data-t3x-tailnet");
     for (const el of D.querySelectorAll("[data-t3x-clock]")) el.removeAttribute("data-t3x-clock");
     D.documentElement.removeAttribute("data-t3x-footer-managed");
+    for (const el of D.querySelectorAll("[data-t3x-footer-made-fold]")) el.removeAttribute("data-t3x-footer-made-fold");
     for (const el of D.querySelectorAll("[data-t3x-footer-team-fold]")) el.removeAttribute("data-t3x-footer-team-fold");
     for (const el of D.querySelectorAll("[data-t3x-footer-sub]")) el.removeAttribute("data-t3x-footer-sub");
     for (const el of D.querySelectorAll("table")) madeDayCache.delete(el);

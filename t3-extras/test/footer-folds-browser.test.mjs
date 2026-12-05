@@ -155,6 +155,7 @@ test("the footer font reaches every fold and the small line, keeps its exclusion
     assert.equal(f["ws2-sub"], "T3X Footer", `${label}: whitespace-padded small line takes Footer font`);
   }
   assert.equal(await ev(`document.documentElement.getAttribute("data-t3x-footer-managed")`), "1", "managed flag set");
+  assert.equal(await ev(`document.querySelectorAll('[data-t3x-footer-made-fold]').length`), 8, "exact 8 verified Made folds marked (4 CASES + ma + m1m + m2 + ws2)");
   assert.equal(await ev(`document.querySelectorAll('[data-t3x-footer-team-fold]').length`), 6, "exact 6 verified Team folds marked (2 two-fold CASES + ta + m1t + m2 + ws2)");
   assert.equal(await ev(`document.querySelectorAll('[data-t3x-footer-sub]').length`), 7, "exact 7 clean footer small lines marked (6 CASES + ws2)");
   // Without the footer area switched on, nothing in the footer takes its font.
@@ -325,6 +326,46 @@ localStorage.setItem("t3x:settings:v1", JSON.stringify({
   assert.equal(brResults.badBare, "Arial", "bare <sub> before <br>prose stays native");
   assert.equal(brResults.badSup, "Arial", "<sub> inside <p> before <br><sup> stays native");
   assert.equal(brResults.badBareSup, "Arial", "bare <sub> before <br><sup> stays native");
+  // Intervening ordinary text node directly inside .chat-markdown terminates the footer before Made, Team, or closing <sub>.
+  const interveningResults = await ev(`(async () => {
+    const made = ${JSON.stringify(fold("iv-made", '<span itemprop="made">Made so far</span> · 1 item'))};
+    const team = ${JSON.stringify(fold("iv-team", '<span><strong>Team</strong> · <em>Report</em></span>'))};
+    const c = ${JSON.stringify(card("iv"))};
+    const famOf = (sel) => getComputedStyle(document.querySelector(sel)).fontFamily.split(",")[0].trim().replace(/^["']|["']$/g, "");
+    const stage = document.createElement("div");
+    stage.innerHTML =
+      '<div data-message-role="assistant"><div class="chat-markdown" id="iv-m1"><hr>' + c + made + team + '<p id="iv-p1"><sub id="iv-s1">Usage: 1 min</sub></p></div></div>' +
+      '<div data-message-role="assistant"><div class="chat-markdown" id="iv-m2"><hr>' + c + '<p id="iv-p2"><sub id="iv-s2">Reference 4</sub></p></div></div>';
+    document.body.append(stage);
+    await new Promise((r) => requestAnimationFrame(r));
+    const before = [famOf('[data-k="iv-made-heading"]'), famOf('[data-k="iv-team-heading"]'), famOf("#iv-s1"), famOf("#iv-s2")];
+    // Insert text before Team fold: Made stays Footer; Team and trailing <sub> leave Footer.
+    const teamEl = stage.querySelector('[data-k="iv-team-heading"]').closest('[data-markdown-details]').parentElement;
+    const tTeam = document.createTextNode("Intervening prose before Team.");
+    teamEl.before(tTeam);
+    const p2 = document.getElementById("iv-p2");
+    const tSub = document.createTextNode("Separate ordinary reply prose.");
+    p2.before(tSub);
+    await new Promise((r) => requestAnimationFrame(r));
+    const afterTeamAndSub = [famOf('[data-k="iv-made-heading"]'), famOf('[data-k="iv-team-heading"]'), famOf("#iv-s1"), famOf("#iv-p2"), famOf("#iv-s2")];
+    // Insert text before Made fold: Made also leaves Footer.
+    const madeEl = stage.querySelector('[data-k="iv-made-heading"]').closest('[data-markdown-details]').parentElement;
+    const tMade = document.createTextNode("Intervening prose before Made.");
+    madeEl.before(tMade);
+    await new Promise((r) => requestAnimationFrame(r));
+    const afterMade = [famOf('[data-k="iv-made-heading"]'), famOf('[data-k="iv-made-td"]'), famOf('[data-k="iv-team-heading"]'), famOf("#iv-s1")];
+    // Mutating all intervening text nodes back to whitespace restores the full footer chain.
+    tMade.data = " "; tTeam.data = " "; tSub.data = " ";
+    await new Promise((r) => requestAnimationFrame(r));
+    const restored = [famOf('[data-k="iv-made-heading"]'), famOf('[data-k="iv-team-heading"]'), famOf("#iv-s1"), famOf("#iv-s2")];
+    stage.remove();
+    await new Promise((r) => requestAnimationFrame(r));
+    return { before, afterTeamAndSub, afterMade, restored };
+  })()`);
+  assert.deepEqual(interveningResults.before, ["T3X Footer", "T3X Footer", "T3X Footer", "T3X Footer"], "full footer chain starts in Footer");
+  assert.deepEqual(interveningResults.afterTeamAndSub, ["T3X Footer", "T3X Heading", "Arial", "T3X Main", "Arial"], "intervening text stops footer before Team fold and before <p><sub>");
+  assert.deepEqual(interveningResults.afterMade, ["T3X Heading", "T3X Tables", "T3X Heading", "Arial"], "intervening text before Made fold stops footer before Made");
+  assert.deepEqual(interveningResults.restored, ["T3X Footer", "T3X Footer", "T3X Footer", "T3X Footer"], "clearing intervening text back to whitespace restores footer");
   // In-place characterData edit on second fold summary ("Appendix" -> "Team · Neon") moves fold (including headings) and trailing <sub> into Footer.
   await ev(`document.querySelectorAll("[data-markdown-details-summary]")[1].querySelector("span").firstChild.data = "Team · Neon"; 1`);
   assert.ok(await waitFor(`document.querySelectorAll("[data-t3x-footer-team-fold]").length === 1`), "team-fold marker set when summary becomes Team");
@@ -367,11 +408,13 @@ localStorage.setItem("t3x:settings:v1", JSON.stringify({
     return getComputedStyle(document.getElementById("attr-appendix")).fontFamily.split(",")[0].trim().replace(/^["']|["']$/g, "");
   })()`);
   assert.equal(attrFirstPaint, "T3X Main", "itemprop and class verdict mutations never flash Footer on first paint");
-  // Re-mark a Team fold before teardown so teardown proves all three attributes clear.
-  await ev(`document.querySelectorAll("[data-markdown-details-summary]")[1].querySelector("span").firstChild.data = "Team · Neon"; 1`);
-  assert.ok(await waitFor(`document.querySelectorAll("[data-t3x-footer-team-fold]").length === 1`), "team-fold set before teardown");
+  // Re-mark a Team fold and mount a Made fold before teardown so teardown proves all four attributes clear.
+  await ev(`document.querySelectorAll("[data-markdown-details-summary]")[1].querySelector("span").firstChild.data = "Team · Neon";
+    document.body.insertAdjacentHTML("beforeend", '<div data-message-role="assistant"><div class="chat-markdown"><hr>' + ${JSON.stringify(card("td"))} + ${JSON.stringify(fold("td-made", '<span itemprop="made">Made so far</span> · 1 item'))} + '</div></div>'); 1`);
+  assert.ok(await waitFor(`document.querySelectorAll("[data-t3x-footer-team-fold]").length === 1 && document.querySelectorAll("[data-t3x-footer-made-fold]").length === 1`), "team-fold and made-fold set before teardown");
   await ev(`window.t3xTeardown(); 1`);
   assert.equal(await ev(`document.documentElement.hasAttribute("data-t3x-footer-managed")`), false, "teardown clears data-t3x-footer-managed");
+  assert.equal(await ev(`document.querySelectorAll("[data-t3x-footer-made-fold]").length`), 0, "teardown clears data-t3x-footer-made-fold");
   assert.equal(await ev(`document.querySelectorAll("[data-t3x-footer-team-fold]").length`), 0, "teardown clears data-t3x-footer-team-fold");
   assert.equal(await ev(`document.querySelectorAll("[data-t3x-footer-sub]").length`), 0, "teardown clears data-t3x-footer-sub");
 });
