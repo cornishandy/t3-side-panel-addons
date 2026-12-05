@@ -69,14 +69,14 @@ const PAGE = (failLocal) => `<!doctype html><html><head><meta charset="utf-8"><s
 body { margin:0; font: 16px/1.4 var(--font-sans); } [data-area] { font-size: 20px; } ul { list-style:none; margin:0; padding:0 }
 </style><link rel="stylesheet" href="/extras.css"></head><body>${BODY}
 <script>
-window.__T3X_CHECK_TEST__ = {}; window.__errors = []; window.__viz = [];
+window.__T3X_CHECK_TEST__ = {}; window.__T3X_PICK_TEST__ = {}; window.__errors = []; window.__viz = [];
 addEventListener("error", (e) => __errors.push(String(e.message))); addEventListener("unhandledrejection", (e) => __errors.push(String(e.reason)));
 addEventListener("message", (e) => { if (e.data && e.data.fixture === "viz") __viz.push(e.data); });
 ${failLocal ? `// A macOS rename: "System Font Regular" no longer resolves.
 { const F = window.FontFace; window.FontFace = function (family, src, opts) { if (typeof src === "string" && src.includes("System Font Regular")) src = 'local("T3X No Such Font For This Test")'; return new F(family, src, opts); }; window.FontFace.prototype = F.prototype; }` : ""}
 </script><script src="/extras.js"></script></body></html>`;
 
-let chrome, ws, srv, profile, nextId = 0, failLocal = false;
+let chrome, ws, srv, profile, nextId = 0, failLocal = false, catalogOverride = null;
 const pending = new Map();
 const send = (method, params = {}) => new Promise((resolve) => { const id = ++nextId; pending.set(id, resolve); ws.send(JSON.stringify({ id, method, params })); });
 async function ev(expression) {
@@ -99,7 +99,7 @@ before(async () => {
       res.writeHead(200, { "Content-Type": `${name.endsWith("css") ? "text/css" : "text/javascript"}; charset=utf-8`, "Cache-Control": "no-store" });
       return res.end(fs.readFileSync(path.join(SRC, "public", name.slice(1)), "utf8").replace('const BASE = "http://127.0.0.1:8793/";', 'const BASE = location.origin + "/";'));
     }
-    if (name === "/font-catalog") return json(fontCatalogProjection(FONTS));
+    if (name === "/font-catalog") return json(fontCatalogProjection(catalogOverride ?? FONTS));
     if (name === "/font-about") return json(fontAboutProjection(ABOUT, FONTS));
     if (name.startsWith("/fonts/")) {
       const f = fontFile(path.basename(name));
@@ -261,4 +261,25 @@ test("visualizations: diagrams in the page use the digit face; the sandboxed fra
   const m = await ev(MEASURE);
   assert.deepEqual(m.viz.stack, ["T3X Viz", "T3X Viz Digits"], "--pele-font carries the digit face");
   assert.ok(near(m.viz.w[400].got, m.viz.w[400].sys));
+});
+
+test("catalog upgrade from list 3 to list 4 loads the digit face for an active Mochiy Pop One pick without a settings change", { timeout: 60_000, skip: (!HAVE || !fontFile("mochiy-pop-one-latin-400.woff2")) && "Mochiy Pop One file not found" }, async () => {
+  catalogOverride = { ...FONTS, listVersion: 3, families: FONTS.families.map((f) => f.name === "Mochiy Pop One" ? { ...f, group: "round" } : f) };
+  try {
+    await send("Page.navigate", { url: `http://127.0.0.1:${srv.address().port}/#/usage` });
+    await sleep(200);
+    await ev(`localStorage.setItem("t3x:settings:v1", ${JSON.stringify(JSON.stringify({ ...SETTINGS("off"), fontThreadtitles: { family: "Mochiy Pop One", size: 100 } }))}), 1`);
+    await send("Page.navigate", { url: `http://127.0.0.1:${srv.address().port}/?r=${Math.random()}#/usage` });
+    await until(`!!window.__T3X_CHECK_TEST__?.read && !!window.__T3X_PICK_TEST__?.openFontsAt`, "add-ons loaded");
+    await until(`[...document.fonts].some((f) => f.family.replace(/^["']|["']$/g, "") === "T3X Thread titles" && f.status === "loaded")`, "list 3 letter face loaded");
+    assert.deepEqual(await digitFaces(), [], "no digit face while list 3 classifies Mochiy Pop One as round");
+    catalogOverride = null;
+    await ev(`window.__T3X_PICK_TEST__.openFontsAt("threadtitles"), 1`);
+    await until(`window.__T3X_CHECK_TEST__.read().bolddigits?.matched === 1`, "catalog upgrade to list 4 loads the digit face and reaches ok 1/1");
+    assert.deepEqual(await ev(`window.__T3X_CHECK_TEST__.read().bolddigits`), { result: "ok", seen: 1, matched: 1 });
+    assert.deepEqual(await digitFaces(), ["T3X Thread titles Digits"]);
+    assert.deepEqual(await ev("window.__errors"), []);
+  } finally {
+    catalogOverride = null;
+  }
 });

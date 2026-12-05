@@ -7308,15 +7308,19 @@
   };
   let catalog = null;
   let catalogP = null;
+  let catalogLoadedOnce = false;
   const rowCard = { timer: 0, el: null, pending: null, btn: null, tip: null }; // the ✦ "Your fonts" row's About card (S3′); btn's tooltip while held back (11C)
   function loadCatalog() {
     if (catalog) return Promise.resolve(catalog);
     catalogP ??= fetch(`${BASE}font-catalog`, { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((c) => {
+        const upgraded = catalogLoadedOnce;
         catalog = normalizeCatalog(c);
+        catalogLoadedOnce = true;
         fontWorkspace?.hover?.end(); // a replaced catalog cancels the hover card's timers
         rowCardHide();
+        if (upgraded && !disposed) applyFonts();
         if (pop?.kind === "panel") fillPopover();
         syncFontWorkspace();
         return catalog;
