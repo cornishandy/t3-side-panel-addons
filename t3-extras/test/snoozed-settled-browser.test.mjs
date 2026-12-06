@@ -277,12 +277,16 @@ const PAGE = `<!doctype html><html class="dark"><head><meta charset="utf-8">
   ${slimRow('sn-multi', 'shelf:snoozed', { selected: true, title: 'Snoozed multi-selected', slot: '4h' })}
   ${slimRow('sn-iconless', 'shelf:snoozed', { iconless: true, title: 'Snoozed iconless row', slot: '2h' })}
   ${folderRow('sn-folder', 'shelf:snoozed', { active: true, title: 'Snoozed folder active' })}
+  ${folderRow('sn-folder-needs', 'shelf:snoozed', { active: true, title: 'Snoozed folder needs you' })}
   ${slimRow('sd-rest', 'shelf:settled', { title: 'Settled rest row', slot: '2d' })}
   ${slimRow('sd-multi', 'shelf:settled', { selected: true, title: 'Settled multi-selected', slot: '3d' })}
   ${slimRow('sd-iconless', 'shelf:settled', { iconless: true, title: 'Settled iconless rest', slot: '1d' })}
   ${slimRow('sd-iconless-multi', 'shelf:settled', { iconless: true, selected: true, title: 'Settled iconless multi', slot: '1d' })}
   ${folderRow('sd-folder', 'shelf:settled', { title: 'Settled folder rest' })}
+  ${folderRow('sd-folder-needs', 'shelf:settled', { title: 'Settled folder needs you' })}
+  ${folderRow('sd-folder-sfx', 'shelf:settled', { title: 'A deliberately long settled folder thread title that overflows (14)' })}
   ${folderRow('sd-folder-multi', 'shelf:settled', { selected: true, title: 'Settled folder multi' })}
+  ${slimRow('sd-sfx-model', 'shelf:settled', { title: 'A deliberately long settled sidebar thread title that overflows (GPT-6-Astra)', slot: '1d' })}
   ${slimRow('work-other', 'shelf:working', { title: 'Working row untouched', slot: '5m' })}
   ${slimRow('normal-other', 'shelf:active', { title: 'Active row untouched', slot: 'now' })}
 </ul></div>
@@ -291,6 +295,9 @@ const PAGE = `<!doctype html><html class="dark"><head><meta charset="utf-8">
   ${slimRow('n-sd-ico', 'shelf:settled', { title: 'Narrow settled with icon', slot: '1d' })}
   ${slimRow('n-sn-nil', 'shelf:snoozed', { iconless: true, title: 'Narrow snoozed iconless', slot: '2h' })}
   ${slimRow('n-sd-nil', 'shelf:settled', { iconless: true, title: 'Narrow settled iconless', slot: '1d' })}
+</ul></div>
+<div id="narrow-sfx" style="width:140px;background:var(--sidebar)"><ul>
+  ${slimRow('sd-sfx-num', 'shelf:settled', { title: 'A deliberately long settled sidebar thread title (23)', slot: '1d' })}
 </ul></div>
 <button id="anchor" type="button">Panel</button>
 <script>
@@ -310,15 +317,14 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
     const mime = { '/extras.css': 'text/css', '/extras.js': 'text/javascript' }[name];
     res.writeHead(200, { 'Content-Type': `${mime || 'text/html'}; charset=utf-8` });
     if (name === '/font-catalog') return res.end('{"families":[]}');
+    if (name === '/needs') return res.end(JSON.stringify({ ok: true, threads: { 'sn-folder-needs': { n: 1, topics: ['Review cue'], shelf: 'snoozed' }, 'sd-folder-needs': { n: 1, topics: ['Review cue'], shelf: 'settled' } } }));
     if (name === '/state') return res.end('{"localEnvironmentId":"env"}');
     if (name !== '/' && !mime) return res.end('{}');
     res.end(mime ? fs.readFileSync(path.join(SRC, 'public', name.slice(1)), 'utf8').replace('const BASE = "http://127.0.0.1:8793/";', 'const BASE = location.origin + "/";') : PAGE);
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 
-  const tmp = path.join(SRC, 'task-output/tmp');
-  fs.mkdirSync(tmp, { recursive: true });
-  const profile = fs.mkdtempSync(path.join(tmp, 'snoozed-settled-'));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 't3x-snoozed-settled-'));
   const chrome = spawn(chromePath, ['--headless', '--disable-gpu', `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank'], { stdio: 'ignore' });
   const timer = setTimeout(() => chrome.kill('SIGKILL'), 85_000);
   let ws;
@@ -364,7 +370,7 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
     await send('Page.enable');
     await send('DOM.enable');
     await send('CSS.enable');
-    await send('Emulation.setDeviceMetricsOverride', { width: 420, height: 920, deviceScaleFactor: 2, mobile: false });
+    await send('Emulation.setDeviceMetricsOverride', { width: 420, height: 1100, deviceScaleFactor: 2, mobile: false });
     await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
     assert.equal(await ev(`(async () => {
       for (let i = 0; i < 100; i++) {
@@ -528,6 +534,211 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
       }
     });
 
+    await t.test('Needs you bottom lane keeps folder nightcap & checkmark centered on the title and preserves active marker', async () => {
+      const rows = await ev(`(async () => {
+        const needsIds = ['sn-folder-needs', 'sd-folder-needs'];
+        for (let i = 0; i < 100 && !needsIds.every(id => document.getElementById(id).parentElement.hasAttribute('data-t3x-needs')); i++) {
+          await new Promise(r => setTimeout(r, 50));
+        }
+        return ['sn-folder', 'sn-folder-needs', 'sd-folder', 'sd-folder-needs'].map(id => {
+          const row = document.getElementById(id);
+          const r = row.getBoundingClientRect();
+          const title = row.querySelector('span.min-w-0.flex-1').getBoundingClientRect();
+          const cue = getComputedStyle(row, '::before');
+          const bar = getComputedStyle(row, '::after');
+          return {
+            id,
+            needs: row.parentElement.getAttribute('data-t3x-needs'),
+            rowHeight: Math.round(r.height),
+            titleCenter: +(title.y + title.height / 2 - r.y).toFixed(2),
+            cueCenter: +parseFloat(cue.top).toFixed(2),
+            cueContent: cue.content,
+            barContent: bar.content,
+            barWidth: parseFloat(bar.width),
+          };
+        });
+      })()`);
+      for (const row of rows) {
+        const isNeeds = row.id.endsWith('-needs');
+        assert.equal(row.needs, isNeeds ? '1' : null, `${row.id} needs state`);
+        assert.equal(row.rowHeight, isNeeds ? 58 : 36, `${row.id} expected height`);
+        assert.equal(row.cueContent, '""', `${row.id} cue must paint`);
+        assert.ok(Math.abs(row.cueCenter - row.titleCenter) <= 0.5, `${row.id}: cue center ${row.cueCenter} drifted from title center ${row.titleCenter}`);
+        if (row.id.startsWith('sn-folder')) {
+          assert.equal(row.barContent, '""', `${row.id} active marker ::after must render`);
+          assert.equal(row.barWidth, 3, `${row.id} active marker width`);
+        }
+      }
+    });
+
+    await t.test('one-row titles visible numeric & model suffixes match resting settled title and yield on hover/focus/active/multi-select', async () => {
+      for (const themeKey of ['stockLight', 'stockDark']) {
+        await setTheme(themeKey);
+        await ev(`(() => {
+          const next = JSON.stringify({ oneRowTitles: true, snoozedHat: true, settledDone: true });
+          localStorage.setItem('t3x:settings:v1', next);
+          window.dispatchEvent(new StorageEvent('storage', { key: 't3x:settings:v1', newValue: next }));
+          return 1;
+        })()`);
+        await frames();
+        for (const [id, wantSfx] of [['sd-sfx-num', '(23)'], ['sd-sfx-model', '(GPT-6-Astra)'], ['sd-folder-sfx', '(14)']]) {
+          const rest = await ev(`(() => {
+            const row = document.getElementById(${JSON.stringify(id)});
+            const title = row.querySelector('span.min-w-0.flex-1');
+            const sfx = row.querySelector('span[data-t3x="sfx"]');
+            const ts = getComputedStyle(title);
+            const ss = sfx ? getComputedStyle(sfx) : null;
+            const c = document.createElement('canvas'); c.width = 1; c.height = 1;
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = getComputedStyle(row).getPropertyValue('--secondary-label').trim();
+            ctx.fillRect(0, 0, 1, 1);
+            const secCss = 'rgb(' + [...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)].join(', ') + ')';
+            return {
+              hasSfx: Boolean(sfx), hidden: sfx?.hidden ?? true, text: sfx?.textContent ?? '',
+              titleColor: ts.color, titleWeight: ts.fontWeight,
+              sfxColor: ss?.color ?? null, sfxWeight: ss?.fontWeight ?? null,
+              secCss,
+            };
+          })()`);
+          assert.equal(rest.hasSfx, true, `${themeKey}/${id}: suffix element must exist`);
+          assert.equal(rest.hidden, false, `${themeKey}/${id}: suffix must be visible at 140px`);
+          assert.equal(rest.text, wantSfx);
+          assert.equal(rest.titleWeight, '400', `${themeKey}/${id}: rest title weight`);
+          assert.equal(rest.sfxWeight, rest.titleWeight, `${themeKey}/${id}: suffix weight must match rest title`);
+          assert.equal(rest.sfxColor, rest.titleColor, `${themeKey}/${id}: suffix color must match rest title`);
+          assert.notEqual(rest.sfxColor, rest.secCss, `${themeKey}/${id}: suffix must override native --secondary-label at rest`);
+
+          // Hover yields cleanly on both title and suffix
+          const box = await ev(`(() => { const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return { x: Math.round(r.x + 40), y: Math.round(r.y + r.height / 2) }; })()`);
+          await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y });
+          await frames();
+          const hov = await ev(`(() => {
+            const row = document.getElementById(${JSON.stringify(id)});
+            const ts = getComputedStyle(row.querySelector('span.min-w-0.flex-1'));
+            const ss = getComputedStyle(row.querySelector('span[data-t3x="sfx"]'));
+            return { titleColor: ts.color, titleWeight: ts.fontWeight, sfxColor: ss.color, sfxWeight: ss.fontWeight };
+          })()`);
+          await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 390, y: 1080 });
+          await frames();
+          assert.equal(hov.titleWeight, '500', `${themeKey}/${id}: hover yields title weight`);
+          assert.equal(hov.sfxWeight, '500', `${themeKey}/${id}: hover yields suffix weight`);
+          assert.equal(hov.sfxColor, hov.titleColor, `${themeKey}/${id}: hover keeps title & suffix color matched`);
+          assert.notEqual(hov.sfxColor, rest.sfxColor, `${themeKey}/${id}: hover yields rest color`);
+
+          // Focus, active, and multi-select all yield cleanly on both title and suffix
+          const statesYield = await ev(`(() => {
+            const row = document.getElementById(${JSON.stringify(id)});
+            const title = row.querySelector('span.min-w-0.flex-1');
+            const sfx = row.querySelector('span[data-t3x="sfx"]');
+            const snap = () => ({ tW: getComputedStyle(title).fontWeight, sW: getComputedStyle(sfx).fontWeight, tC: getComputedStyle(title).color, sC: getComputedStyle(sfx).color });
+            row.focus();
+            const focused = snap();
+            row.blur();
+            const origCls = row.className;
+            row.setAttribute('aria-current', 'page');
+            row.className = 'group/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-none select-none flex h-9 items-center gap-2.5 px-2.5 bg-sidebar-row-active text-sidebar-foreground';
+            const active = snap();
+            row.removeAttribute('aria-current');
+            row.className = 'group/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-none select-none flex h-9 items-center gap-2.5 px-2.5 bg-sidebar-row-selected text-sidebar-foreground';
+            const selected = snap();
+            row.className = origCls;
+            return { focused, active, selected };
+          })()`);
+          for (const [label, st] of Object.entries(statesYield)) {
+            assert.notEqual(st.sW, '400', `${themeKey}/${id}/${label}: suffix must yield resting 400 weight`);
+            assert.equal(st.sC, st.tC, `${themeKey}/${id}/${label}: suffix color must match title`);
+          }
+        }
+      }
+      await setTheme('stockDark');
+    });
+
+    await t.test('real PNG artwork proof: all three SVG cues actually paint distinct pixels on screen', async () => {
+      await setTheme('stockDark');
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 390, y: 880 });
+      await frames();
+
+      // 1. Snoozed nightcap paints indigo + cream pixels above #sn-rest's project icon
+      const snBox = await ev(`(() => {
+        const w = document.querySelector('#sn-rest > div > span:first-child').getBoundingClientRect();
+        return { x: Math.floor(w.x - 4), y: Math.floor(w.y - 9), w: 26, h: 22 };
+      })()`);
+      const snOnShot = await send('Page.captureScreenshot', { format: 'png', clip: { x: snBox.x, y: snBox.y, width: snBox.w, height: snBox.h, scale: 1 } });
+      await ev(`document.documentElement.removeAttribute('data-t3x-snoozed-hat'); 1`);
+      await frames();
+      const snOffShot = await send('Page.captureScreenshot', { format: 'png', clip: { x: snBox.x, y: snBox.y, width: snBox.w, height: snBox.h, scale: 1 } });
+      await ev(`document.documentElement.setAttribute('data-t3x-snoozed-hat', ''); 1`);
+      await settleTransitions('#sn-rest .size-4');
+      const snOn = decodePng(Buffer.from(snOnShot.result.data, 'base64'));
+      const snOff = decodePng(Buffer.from(snOffShot.result.data, 'base64'));
+      let capChanged = 0, indigoPx = 0, creamPx = 0;
+      for (let y = 0; y < snOn.height; y++) {
+        for (let x = 0; x < snOn.width; x++) {
+          const p1 = snOn.pixel(x, y), p2 = snOff.pixel(x, y);
+          if (maxDiff(p1, p2) >= 25) capChanged++;
+          if (p1[2] > p1[0] + 25 && p1[2] > 90 && p1[0] < 110) indigoPx++;
+          if (p1[0] > 180 && p1[1] > 170 && p1[2] > 140) creamPx++;
+        }
+      }
+      assert.ok(capChanged >= 40, `nightcap artwork did not paint enough pixels (${capChanged})`);
+      assert.ok(indigoPx >= 15, `nightcap missing twilight-indigo pixels (${indigoPx})`);
+      assert.ok(creamPx >= 15, `nightcap missing warm-cream stripe/cuff/pom pixels (${creamPx})`);
+
+      // 2. Settled rest check-circle paints --t3x-done-ink pixels inside #sd-rest's 16x16 icon slot (while .size-4 has opacity: 0)
+      const sdBox = await ev(`(() => {
+        const w = document.querySelector('#sd-rest > div > span:first-child').getBoundingClientRect();
+        return { x: Math.floor(w.x), y: Math.floor(w.y), w: Math.ceil(w.width), h: Math.ceil(w.height) };
+      })()`);
+      const sdOnShot = await send('Page.captureScreenshot', { format: 'png', clip: { x: sdBox.x, y: sdBox.y, width: sdBox.w, height: sdBox.h, scale: 1 } });
+      const sdBg = await ev(`(() => {
+        const r = document.getElementById('sd-rest').getBoundingClientRect();
+        return { x: Math.floor(r.x + r.width - 50), y: Math.floor(r.y + r.height / 2) };
+      })()`);
+      const sdBgShot = await send('Page.captureScreenshot', { format: 'png', clip: { x: sdBg.x, y: sdBg.y, width: 2, height: 2, scale: 1 } });
+      const sdOn = decodePng(Buffer.from(sdOnShot.result.data, 'base64'));
+      const sdSurf = decodePng(Buffer.from(sdBgShot.result.data, 'base64')).pixel(0, 0);
+      let checkPx = 0;
+      for (let y = 0; y < sdOn.height; y++) {
+        for (let x = 0; x < sdOn.width; x++) {
+          const p = sdOn.pixel(x, y);
+          // Sage check-circle pixel: bright and green-leaning vs dark sidebar wash
+          if (maxDiff(p, sdSurf) >= 40 && p[1] >= p[0] && p[1] >= p[2]) checkPx++;
+        }
+      }
+      assert.ok(checkPx >= 30, `settled check-circle artwork did not paint enough sage pixels (${checkPx})`);
+
+      // 3. Settled hover corner check ::after paints --t3x-done-ink pixels over the opaque halo on #px-settled
+      const pxBox = await ev(`(() => {
+        const row = document.getElementById('px-settled');
+        const rr = row.getBoundingClientRect();
+        const wr = row.querySelector('div > span:first-child').getBoundingClientRect();
+        return { rx: Math.round(rr.x + 120), ry: Math.round(rr.y + rr.height / 2), x: Math.floor(wr.x + wr.width - 7), y: Math.floor(wr.y + wr.height - 8), w: 12, h: 12 };
+      })()`);
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pxBox.rx, y: pxBox.ry });
+      await frames();
+      const cornerOnShot = await send('Page.captureScreenshot', { format: 'png', clip: { x: pxBox.x, y: pxBox.y, width: pxBox.w, height: pxBox.h, scale: 1 } });
+      await ev(`(() => {
+        let s = document.getElementById('px-hide-after');
+        if (!s) { s = document.createElement('style'); s.id = 'px-hide-after'; document.head.appendChild(s); }
+        s.textContent = '#px-settled > div > span::after { display: none !important; }';
+        return 1;
+      })()`);
+      await frames();
+      const cornerOffShot = await send('Page.captureScreenshot', { format: 'png', clip: { x: pxBox.x, y: pxBox.y, width: pxBox.w, height: pxBox.h, scale: 1 } });
+      await ev(`document.getElementById('px-hide-after').textContent = ''; 1`);
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 390, y: 880 });
+      await frames();
+      const cornerOn = decodePng(Buffer.from(cornerOnShot.result.data, 'base64'));
+      const cornerOff = decodePng(Buffer.from(cornerOffShot.result.data, 'base64'));
+      let cornerChanged = 0;
+      for (let y = 0; y < cornerOn.height; y++) {
+        for (let x = 0; x < cornerOn.width; x++) {
+          if (maxDiff(cornerOn.pixel(x, y), cornerOff.pixel(x, y)) >= 40) cornerChanged++;
+        }
+      }
+      assert.ok(cornerChanged >= 40, `settled corner check artwork did not paint enough pixels (${cornerChanged})`);
+    });
+
     await t.test('prefers-reduced-motion disables snoozed icon transition', async () => {
       await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
       await frames();
@@ -636,7 +847,7 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
         // 8 real states x 2 icon colors (blue vs purple) -> real PNG pixel sampling
         for (const st of states) {
           const sample = async icoCls => {
-            await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 390, y: 880 });
+            await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 390, y: 1080 });
             const box = await ev(`(() => {
               const row = document.getElementById('px-settled');
               row.blur();

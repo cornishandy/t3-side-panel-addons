@@ -629,7 +629,7 @@ html[data-t3x-snoozed-hat] [data-testid="sidebar-row-folder"][data-sidebar-paren
   content: "";
   position: absolute;
   left: 9px;
-  top: 50%;
+  top: calc((100% - var(--t3x-needs-add, 0px)) / 2);
   transform: translateY(-50%);
   width: 20px;
   height: 17px;
@@ -644,7 +644,7 @@ html[data-t3x-settled-done] :is([data-testid="sidebar-row-slim"], [data-testid="
   background-image: linear-gradient(var(--t3x-done-wash), var(--t3x-done-wash));
 }
 /* Specificity (0,6,2): beats Nightly's (0,4,0) text-secondary-label at rest; yields on hover/focus/highlight/active/selected */
-html[data-t3x-settled-done] :is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"])[data-sidebar-parent="shelf:settled"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) :is(span.min-w-0.flex-1, span[aria-hidden].flex-1, span.text-start.text-sm) {
+html[data-t3x-settled-done] :is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"])[data-sidebar-parent="shelf:settled"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) :is(span.min-w-0.flex-1, span[aria-hidden].flex-1, span.text-start.text-sm, span[data-t3x="sfx"]) {
   color: color-mix(in oklab, var(--sidebar-muted-foreground, var(--muted-foreground)) 84%, var(--sidebar-foreground, currentColor) 16%);
   font-weight: 400;
 }
@@ -723,7 +723,7 @@ html[data-t3x-settled-done] [data-testid="sidebar-row-folder"][data-sidebar-pare
   content: "";
   position: absolute;
   left: 11px;
-  top: 50%;
+  top: calc((100% - var(--t3x-needs-add, 0px)) / 2);
   transform: translateY(-50%);
   width: 16px;
   height: 16px;
