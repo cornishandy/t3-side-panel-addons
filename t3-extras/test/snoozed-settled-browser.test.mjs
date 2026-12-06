@@ -260,7 +260,10 @@ const PAGE = `<!doctype html><html class="dark"><head><meta charset="utf-8">
   .text-sidebar-foreground { color: var(--sidebar-foreground); }
   .text-sidebar-muted-foreground { color: var(--sidebar-muted-foreground); }
   .text-secondary-label { color: var(--secondary-label); }
+  .text-primary { color: var(--primary); }
   .hover\\:text-sidebar-foreground:hover { color: var(--sidebar-foreground); }
+  .invisible { visibility: hidden; }
+  button { border: 0; background: transparent; cursor: pointer; font: inherit; }
   /* Exact (0,4,0) Nightly settled secondary-label selector that V8's (0,6,2) rule must beat at rest */
   .settled-secondary:not(:hover):not(:focus-within) *:not(.live-activity-focus *) { color: var(--secondary-label); }
   .p-ico { display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; font: 700 9.5px/1 inherit; color: #fff; }
@@ -278,6 +281,7 @@ const PAGE = `<!doctype html><html class="dark"><head><meta charset="utf-8">
   ${slimRow('sn-iconless', 'shelf:snoozed', { iconless: true, title: 'Snoozed iconless row', slot: '2h' })}
   ${folderRow('sn-folder', 'shelf:snoozed', { active: true, title: 'Snoozed folder active' })}
   ${folderRow('sn-folder-needs', 'shelf:snoozed', { active: true, title: 'Snoozed folder needs you' })}
+  <li data-testid="sidebar-settled-header" class="h-8"><button id="sd-hdr-btn" type="button" data-testid="sidebar-settled-shelf-toggle" class="flex h-8 w-full items-center gap-2 px-2 rounded-md text-xs text-sidebar-muted-foreground"><span class="truncate">Settled</span><span aria-hidden="true" class="h-px min-w-2 flex-1 invisible"></span><span>18</span></button></li>
   ${slimRow('sd-rest', 'shelf:settled', { title: 'Settled rest row', slot: '2d' })}
   ${slimRow('sd-multi', 'shelf:settled', { selected: true, title: 'Settled multi-selected', slot: '3d' })}
   ${slimRow('sd-iconless', 'shelf:settled', { iconless: true, title: 'Settled iconless rest', slot: '1d' })}
@@ -860,21 +864,35 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
           const doneInk = toRgb(rs.getPropertyValue('--t3x-done-ink').trim(), sideCss);
           const hoverRgb = toRgb(rs.getPropertyValue('--contrast-sidebar-row-hover').trim(), sideCss);
           const activeRgb = toRgb(rs.getPropertyValue('--contrast-sidebar-row-active').trim(), sideCss);
+          const hdrBtn = document.getElementById('sd-hdr-btn');
+          const hs = getComputedStyle(hdrBtn);
+          const hdrBgRgb = toRgb(hs.backgroundColor, sideCss);
+          const hdrFgRgb = toRgb(hs.color, 'rgb(' + hdrBgRgb.join(',') + ')');
           return {
             washBgImg: rs.backgroundImage,
+            railShadow: rs.boxShadow,
             fontWeight: ts.fontWeight,
             fontStyle: ts.fontStyle,
             textDeco: ts.textDecorationLine,
             titleRgb, secRgb, washRgb, sideRgb, doneInk, hoverRgb, activeRgb,
+            hdrBgRgb, hdrFgRgb,
           };
         })()`);
-        assert.match(restAudit.washBgImg, /linear-gradient/, `${themeKey}: settled rest row must carry neutral wash`);
+        assert.match(restAudit.washBgImg, /linear-gradient/, `${themeKey}: settled rest row must carry sage wash`);
+        assert.match(restAudit.railShadow, /inset/, `${themeKey}: settled rest row must carry 2px inset sage rail`);
+        assert.match(restAudit.railShadow, /2px/, `${themeKey}: settled rail must be 2px`);
         assert.equal(restAudit.fontWeight, '400');
         assert.equal(restAudit.fontStyle, 'normal');
         assert.equal(restAudit.textDeco, 'none', 'settled title must remain clean and un-struck');
         assert.notDeepEqual(restAudit.titleRgb, restAudit.secRgb, `${themeKey}: settled rest title must override (0,4,0) text-secondary-label`);
         const titleCr = contrastRatio(restAudit.titleRgb, restAudit.washRgb);
         assert.ok(titleCr >= 4.66, `${themeKey}: settled title contrast ${titleCr.toFixed(2)}:1 below 4.66:1`);
+        const hdrCr = contrastRatio(restAudit.hdrFgRgb, restAudit.hdrBgRgb);
+        assert.ok(hdrCr >= 4.5, `${themeKey}: sage settled header contrast ${hdrCr.toFixed(2)}:1 below WCAG AA 4.5:1`);
+        const dG = restAudit.hdrBgRgb[1] - restAudit.sideRgb[1];
+        const dR = restAudit.hdrBgRgb[0] - restAudit.sideRgb[0];
+        const dB = restAudit.hdrBgRgb[2] - restAudit.sideRgb[2];
+        assert.ok(dG > dR && dG > dB, `${themeKey}: settled header band must shift green relative to sidebar (hdr=${restAudit.hdrBgRgb} vs side=${restAudit.sideRgb})`);
         for (const [surfName, surfRgb] of [['sidebar', restAudit.sideRgb], ['hover', restAudit.hoverRgb], ['active', restAudit.activeRgb]]) {
           const bCr = contrastRatio(restAudit.doneInk, surfRgb);
           assert.ok(bCr >= 4.5, `${themeKey} ${surfName}: badge contrast ${bCr.toFixed(2)}:1 below 4.5:1`);
@@ -972,7 +990,7 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
       assert.match(panelInfo.snText, /Nightcaps on snoozed threads/);
       assert.match(panelInfo.snText, /A little striped nightcap and tiny zzz on each snoozed thread's icon; titles stay untouched\./);
       assert.match(panelInfo.sdText, /Checkmarks on settled threads/);
-      assert.match(panelInfo.sdText, /A quiet check-circle and soft tint on settled threads; hover reveals the project icon with a corner check\./);
+      assert.match(panelInfo.sdText, /A green done section with solid checkmarks and a soft sage tint; hover reveals the project icon with a corner check\./);
       assert.equal(panelInfo.snChecked, 'true');
       assert.equal(panelInfo.sdChecked, 'true');
 
@@ -994,7 +1012,8 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
       assert.equal(afterHatOff.sdBefore, '""');
       assert.match(afterHatOff.sdBgImg, /linear-gradient/);
 
-      // Toggle settledDone OFF too: settled checkmarks & wash disappear (even with workingHeader ON)
+      // Toggle settledDone OFF too: settled checkmarks, wash, rail & green header revert cleanly (even with workingHeader ON)
+      const hdrGreenBg = await ev(`getComputedStyle(document.getElementById('sd-hdr-btn')).backgroundColor`);
       await ev(`document.querySelector('[data-focus="sw-settledDone"]').click(); 1`);
       await frames();
       const afterBothOff = await ev(`({
@@ -1002,11 +1021,15 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
         settledAttr: document.documentElement.hasAttribute('data-t3x-settled-done'),
         sdBefore: getComputedStyle(document.querySelector('#sd-rest > div > span:first-child'), '::before').content,
         sdBgImg: getComputedStyle(document.getElementById('sd-rest')).backgroundImage,
+        sdShadow: getComputedStyle(document.getElementById('sd-rest')).boxShadow,
+        hdrBgOff: getComputedStyle(document.getElementById('sd-hdr-btn')).backgroundColor,
       })`);
       assert.equal(afterBothOff.workingAttr, true);
       assert.equal(afterBothOff.settledAttr, false);
       assert.equal(afterBothOff.sdBefore, 'none');
       assert.equal(afterBothOff.sdBgImg, 'none');
+      assert.equal(afterBothOff.sdShadow, 'none');
+      assert.notEqual(afterBothOff.hdrBgOff, hdrGreenBg, 'turning settledDone off reverts Settled header from green to neutral');
 
       // Cross-window storage event turns snoozedHat back ON while keeping settledDone OFF
       await ev(`(() => {

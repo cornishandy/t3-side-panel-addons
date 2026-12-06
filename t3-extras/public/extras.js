@@ -8588,7 +8588,7 @@
         ],
         sw("Stronger section headers", "workingHeader", "Working in blue with tinted threads, Snoozed in amber, Settled with a firm grey line."),
         sw("Nightcaps on snoozed threads", "snoozedHat", "A little striped nightcap and tiny zzz on each snoozed thread's icon; titles stay untouched."),
-        sw("Checkmarks on settled threads", "settledDone", "A quiet check-circle and soft tint on settled threads; hover reveals the project icon with a corner check."),
+        sw("Checkmarks on settled threads", "settledDone", "A green done section with solid checkmarks and a soft sage tint; hover reveals the project icon with a corner check."),
         shelfLimitRow("snoozed", "Snoozed when open", "rows, or waking within"),
         shelfLimitRow("settled", "Settled when open", "rows, or settled within"),
         h("div", { class: "t3x-note t3x-note-flush", text: "Applies while a shelf is open (click its header to open or close). Time limits filter Snoozed by time until wake and Settled by when it was settled. Changing a setting opens that shelf once so you can see the result. Settled starts with T3\u2019s first 10 rows; Show 25 more loads older pages." }),
