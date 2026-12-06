@@ -401,15 +401,22 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
         const wrap = row.querySelector(':scope > div > span:first-child');
         const wb = wrap.getBoundingClientRect();
         const bs = getComputedStyle(wrap, '::before');
+        const as = getComputedStyle(wrap, '::after');
         const ico = wrap.querySelector('.size-4');
         const is = getComputedStyle(ico);
         const capTop = wb.top + parseFloat(bs.top);
         const capBottom = capTop + parseFloat(bs.height);
+        const zzzTop = wb.top + parseFloat(as.top);
+        const zzzRight = wb.left + parseFloat(as.left) + parseFloat(as.width);
+        const titleLeft = row.querySelector('span.min-w-0.flex-1').getBoundingClientRect().left;
         return {
           rowH: Math.round(rb.height),
           capContent: bs.content,
           capTopOffset: +(capTop - rb.top).toFixed(2),
           capBottomMargin: +(rb.bottom - capBottom).toFixed(2),
+          zzzContent: as.content,
+          zzzTopOffset: +(zzzTop - rb.top).toFixed(2),
+          zzzTitleGap: +(titleLeft - zzzRight).toFixed(2),
           icoOpacity: is.opacity,
           icoFilter: is.filter,
           workBefore: getComputedStyle(document.querySelector('#work-other > div > span:first-child'), '::before').content,
@@ -421,6 +428,9 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
       assert.equal(tightGeo.capContent, '""');
       assert.ok(tightGeo.capTopOffset >= 0, `32px tight cap clipped at top: ${tightGeo.capTopOffset}`);
       assert.ok(tightGeo.capBottomMargin >= 10, `32px tight cap bottom margin too small: ${tightGeo.capBottomMargin}`);
+      assert.equal(tightGeo.zzzContent, '""', 'snoozed slim icon row must paint still zzz ::after');
+      assert.ok(tightGeo.zzzTopOffset >= 1, `32px tight zzz clipped at top: ${tightGeo.zzzTopOffset}`);
+      assert.ok(tightGeo.zzzTitleGap >= 0.5, `32px tight zzz touched title: gap=${tightGeo.zzzTitleGap}`);
       assert.equal(tightGeo.icoOpacity, '0.4');
       assert.equal(tightGeo.icoFilter, 'grayscale(1)');
       assert.equal(tightGeo.workBefore, 'none', 'Working row must not receive nightcap or checkmark');
@@ -684,6 +694,32 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
       assert.ok(indigoPx >= 15, `nightcap missing twilight-indigo pixels (${indigoPx})`);
       assert.ok(creamPx >= 15, `nightcap missing warm-cream stripe/cuff/pom pixels (${creamPx})`);
 
+      // 1b. Snoozed zzz ::after paints distinct ascending Z pixels in the upper-right pocket above the cap's tail
+      const zzzBox = await ev(`(() => {
+        const w = document.querySelector('#sn-rest > div > span:first-child').getBoundingClientRect();
+        return { x: Math.floor(w.x + 14), y: Math.floor(w.y - 7), w: 12, h: 11 };
+      })()`);
+      const zzzOnShot = await send('Page.captureScreenshot', { format: 'png', clip: { x: zzzBox.x, y: zzzBox.y, width: zzzBox.w, height: zzzBox.h, scale: 1 } });
+      await ev(`(() => {
+        let s = document.getElementById('sn-hide-zzz');
+        if (!s) { s = document.createElement('style'); s.id = 'sn-hide-zzz'; document.head.appendChild(s); }
+        s.textContent = '#sn-rest > div > span::after { display: none !important; }';
+        return 1;
+      })()`);
+      await frames();
+      const zzzOffShot = await send('Page.captureScreenshot', { format: 'png', clip: { x: zzzBox.x, y: zzzBox.y, width: zzzBox.w, height: zzzBox.h, scale: 1 } });
+      await ev(`document.getElementById('sn-hide-zzz').textContent = ''; 1`);
+      await frames();
+      const zzzOn = decodePng(Buffer.from(zzzOnShot.result.data, 'base64'));
+      const zzzOff = decodePng(Buffer.from(zzzOffShot.result.data, 'base64'));
+      let zzzChanged = 0;
+      for (let y = 0; y < zzzOn.height; y++) {
+        for (let x = 0; x < zzzOn.width; x++) {
+          if (maxDiff(zzzOn.pixel(x, y), zzzOff.pixel(x, y)) >= 35) zzzChanged++;
+        }
+      }
+      assert.ok(zzzChanged >= 20, `snoozed zzz artwork did not paint enough pixels (${zzzChanged})`);
+
       // 2. Settled rest check-circle paints --t3x-done-ink pixels inside #sd-rest's 16x16 icon slot (while .size-4 has opacity: 0)
       const sdBox = await ev(`(() => {
         const w = document.querySelector('#sd-rest > div > span:first-child').getBoundingClientRect();
@@ -934,25 +970,27 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
       assert.equal(panelInfo.snIdx, panelInfo.wkIdx + 1, 'Nightcaps switch must sit right below Stronger section headers');
       assert.equal(panelInfo.sdIdx, panelInfo.snIdx + 1, 'Checkmarks switch must sit right below Nightcaps switch');
       assert.match(panelInfo.snText, /Nightcaps on snoozed threads/);
-      assert.match(panelInfo.snText, /A little striped nightcap perched on each snoozed thread's icon; titles stay untouched\./);
+      assert.match(panelInfo.snText, /A little striped nightcap and tiny zzz on each snoozed thread's icon; titles stay untouched\./);
       assert.match(panelInfo.sdText, /Checkmarks on settled threads/);
       assert.match(panelInfo.sdText, /A quiet check-circle and soft tint on settled threads; hover reveals the project icon with a corner check\./);
       assert.equal(panelInfo.snChecked, 'true');
       assert.equal(panelInfo.sdChecked, 'true');
 
-      // Toggle snoozedHat OFF: nightcap disappears, settled checkmarks & wash stay ON
+      // Toggle snoozedHat OFF: nightcap and zzz disappear, settled checkmarks & wash stay ON
       await ev(`document.querySelector('[data-focus="sw-snoozedHat"]').click(); 1`);
       await frames();
       const afterHatOff = await ev(`({
         hatAttr: document.documentElement.hasAttribute('data-t3x-snoozed-hat'),
         settledAttr: document.documentElement.hasAttribute('data-t3x-settled-done'),
         snBefore: getComputedStyle(document.querySelector('#sn-rest > div > span:first-child'), '::before').content,
+        snAfter: getComputedStyle(document.querySelector('#sn-rest > div > span:first-child'), '::after').content,
         sdBefore: getComputedStyle(document.querySelector('#sd-rest > div > span:first-child'), '::before').content,
         sdBgImg: getComputedStyle(document.getElementById('sd-rest')).backgroundImage,
       })`);
       assert.equal(afterHatOff.hatAttr, false);
       assert.equal(afterHatOff.settledAttr, true);
       assert.equal(afterHatOff.snBefore, 'none');
+      assert.equal(afterHatOff.snAfter, 'none');
       assert.equal(afterHatOff.sdBefore, '""');
       assert.match(afterHatOff.sdBgImg, /linear-gradient/);
 

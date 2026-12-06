@@ -8587,7 +8587,7 @@
           sw("Project name in full", "projectFull", "Wraps instead of ending in \u2026; the status stays on the right."),
         ],
         sw("Stronger section headers", "workingHeader", "Working in blue with tinted threads, Snoozed in amber, Settled with a firm grey line."),
-        sw("Nightcaps on snoozed threads", "snoozedHat", "A little striped nightcap perched on each snoozed thread's icon; titles stay untouched."),
+        sw("Nightcaps on snoozed threads", "snoozedHat", "A little striped nightcap and tiny zzz on each snoozed thread's icon; titles stay untouched."),
         sw("Checkmarks on settled threads", "settledDone", "A quiet check-circle and soft tint on settled threads; hover reveals the project icon with a corner check."),
         shelfLimitRow("snoozed", "Snoozed when open", "rows, or waking within"),
         shelfLimitRow("settled", "Settled when open", "rows, or settled within"),
