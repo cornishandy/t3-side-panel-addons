@@ -179,7 +179,7 @@ const PAGE = `<!doctype html><html class="dark"><head><meta charset="utf-8"><sty
   ${slimRow('settle-row', 'shelf:settled')}
 </ul></div>
 <button id="anchor">Panel</button>
-<script>localStorage.setItem('t3x:settings:v1', JSON.stringify({ compactThreads: true, oneRowTitles: false, foldOlder: false, workingHeader: true, pinnedLabel: true, marker: 'bar' })); window.__T3X_PICK_TEST__ = {};</script>
+<script>localStorage.setItem('t3x:settings:v1', JSON.stringify({ compactThreads: true, oneRowTitles: false, foldOlder: false, workingHeader: true, settledDone: false, pinnedLabel: true, marker: 'bar' })); window.__T3X_PICK_TEST__ = {};</script>
 <script src="/extras.js"></script></body></html>`;
 
 test('sidebar sections Option A\': visible 2px rules, Working wash, overlays, mt-auto, drag guard and AA contrast', { timeout: 60_000 }, async t => {

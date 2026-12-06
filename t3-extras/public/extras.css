@@ -543,6 +543,196 @@ html[data-t3x-working] [data-testid="sidebar-settled-shelf-toggle"].text-primary
   }
 }
 
+/* ---------- sidebar polish: snoozed nightcap & settled checkmarks ----------
+ * Scoped independently via html[data-t3x-snoozed-hat] and html[data-t3x-settled-done].
+ * Light mode is Nightly's default <html>; dark mode adds html.dark.
+ * - Snoozed rows get a 2-stripe twilight-indigo nightcap perched on the project icon (or
+ *   standing alone in iconless / folder rows); titles and wake slots stay untouched.
+ * - Settled rows get a quiet slate-sage check-circle and 2.8% neutral recess at rest with
+ *   clean upright AA titles, revealing the full-color project icon + corner check over an
+ *   opaque state-matched halo on hover/focus/active and yielding cleanly on multi-select. */
+
+html[data-t3x-snoozed-hat] {
+  --t3x-nightcap-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 26'%3E%3Cdefs%3E%3CclipPath id='c'%3E%3Cpath d='M4.4 16.5C5.0 9.4 9.3 3.3 15.9 3.1C21.8 2.9 25.5 7.6 27.2 18.4L24.1 19.2C22.7 14.3 21.1 11.4 18.4 9.8C19.6 11.8 19.9 13.9 19.6 16.5Z'/%3E%3C/clipPath%3E%3C/defs%3E%3Cg transform='rotate(-7 16 14)'%3E%3Cpath d='M4.4 16.5C5.0 9.4 9.3 3.3 15.9 3.1C21.8 2.9 25.5 7.6 27.2 18.4L24.1 19.2C22.7 14.3 21.1 11.4 18.4 9.8C19.6 11.8 19.9 13.9 19.6 16.5Z' fill='%23435496'/%3E%3Cg clip-path='url(%23c)'%3E%3Cpath d='M3.2 11.8Q12.2 9.4 21.2 15.4' fill='none' stroke='%23f6ecd3' stroke-width='3.3' stroke-linecap='round'/%3E%3Cpath d='M9.2 4.4Q17.8 3.6 26.2 14.0' fill='none' stroke='%23f6ecd3' stroke-width='3.2' stroke-linecap='round'/%3E%3Cpath d='M15.4 8.3C17.6 8.9 19.1 10.3 19.8 12.6' fill='none' stroke='%23232d59' stroke-width='1.5' stroke-linecap='round' opacity='.8'/%3E%3C/g%3E%3Cpath d='M4.4 16.5C5.0 9.4 9.3 3.3 15.9 3.1C21.8 2.9 25.5 7.6 27.2 18.4L24.1 19.2C22.7 14.3 21.1 11.4 18.4 9.8C19.6 11.8 19.9 13.9 19.6 16.5Z' fill='none' stroke='%23222c56' stroke-width='1.05' stroke-linejoin='round'/%3E%3Crect x='2.4' y='15.6' width='18.8' height='4.7' rx='2.2' fill='%23f7eed6' stroke='%23293460' stroke-width='1.05'/%3E%3Ccircle cx='26.2' cy='20.8' r='3.5' fill='%23fbf4e2' stroke='%23293460' stroke-width='1.05'/%3E%3Ccircle cx='25.3' cy='19.8' r='1.1' fill='%23ffffff' opacity='.85'/%3E%3C/g%3E%3C/svg%3E");
+  --t3x-nightcap-shadow: drop-shadow(0 1px 1px rgb(0 0 0 / .18));
+}
+html.dark[data-t3x-snoozed-hat] {
+  --t3x-nightcap-shadow: drop-shadow(0 1px 1.2px rgb(0 0 0 / .42));
+}
+
+html[data-t3x-settled-done] {
+  --t3x-done-ink: color-mix(in oklab, var(--sidebar-foreground, currentColor) 52%, var(--success-foreground, #15803d) 48%);
+  --t3x-check-circle-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.25' fill='black' fill-opacity='.18' stroke='black' stroke-width='1.45'/%3E%3Cpath d='M5.1 8.2L7.0 10.1L10.9 6.0' fill='none' stroke='black' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --t3x-check-corner-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill-rule='evenodd' d='M6 0.6a5.4 5.4 0 1 0 0 10.8a5.4 5.4 0 1 0 0-10.8ZM3.2 6.2l1.9 1.9l3.8-4.0l-1.0-0.95L5.1 6.1L4.15 5.15Z' fill='black'/%3E%3C/svg%3E");
+}
+html.dark[data-t3x-settled-done] {
+  --t3x-done-ink: color-mix(in oklab, var(--sidebar-foreground, currentColor) 62%, var(--success, #22c55e) 38%);
+}
+
+html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:has(> .size-4) {
+  position: relative;
+  opacity: 1;
+  filter: none;
+  overflow: visible;
+}
+html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:has(> .size-4) > .size-4 {
+  opacity: .4;
+  filter: grayscale(1);
+  transform: translateY(3px) scale(0.88);
+  transition: opacity 120ms ease-out, filter 120ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:has(> .size-4) > .size-4 {
+    transition: none;
+  }
+}
+html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"]:is(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"]) > div > span:first-child:has(> .size-4) > .size-4 {
+  opacity: 1;
+  filter: none;
+}
+html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:has(> .size-4)::before {
+  content: "";
+  position: absolute;
+  left: -3px;
+  top: -8px;
+  width: 23px;
+  height: 19px;
+  background: var(--t3x-nightcap-svg) center / contain no-repeat;
+  pointer-events: none;
+  z-index: 3;
+  filter: var(--t3x-nightcap-shadow);
+}
+html[data-t3x-snoozed-hat][data-t3x-tight] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:has(> .size-4)::before {
+  top: -7.5px;
+  width: 22px;
+  height: 18px;
+}
+html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:empty {
+  position: relative;
+  opacity: 1;
+  filter: none;
+  overflow: visible;
+}
+html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:empty::before {
+  content: "";
+  position: absolute;
+  left: -6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 15px;
+  height: 13px;
+  background: var(--t3x-nightcap-svg) center / contain no-repeat;
+  pointer-events: none;
+  z-index: 2;
+}
+html[data-t3x-snoozed-hat] [data-testid="sidebar-row-folder"][data-sidebar-parent="shelf:snoozed"]::before {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 17px;
+  background: var(--t3x-nightcap-svg) center / contain no-repeat;
+  pointer-events: none;
+  z-index: 2;
+  filter: var(--t3x-nightcap-shadow);
+}
+
+html[data-t3x-settled-done] :is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"])[data-sidebar-parent="shelf:settled"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) {
+  --t3x-done-wash: color-mix(in oklab, var(--sidebar-foreground, currentColor) 2.8%, transparent);
+  background-image: linear-gradient(var(--t3x-done-wash), var(--t3x-done-wash));
+}
+/* Specificity (0,6,2): beats Nightly's (0,4,0) text-secondary-label at rest; yields on hover/focus/highlight/active/selected */
+html[data-t3x-settled-done] :is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"])[data-sidebar-parent="shelf:settled"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) :is(span.min-w-0.flex-1, span[aria-hidden].flex-1, span.text-start.text-sm) {
+  color: color-mix(in oklab, var(--sidebar-muted-foreground, var(--muted-foreground)) 84%, var(--sidebar-foreground, currentColor) 16%);
+  font-weight: 400;
+}
+html[data-t3x-settled-done] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:settled"]:not(.bg-sidebar-row-selected) > div > span:first-child:has(> .size-4) {
+  position: relative;
+  opacity: 1;
+  filter: none;
+  overflow: visible;
+}
+html[data-t3x-settled-done] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:settled"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) > div > span:first-child:has(> .size-4) > .size-4 {
+  opacity: 0;
+}
+html[data-t3x-settled-done] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:settled"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) > div > span:first-child:has(> .size-4)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--t3x-done-ink);
+  -webkit-mask: var(--t3x-check-circle-mask) center / 16px 16px no-repeat;
+  pointer-events: none;
+}
+/* Opaque state-matched backing halo following Nightly's row-surface precedence:
+ * 1. Plain :focus-within -> transparent over var(--sidebar) = bare var(--sidebar)
+ * 2. Inactive :hover / .bg-sidebar-row-hover -> --contrast-sidebar-row-hover over var(--sidebar)
+ * 3. Active [aria-current="page"] (even when hovered or focused) -> --contrast-sidebar-row-active over var(--sidebar) */
+html[data-t3x-settled-done] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:settled"]:is(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"]):not(.bg-sidebar-row-selected) > div > span:first-child:has(> .size-4)::before {
+  content: "";
+  position: absolute;
+  right: -4.5px;
+  bottom: -3.5px;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: linear-gradient(var(--t3x-halo-tint, transparent), var(--t3x-halo-tint, transparent)), var(--sidebar, var(--background));
+  pointer-events: none;
+  z-index: 3;
+}
+html[data-t3x-settled-done] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:settled"]:is(:hover, .bg-sidebar-row-hover):not([aria-current="page"], .bg-sidebar-row-selected) > div > span:first-child:has(> .size-4)::before {
+  --t3x-halo-tint: var(--contrast-sidebar-row-hover, var(--sidebar-row-hover, transparent));
+}
+html[data-t3x-settled-done] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:settled"][aria-current="page"]:not(.bg-sidebar-row-selected) > div > span:first-child:has(> .size-4)::before {
+  --t3x-halo-tint: var(--contrast-sidebar-row-active, var(--sidebar-row-active, transparent));
+}
+html[data-t3x-settled-done] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:settled"]:is(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"]):not(.bg-sidebar-row-selected) > div > span:first-child:has(> .size-4)::after {
+  content: "";
+  position: absolute;
+  right: -3.5px;
+  bottom: -2.5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--t3x-done-ink);
+  -webkit-mask: var(--t3x-check-corner-mask) center / 10px 10px no-repeat;
+  pointer-events: none;
+  z-index: 4;
+}
+html[data-t3x-settled-done] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:settled"]:not(.bg-sidebar-row-selected) > div > span:first-child:empty {
+  position: relative;
+  opacity: 1;
+  filter: none;
+  overflow: visible;
+}
+html[data-t3x-settled-done] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:settled"]:not(.bg-sidebar-row-selected) > div > span:first-child:empty::before {
+  content: "";
+  position: absolute;
+  left: -6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 14px;
+  height: 14px;
+  background: var(--t3x-done-ink);
+  -webkit-mask: var(--t3x-check-circle-mask) center / 14px 14px no-repeat;
+  pointer-events: none;
+  z-index: 2;
+}
+html[data-t3x-settled-done] [data-testid="sidebar-row-folder"][data-sidebar-parent="shelf:settled"]:not(.bg-sidebar-row-selected)::before {
+  content: "";
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 16px;
+  background: var(--t3x-done-ink);
+  -webkit-mask: var(--t3x-check-circle-mask) center / 16px 16px no-repeat;
+  pointer-events: none;
+  z-index: 2;
+}
+
 /* ---------- sidebar polish: compact threads ----------
  * One line per thread: the project icon, the title (2 or 3 lines at most, picked in the panel), then the status.
  * The project name and the branch line are hidden; hovering the project icon shows them in a

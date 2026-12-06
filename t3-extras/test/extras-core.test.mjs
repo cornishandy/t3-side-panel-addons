@@ -525,6 +525,18 @@ test("footer team list: four choices, start-open by default, always on <html>", 
   assert.equal(C.rootAttrs(d)["data-t3x-working"], "", "the stronger Working divider is on by default");
   assert.equal(C.rootAttrs(C.readSettings(JSON.stringify({ workingHeader: false })))["data-t3x-working"], null);
   assert.equal(C.readSettings(JSON.stringify({ workingHeader: "no" })).workingHeader, true, "a non-boolean is ignored");
+  assert.equal(d.snoozedHat, true, "snoozed nightcaps are on by default");
+  assert.equal(d.settledDone, true, "settled checkmarks are on by default");
+  assert.equal(C.rootAttrs(d)["data-t3x-snoozed-hat"], "");
+  assert.equal(C.rootAttrs(d)["data-t3x-settled-done"], "");
+  const onlyHatOff = C.readSettings(JSON.stringify({ snoozedHat: false }));
+  assert.equal(C.rootAttrs(onlyHatOff)["data-t3x-snoozed-hat"], null);
+  assert.equal(C.rootAttrs(onlyHatOff)["data-t3x-settled-done"], "", "settledDone stays independent of snoozedHat");
+  const onlySettledOff = C.readSettings(JSON.stringify({ settledDone: false }));
+  assert.equal(C.rootAttrs(onlySettledOff)["data-t3x-settled-done"], null);
+  assert.equal(C.rootAttrs(onlySettledOff)["data-t3x-snoozed-hat"], "", "snoozedHat stays independent of settledDone");
+  assert.equal(C.readSettings(JSON.stringify({ snoozedHat: "yes", settledDone: 0 })).snoozedHat, true, "non-boolean snoozedHat is ignored");
+  assert.equal(C.readSettings(JSON.stringify({ snoozedHat: "yes", settledDone: 0 })).settledDone, true, "non-boolean settledDone is ignored");
 });
 
 test("title lines: 2, 3 or no limit when one-row titles is off; 2 by default; set on <html> only then", () => {
