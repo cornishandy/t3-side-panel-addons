@@ -3188,7 +3188,7 @@
    "desc": "Tall, condensed sans-serif small capitals in Medium weight, pairing compact fit with crisp strokes.",
    "apart": [
     "Lower-case letters are drawn as smaller capitals, with flat sides and tight square corners",
-    "Condensed proportions measure 19% narrower than T3's built-in font at its 105% default",
+    "At its 105% default, a sample sentence measures about 19% narrower than T3's built-in font at 100%",
     "Medium strokes stay even without overwhelming plain digits"
    ],
    "madeShort": "Made by Robert Leuschke; on Google Fonts since 2024.",
@@ -3534,7 +3534,7 @@
    "apart": [
     "The a has a hood, as in printed text; the g is one loop with an open tail",
     "The l and the capital I are both plain vertical strokes, so they look alike",
-    "Condensed proportions measure 18% narrower than T3's built-in font at 100%"
+    "At its 100% default, a sample sentence measures about 18% narrower than T3's built-in font at 100%"
    ],
    "madeShort": "Made by ParaType; on Google Fonts since 2010.",
    "background": "Designed by Alexandra Korolkova, Olga Umpeleva and Vladimir Yefimov and released by ParaType in 2009. Google listed it in September 2010, under the SIL Open Font Licence.",
