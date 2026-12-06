@@ -3129,7 +3129,7 @@
    "desc": "The Bold cut of Amatic SC: hand-drawn small capitals with stronger strokes for titles.",
    "apart": [
     "Lower-case letters are drawn as smaller capitals, so a and g look like A and G",
-    "Bolder strokes than regular Amatic SC; step up from the 80% default to 105–120% for titles",
+    "Heavier strokes than regular Amatic SC; its tall small capitals hit the 80% size floor",
     "Tall, narrow upright letters"
    ],
    "madeShort": "Made by Vernon Adams, Ben Nathan and Thomas Jockin; on Google Fonts since 2011.",
@@ -3150,7 +3150,7 @@
     },
     {
      "row": "Where it's used",
-     "text": "Vandal wines, chosen as a simple but noticeable hand-drawn typeface that was easy to use for small runs of text."
+     "text": "Vandal wines credits the Amatic SC family (weight not specified), chosen as a simple, noticeable hand-drawn typeface for small runs of text."
     },
     {
      "row": "Made for",
@@ -3188,7 +3188,7 @@
    "desc": "Tall, condensed sans-serif small capitals in Medium weight, pairing compact fit with crisp strokes.",
    "apart": [
     "Lower-case letters are drawn as smaller capitals, with flat sides and tight square corners",
-    "Tall, condensed shapes fit long titles without wrapping",
+    "Condensed proportions measure 19% narrower than T3's built-in font at its 105% default",
     "Medium strokes stay even without overwhelming plain digits"
    ],
    "madeShort": "Made by Robert Leuschke; on Google Fonts since 2024.",
@@ -3375,7 +3375,7 @@
    "apart": [
     "The capital I has top and bottom crossbars, making it distinct from l",
     "The a and g are each one loop, with clean rounded ends",
-    "Steady, upright strokes built for quick UI labels"
+    "Steady, upright strokes with even spacing drawn for wireframes"
    ],
    "madeShort": "Made by Michael Angeles; on Google Fonts since 2020.",
    "background": "Designed by Michael Angeles (copyright 2011) as the handwritten font for Balsamiq Wireframes, used there since version 2.1. Google listed it in April 2020, under the SIL Open Font Licence.",
@@ -3388,7 +3388,7 @@
    "weightLoaded": "Regular",
    "story": [
     {
-     "row": "Why it was made",
+     "row": "Made for",
      "text": "Created as the handwritten typeface for Balsamiq Wireframes."
     },
     {
@@ -3397,7 +3397,7 @@
     }
    ],
    "storySources": {
-    "text": "From Google Fonts' description and the font's GitHub page. Not found in them: how it was made, what it's based on, its design ideas, what it was made for.",
+    "text": "From Google Fonts' description and the font's GitHub page. Not found in them: how it was made, what it's based on, its design ideas.",
     "links": [
      {
       "text": "Google Fonts' description",
@@ -3416,7 +3416,7 @@
    "apart": [
     "The a and g are each one loop, with a light hand-drawn bounce",
     "The l and the capital I are both plain upright strokes",
-    "Even, casual marker strokes that stay compact across short titles"
+    "Even, casual marker strokes with open, upright letterforms"
    ],
    "madeShort": "Made by Kevin Burke; on Google Fonts since 2017.",
    "background": "By Kevin Burke (copyright 2016), drawn for Google's Valentine's Day 2017 Doodle, Pangolin Love. Google listed it in February 2017, under the SIL Open Font Licence.",
@@ -3430,8 +3430,8 @@
    "weightLoaded": "Regular",
    "story": [
     {
-     "row": "Why it was made",
-     "text": "Designed for Google's 2017 Valentine's Day Doodle, Pangolin Love, named after the endangered mammal."
+     "row": "Made for",
+     "text": "Google's 2017 Valentine's Day Doodle, Pangolin Love, named after the endangered mammal."
     },
     {
      "row": "Where it's used",
@@ -3439,7 +3439,7 @@
     }
    ],
    "storySources": {
-    "text": "From Google Fonts' description. Not found in them: how it was made, what it's based on, its design ideas, what it was made for.",
+    "text": "From Google Fonts' description. Not found in them: how it was made, what it's based on, its design ideas.",
     "links": [
      {
       "text": "Google Fonts' description",
@@ -3534,7 +3534,7 @@
    "apart": [
     "The a has a hood, as in printed text; the g is one loop with an open tail",
     "The l and the capital I are both plain vertical strokes, so they look alike",
-    "Compact width keeps long titles on a single line"
+    "Condensed proportions measure 18% narrower than T3's built-in font at 100%"
    ],
    "madeShort": "Made by ParaType; on Google Fonts since 2010.",
    "background": "Designed by Alexandra Korolkova, Olga Umpeleva and Vladimir Yefimov and released by ParaType in 2009. Google listed it in September 2010, under the SIL Open Font Licence.",
@@ -3571,7 +3571,7 @@
   },
   "Economica Bold": {
    "strip": "a g y k l I &",
-   "desc": "Tall, condensed bold sans-serif made to save horizontal space while staying readable at small sizes.",
+   "desc": "Tall, condensed bold sans-serif made to save horizontal space without losing height or legibility.",
    "apart": [
     "Tall, condensed letters with slightly flattened curves and open counters",
     "The a has a hood, as in printed text; the g is one loop",
