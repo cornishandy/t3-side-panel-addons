@@ -1,6 +1,6 @@
 {
  "note": "The \"About this font\" records (tools/fonts.mjs about, from the writer's checked file; sources stay build-side). Shown as plain text.",
- "listVersion": 4,
+ "listVersion": 5,
  "records": {
   "Amatic SC": {
    "strip": "a g y R Q &",
@@ -3093,225 +3093,153 @@
     ]
    }
   },
-  "Kalam Bold": {
-   "strip": "a g y k fi &",
-   "desc": "Quick, slanted handwriting for Devanagari and Latin, optimised for text on screen.",
+  "Walter Turncoat": {
+   "strip": "a g y R Q &",
+   "desc": "Bouncy hand-lettered small capitals with tilted crossbars and wide, open shapes.",
    "apart": [
-    "Letters slant steeply to the right",
-    "Heavy strokes",
-    "In fi and fl, the letters are drawn as one shape"
+    "Lower-case letters are drawn as smaller capitals, so a and g look like A and G",
+    "The capital I has wide top and bottom crossbars, clearly distinct from L",
+    "Slightly tilted crossbars and bouncy strokes give it a lively chalk-print feel"
    ],
-   "madeShort": "Made by Indian Type Foundry; on Google Fonts since 2014.",
-   "background": "First published by the Indian Type Foundry in 2014. Lipi Raval designed the Devanagari, and Raval and Jonny Pinhorn the Latin. Google listed it in October 2014, under the SIL Open Font Licence.",
-   "weight": "Bold loads here; the family also has Light and Regular.",
-   "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes. This copy is Latin only; the full font also has Devanagari.",
+   "madeShort": "Made by Sideshow; on Google Fonts since 2011.",
+   "background": "By Font Diner, Inc DBA Sideshow (credited to Squid in Google's description), copyrighted 2010. Google listed it in January 2011, under the Apache Licence 2.0.",
+   "weight": "Regular only.",
+   "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes.",
+   "copyLatinOnly": true,
+   "familyScripts": [],
+   "weightLoaded": "Regular",
+   "story": [
+    {
+     "row": "Design ideas",
+     "text": "Google's description tells a tongue-in-cheek story of a fictional Revolutionary War type maker named Walter Turncoat."
+    }
+   ],
+   "storySources": {
+    "text": "From Google Fonts' description. Not found in them: why it was made, how it was made, what it's based on, where it's used, what it was made for.",
+    "links": [
+     {
+      "text": "Google Fonts' description",
+      "url": "https://github.com/google/fonts/blob/main/apache/walterturncoat/DESCRIPTION.en_us.html"
+     }
+    ]
+   }
+  },
+  "Amatic SC Bold": {
+   "strip": "a g y R Q &",
+   "desc": "The Bold cut of Amatic SC: hand-drawn small capitals with stronger strokes for titles.",
+   "apart": [
+    "Lower-case letters are drawn as smaller capitals, so a and g look like A and G",
+    "Bolder strokes than regular Amatic SC; step up from the 80% default to 105–120% for titles",
+    "Tall, narrow upright letters"
+   ],
+   "madeShort": "Made by Vernon Adams, Ben Nathan and Thomas Jockin; on Google Fonts since 2011.",
+   "background": "Vernon Adams drew the Latin letters; Ben Nathan drew the Hebrew and revised the Latin, and Thomas Jockin respaced the whole font. Google listed it in October 2011, under the SIL Open Font Licence.",
+   "weight": "Bold loads here; the family also has Regular.",
+   "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes. This copy is Latin only; the full font also has Hebrew, Cyrillic and Vietnamese.",
    "copyLatinOnly": true,
    "familyScripts": [
-    "Devanagari"
+    "Hebrew",
+    "Cyrillic",
+    "Vietnamese"
    ],
    "weightLoaded": "Bold",
    "story": [
     {
      "row": "How it was made",
-     "text": "Updated in July 2015 to version 2.001, with improved OpenType features."
-    },
-    {
-     "row": "Design ideas",
-     "text": "In the Devanagari, knotted ends are left open while some other enclosed shapes are closed, which the foundry says makes text look written very quickly."
-    }
-   ],
-   "storySources": {
-    "text": "From Google Fonts' description and the font's GitHub page. Not found in them: why it was made, where it's used, what it was made for.",
-    "links": [
-     {
-      "text": "Google Fonts' description",
-      "url": "https://github.com/google/fonts/blob/main/ofl/kalam/DESCRIPTION.en_us.html"
-     },
-     {
-      "text": "the font's GitHub page",
-      "url": "https://github.com/itfoundry/kalam/blob/master/README.md"
-     }
-    ]
-   }
-  },
-  "Playpen Sans Bold": {
-   "strip": "a g y l I &",
-   "desc": "Casual handwriting from TypeTogether, based on over two years of research into handwriting education.",
-   "apart": [
-    "Very heavy, rounded strokes",
-    "The l and the capital I are both plain strokes, so they look alike",
-    "The a and g are each one loop"
-   ],
-   "madeShort": "Made by TypeTogether; on Google Fonts since 2023.",
-   "background": "Designed by TypeTogether, with a team including Laura Meseguer and Veronika Burian, after over two years of research into handwriting education; the full family also has emoji. Google listed it in September 2023, under the SIL Open Font Licence.",
-   "weight": "Extra Bold loads here; the full family can be set to any weight from Thin to Extra Bold.",
-   "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes. This copy is Latin only; the full font also has Greek, Cyrillic and Vietnamese.",
-   "copyLatinOnly": true,
-   "familyScripts": [
-    "Greek",
-    "Cyrillic",
-    "Vietnamese"
-   ],
-   "weightLoaded": "Extra Bold",
-   "story": [
-    {
-     "row": "Why it was made",
-     "text": "TypeTogether says casual fonts often look lacking or overly childish and fail to look like genuine handwriting, and saw a chance to solve a real problem. It notes that Chalkboard and Comic Sans were developed before OpenType features existed."
-    },
-    {
-     "row": "How it was made",
-     "text": "Laura Meseguer wrote over a font skeleton with a tablet and digital pen, and the type engineer Joancarles Casasín built a glyph shuffler so that variants change with context and no shape repeats twice in a row."
-    },
-    {
-     "row": "Based on",
-     "text": "TypeTogether's educational Playwrite fonts, which share its structure: it keeps the shapes of their precursive style as a simplified print style, with exit strokes on only a few letters."
-    },
-    {
-     "row": "Design ideas",
-     "text": "TypeTogether aimed for a natural feel that noticeably reduces the strict, systematised look of typography, avoiding excessive optical corrections and keeping looser word spacing, as in handwriting."
-    },
-    {
-     "row": "Made for",
-     "text": "Non-designers and short, informal settings: greeting cards, invitations, casual signs and documents, children's books and educational materials, comics, graphic novels, apps and websites. Its emojis are meant to help parents and primary school teachers encourage young children."
-    }
-   ],
-   "storySources": {
-    "text": "From TypeTogether's making-of article, the font's GitHub page and TypeTogether's page on it. Not found in them: where it's used.",
-    "links": [
-     {
-      "text": "TypeTogether's making-of article",
-      "url": "https://www.type-together.com/making-playpen-sans"
-     },
-     {
-      "text": "the font's GitHub page",
-      "url": "https://github.com/TypeTogether/Playpen-Sans"
-     },
-     {
-      "text": "TypeTogether's page on it",
-      "url": "https://www.type-together.com/playpen-sans"
-     }
-    ]
-   }
-  },
-  "Zen Maru Gothic Bold": {
-   "strip": "a g y l I &",
-   "desc": "Rounded letters with deep rounding in the corners, for a soft, natural feel.",
-   "apart": [
-    "Heavy strokes with rounded ends and corners",
-    "The l and the capital I are both plain strokes, so they look alike",
-    "The a has a hood, as in printed text; the g is one loop"
-   ],
-   "madeShort": "Made by Yoshimichi Ohira; on Google Fonts since 2021.",
-   "background": "By Yoshimichi Ohira, one of the Zen Fonts, a collection of Japanese typefaces. Google listed it in October 2021, under the SIL Open Font Licence.",
-   "weight": "Black, the family's heaviest weight, loads here; the family also has Light, Regular, Medium and a lighter Bold.",
-   "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes. This copy is Latin only; the full font also has Japanese, Greek and Cyrillic.",
-   "copyLatinOnly": true,
-   "familyScripts": [
-    "Japanese",
-    "Greek",
-    "Cyrillic"
-   ],
-   "weightLoaded": "Black",
-   "story": [
-    {
-     "row": "How it was made",
-     "text": "Ohira says old typefaces and books are the core base of his work."
-    },
-    {
-     "row": "Based on",
-     "text": "The concept of Zen Kaku Gothic N; Ohira released Zen Maru Gothic N in 2012."
-    },
-    {
-     "row": "Design ideas",
-     "text": "The corners are rounded on purpose so they look weather-worn, and Ohira says the simple design brings scalability and rich expression."
+     "text": "Ben Nathan widened the letter-spacing to fit the Hebrew, and the calligrapher Eugene Spizhovy drew the Cyrillic letters."
     },
     {
      "row": "Where it's used",
-     "text": "Ohira offered the Zen Font family for the signage system of a public facility that had to follow the principles of universal design."
+     "text": "Vandal wines, chosen as a simple but noticeable hand-drawn typeface that was easy to use for small runs of text."
     },
     {
      "row": "Made for",
-     "text": "Google calls it cute and fashionable, soft and easy for any communications."
+     "text": "Free use across the internet, in web browsers on desktop computers, laptops and mobile devices."
     }
    ],
    "storySources": {
-    "text": "From Google Fonts' description, the font's GitHub page and the Google Fonts blog. Not found in them: why it was made.",
+    "text": "From Google Fonts' description, the font's GitHub page, Fonts In Use, Sessions College's Free Font Friday and an LWN article. Not found in them: what it's based on, its design ideas.",
     "links": [
      {
       "text": "Google Fonts' description",
-      "url": "https://github.com/google/fonts/blob/main/ofl/zenmarugothic/DESCRIPTION.en_us.html"
+      "url": "https://github.com/google/fonts/blob/main/ofl/amaticsc/DESCRIPTION.en_us.html"
      },
      {
       "text": "the font's GitHub page",
-      "url": "https://github.com/googlefonts/zen-marugothic/blob/main/README.md"
+      "url": "https://github.com/googlefonts/AmaticSC/blob/main/README.md"
      },
      {
-      "text": "the Google Fonts blog",
-      "url": "https://fonts.googleblog.com/2021/10/the-story-of-zen-fonts-interview-with.html"
+      "text": "Fonts In Use",
+      "url": "https://fontsinuse.com/uses/45415/vandal-wines"
+     },
+     {
+      "text": "Sessions College's Free Font Friday",
+      "url": "https://sessions.edu/notes-on-design/free-font-friday-amatic-sc"
+     },
+     {
+      "text": "an LWN article",
+      "url": "https://lwn.net/Articles/697980/"
      }
     ]
    }
   },
-  "Yanone Kaffeesatz Bold": {
-   "strip": "a g k fi &",
-   "desc": "Yanone's first finished typeface, from 2004: plain, upright letters recalling 1920s coffee-house type.",
+  "Alumni Sans SC Medium": {
+   "strip": "a g y R Q &",
+   "desc": "Tall, condensed sans-serif small capitals in Medium weight, pairing compact fit with crisp strokes.",
    "apart": [
-    "The k's arm is a small rounded loop",
-    "The l and the capital I are both plain strokes, so they look alike",
-    "In ff, fi, fl, ffi and ffl, the letters are drawn as one shape"
+    "Lower-case letters are drawn as smaller capitals, with flat sides and tight square corners",
+    "Tall, condensed shapes fit long titles without wrapping",
+    "Medium strokes stay even without overwhelming plain digits"
    ],
-   "madeShort": "Made by Yanone and Cyreal; on Google Fonts since 2010.",
-   "background": "Yanone's first finished typeface, published in 2004; Cyrillic by Sol Matas and Juan Pablo del Peral was added in December 2013. Google listed it in May 2010, under the SIL Open Font Licence.",
-   "weight": "Bold loads here; the full family can be set to any weight from Extra Light to Bold.",
+   "madeShort": "Made by Robert Leuschke; on Google Fonts since 2024.",
+   "background": "The Small Caps version of Alumni Sans, by Robert Leuschke. Google listed Alumni Sans SC in May 2024, under the SIL Open Font Licence.",
+   "weight": "Medium loads here; the full family can be set to any weight from Thin to Black.",
    "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes. This copy is Latin only; the full font also has Cyrillic and Vietnamese.",
    "copyLatinOnly": true,
    "familyScripts": [
     "Cyrillic",
     "Vietnamese"
    ],
-   "weightLoaded": "Bold",
+   "weightLoaded": "Medium",
    "story": [
     {
-     "row": "Why it was made",
-     "text": "Lacking self-confidence and knowledge of the type scene, Yanone decided to publish the family for free under a Creative Commons licence."
+     "row": "Based on",
+     "text": "Originally inspired by Impact, then expanded from Thin to Black; Alumni Sans SC is the small-capitals companion."
     },
     {
-     "row": "Design ideas",
-     "text": "Google says its rather thin weights bridge the gap to the present."
+     "row": "How it was made",
+     "text": "Built as a variable font with fontmake and gftools; version 1.018 (December 2021) added accents for small capitals."
     },
     {
-     "row": "Where it's used",
-     "text": "Google's description lists German fresh-water gyms, Dubai mall promotions, New Zealand McDonald's ads, and coffee and food packaging and café design around the globe. Fonts In Use shows it on the website of Beans Kaffeespezialitäten."
+     "row": "Made for",
+     "text": "Google says the middle weights suit textual layouts, while Thin and Black are meant for display."
     }
    ],
    "storySources": {
-    "text": "From Google Fonts' description, the font's GitHub page and Fonts In Use. Not found in them: how it was made, what it's based on, what it was made for.",
+    "text": "From Google Fonts' description and the font's GitHub page. Not found in them: why it was made, its design ideas, where it's used.",
     "links": [
      {
       "text": "Google Fonts' description",
-      "url": "https://github.com/google/fonts/blob/main/ofl/yanonekaffeesatz/DESCRIPTION.en_us.html"
+      "url": "https://github.com/google/fonts/blob/main/ofl/alumnisanssc/DESCRIPTION.en_us.html"
      },
      {
       "text": "the font's GitHub page",
-      "url": "https://github.com/yanone/kaffeesatz"
-     },
-     {
-      "text": "Fonts In Use",
-      "url": "https://fontsinuse.com/uses/6984/beans-kaffeespezialitaeten"
+      "url": "https://github.com/googlefonts/alumni/blob/master/README.md"
      }
     ]
    }
   },
-  "Fira Sans Condensed Bold": {
-   "strip": "a g l I fi &",
-   "desc": "The condensed width of Fira Sans, designed for Mozilla's Firefox OS phones.",
+  "Alegreya Sans SC Medium": {
+   "strip": "a g y R Q &",
+   "desc": "Warm humanist small capitals with calligraphic curves, companion to the Alegreya Sans family.",
    "apart": [
-    "The l has a curved foot, which helps tell it from a capital I",
-    "The a has a hood, as in printed text; the g is one loop"
+    "Lower-case letters are drawn as smaller capitals with gentle stroke contrast",
+    "The & is an open, calligraphic curve rather than a tight knot",
+    "Humanist proportions keep letters open and distinct"
    ],
-   "madeShort": "Made by Carrois Apostrophe; on Google Fonts since 2016.",
-   "background": "From Carrois, for Mozilla's Firefox OS. Fira comes in three widths, all with italics, and has a monospaced version. Google listed it in December 2016, under the SIL Open Font Licence.",
-   "weight": "Bold loads here; the family has nine weights, from Thin to Black, each with an italic.",
+   "madeShort": "Made by Juan Pablo del Peral and HT Fonts; on Google Fonts since 2013.",
+   "background": "The Small Caps companion to Alegreya Sans, designed by Juan Pablo del Peral for HT Fonts. Google listed it in December 2013, under the SIL Open Font Licence.",
+   "weight": "Medium loads here; the family has seven weights from Thin to Black, with italics.",
    "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes. This copy is Latin only; the full font also has Greek, Cyrillic and Vietnamese.",
    "copyLatinOnly": true,
    "familyScripts": [
@@ -3319,177 +3247,217 @@
     "Cyrillic",
     "Vietnamese"
    ],
+   "weightLoaded": "Medium",
+   "story": [
+    {
+     "row": "Design ideas",
+     "text": "Humanist proportions with a calligraphic rhythm meant to give long texts a varied, lively feel."
+    },
+    {
+     "row": "Made for",
+     "text": "Part of the Alegreya superfamily, originally designed for literature across sans and serif styles."
+    }
+   ],
+   "storySources": {
+    "text": "From Google Fonts' description and the font's GitHub page. Not found in them: why it was made, how it was made, what it's based on, where it's used.",
+    "links": [
+     {
+      "text": "Google Fonts' description",
+      "url": "https://github.com/google/fonts/blob/main/ofl/alegreyasanssc/DESCRIPTION.en_us.html"
+     },
+     {
+      "text": "the font's GitHub page",
+      "url": "https://github.com/huertatipografica/Alegreya-Sans/blob/master/README.md"
+     }
+    ]
+   }
+  },
+  "Overlock SC": {
+   "strip": "a g y R Q &",
+   "desc": "Warm display small capitals with softly rounded ends inspired by overlock sewing stitches.",
+   "apart": [
+    "Lower-case letters are drawn as smaller capitals with softly rounded terminals",
+    "Warm, open curves give it a softer look than plain sans small caps",
+    "Light, even regular strokes with a sweeping Q tail"
+   ],
+   "madeShort": "Made by Dario Manuel Muhafara; on Google Fonts since 2011.",
+   "background": "The Small Caps sister family of Overlock, by Dario Manuel Muhafara (selected by the Letras Latinas Biennial in 2006). Google listed it in December 2011, under the SIL Open Font Licence.",
+   "weight": "Regular only.",
+   "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes.",
+   "copyLatinOnly": true,
+   "familyScripts": [],
+   "weightLoaded": "Regular",
+   "story": [
+    {
+     "row": "Design ideas",
+     "text": "First conceived to echo the overlock sewing technique, giving letters rounded, warm ends."
+    },
+    {
+     "row": "How it was made",
+     "text": "Originally built in FontForge; its Google Fonts repository later converted the sources to build with fontc."
+    },
+    {
+     "row": "Made for",
+     "text": "Titles and short magazine-style text, looking best at larger sizes, Google says."
+    }
+   ],
+   "storySources": {
+    "text": "From Google Fonts' description and the font's GitHub page. Not found in them: why it was made, what it's based on, where it's used.",
+    "links": [
+     {
+      "text": "Google Fonts' description",
+      "url": "https://github.com/google/fonts/blob/main/ofl/overlocksc/DESCRIPTION.en_us.html"
+     },
+     {
+      "text": "the font's GitHub page",
+      "url": "https://github.com/googlefonts/overlocksc/blob/main/README.md"
+     }
+    ]
+   }
+  },
+  "Comic Relief Bold": {
+   "strip": "a g y k I &",
+   "desc": "The Bold cut of Comic Relief: upright Comic Sans-style lettering with heavier rounded strokes.",
+   "apart": [
+    "The capital I has crossbars, which helps tell it from l",
+    "The a and g are each one loop",
+    "Thick, even, rounded strokes in upright letters"
+   ],
+   "madeShort": "Made by Jeff Davis; on Google Fonts since 2025.",
+   "background": "By Jeff Davis, also known as Loudifier, who published it in 2013. Google listed it in February 2025, under the SIL Open Font Licence.",
+   "weight": "Bold loads here; the family also has Regular.",
+   "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes. This copy is Latin only; the full font also has Greek and Cyrillic.",
+   "copyLatinOnly": true,
+   "familyScripts": [
+    "Greek",
+    "Cyrillic"
+   ],
    "weightLoaded": "Bold",
    "story": [
     {
      "row": "Why it was made",
-     "text": "Telefónica and Mozilla commissioned Fira as part of their joint work on Firefox OS."
+     "text": "Luc Devroye says it was named to displace Comic Sans."
     },
     {
      "row": "How it was made",
-     "text": "Mozilla added the condensed style in 2015."
+     "text": "Drawn in FontForge."
     },
     {
      "row": "Based on",
-     "text": "A slightly wider, calmer adaptation of Spiekermann's Meta, Mozilla's brand typeface at the time. Web Designer Depot says Meta's decorative flair is toned down a great deal, but the basic letter forms are highly similar."
+     "text": "Comic Sans MS: it includes every character of Comic Sans MS Regular and Bold as found in standard copies of Windows 7 and earlier."
     },
     {
      "row": "Design ideas",
-     "text": "Google says Fira aims to cover the legibility needs of a wide range of handsets, varying in screen quality and rendering."
+     "text": "Jeff Davis says it looks like the handwriting of the teacher's pet in fifth grade, not that of your arthritic grandfather."
     },
     {
-     "row": "Where it's used",
-     "text": "Fira Sans is Here Technologies' corporate typeface; it also sets the menus and dialogue of the video game Cult of the Lamb, and the body text of the Polish Film Institute's Berlinale 2020 materials."
+     "row": "Made for",
+     "text": "Taking the place of Comic Sans MS without moving, resizing or resetting any part of the copy."
     }
    ],
    "storySources": {
-    "text": "From Google Fonts' description, Wikipedia's Fira article, Fonts In Use and Webdesigner Depot. Not found in them: what it was made for.",
+    "text": "From Luc Devroye's type pages and the font's GitHub page. Not found in them: where it's used.",
     "links": [
      {
-      "text": "Google Fonts' description",
-      "url": "https://github.com/google/fonts/blob/main/ofl/firasanscondensed/DESCRIPTION.en_us.html"
+      "text": "Luc Devroye's type pages",
+      "url": "https://luc.devroye.org/fonts-67519.html"
      },
      {
-      "text": "Wikipedia's Fira article",
-      "url": "https://en.wikipedia.org/wiki/Fira_(typeface)"
-     },
-     {
-      "text": "Fonts In Use",
-      "url": "https://fontsinuse.com/uses/77885/cult-of-the-lamb-video-game"
-     },
-     {
-      "text": "Webdesigner Depot",
-      "url": "https://www.webdesignerdepot.com/2014/01/firefox-makes-fira-sans-available-for-free/"
+      "text": "the font's GitHub page",
+      "url": "https://github.com/loudifier/Comic-Relief/blob/main/README.md"
      }
     ]
    }
   },
-  "Potta One": {
-   "strip": "a g y l I &",
-   "desc": "A Japanese display font whose heavy letters were inspired by brush lettering.",
+  "Balsamiq Sans": {
+   "strip": "a g y k I &",
+   "desc": "Clean, upright hand-lettered sans-serif created for Balsamiq Wireframes.",
    "apart": [
-    "Very heavy, brush-like strokes",
-    "The l and the capital I are both plain strokes, so they look alike",
-    "The a and g are each one loop"
+    "The capital I has top and bottom crossbars, making it distinct from l",
+    "The a and g are each one loop, with clean rounded ends",
+    "Steady, upright strokes built for quick UI labels"
    ],
-   "madeShort": "Made by Font Zone 108; on Google Fonts since 2020.",
-   "background": "By Font Zone 108, the pseudonym of a designer who mainly works on Japanese fonts; it has a single style. Google listed it in December 2020, under the SIL Open Font Licence.",
-   "weight": "Regular only.",
-   "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes. This copy is Latin only; the full font also has Japanese and Vietnamese.",
+   "madeShort": "Made by Michael Angeles; on Google Fonts since 2020.",
+   "background": "Designed by Michael Angeles (copyright 2011) as the handwritten font for Balsamiq Wireframes, used there since version 2.1. Google listed it in April 2020, under the SIL Open Font Licence.",
+   "weight": "Regular loads here; the family also has Bold and italics.",
+   "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes. This copy is Latin only; the full font also has Cyrillic.",
    "copyLatinOnly": true,
    "familyScripts": [
-    "Japanese",
+    "Cyrillic"
+   ],
+   "weightLoaded": "Regular",
+   "story": [
+    {
+     "row": "Why it was made",
+     "text": "Created as the handwritten typeface for Balsamiq Wireframes."
+    },
+    {
+     "row": "Where it's used",
+     "text": "In Balsamiq Wireframes since version 2.1."
+    }
+   ],
+   "storySources": {
+    "text": "From Google Fonts' description and the font's GitHub page. Not found in them: how it was made, what it's based on, its design ideas, what it was made for.",
+    "links": [
+     {
+      "text": "Google Fonts' description",
+      "url": "https://github.com/google/fonts/blob/main/ofl/balsamiqsans/DESCRIPTION.en_us.html"
+     },
+     {
+      "text": "the font's GitHub page",
+      "url": "https://github.com/balsamiq/balsamiqsans/blob/master/README.md"
+     }
+    ]
+   }
+  },
+  "Pangolin": {
+   "strip": "a g y k I &",
+   "desc": "Casual, upright hand-lettered sans-serif drawn for Google's 2017 Valentine's Day Doodle.",
+   "apart": [
+    "The a and g are each one loop, with a light hand-drawn bounce",
+    "The l and the capital I are both plain upright strokes",
+    "Even, casual marker strokes that stay compact across short titles"
+   ],
+   "madeShort": "Made by Kevin Burke; on Google Fonts since 2017.",
+   "background": "By Kevin Burke (copyright 2016), drawn for Google's Valentine's Day 2017 Doodle, Pangolin Love. Google listed it in February 2017, under the SIL Open Font Licence.",
+   "weight": "Regular only.",
+   "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes. This copy is Latin only; the full font also has Cyrillic and Vietnamese.",
+   "copyLatinOnly": true,
+   "familyScripts": [
+    "Cyrillic",
     "Vietnamese"
    ],
    "weightLoaded": "Regular",
    "story": [
     {
      "row": "Why it was made",
-     "text": "Google's designer profile says Font Zone 108 wants to keep the beauty of Japanese letters in fonts, hoping Japanese will not be forgotten, and makes them open source for that reason."
-    },
-    {
-     "row": "Based on",
-     "text": "Brush lettering, which Google says inspired its letterforms."
-    },
-    {
-     "row": "Design ideas",
-     "text": "Its GitHub page describes it as a Japanese font of somehow pop brush letters."
-    }
-   ],
-   "storySources": {
-    "text": "From Google Fonts' description, the font's GitHub page and Google Fonts' designer profile. Not found in them: how it was made, where it's used, what it was made for.",
-    "links": [
-     {
-      "text": "Google Fonts' description",
-      "url": "https://github.com/google/fonts/blob/main/ofl/pottaone/DESCRIPTION.en_us.html"
-     },
-     {
-      "text": "the font's GitHub page",
-      "url": "https://github.com/go108go/Potta"
-     },
-     {
-      "text": "Google Fonts' designer profile",
-      "url": "https://github.com/google/fonts/blob/main/catalog/designers/fontzone108/bio.html"
-     }
-    ]
-   }
-  },
-  "Baloo 2": {
-   "strip": "a g y l I &",
-   "desc": "A heavy display face by Ek Type for Devanagari and Latin; sister families cover other Indian scripts and Arabic.",
-   "apart": [
-    "Very heavy strokes",
-    "The l and the capital I are both plain strokes, so they look alike",
-    "The a has a hood, as in printed text; the g is one loop"
-   ],
-   "madeShort": "Made by Ek Type. The first Baloo came out in 2016.",
-   "background": "By Ek Type, a type design studio in Mumbai. Google's record for it gives January 2016, the year the first Baloo came out, and it is under the SIL Open Font Licence.",
-   "weight": "Extra Bold loads here; the full family can be set to any weight from Regular to Extra Bold.",
-   "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes. This copy is Latin only; the full font also has Devanagari and Vietnamese.",
-   "copyLatinOnly": true,
-   "familyScripts": [
-    "Devanagari",
-    "Vietnamese"
-   ],
-   "weightLoaded": "Extra Bold",
-   "story": [
-    {
-     "row": "How it was made",
-     "text": "Ek Type designed the Devanagari and Latin together, with font engineering and design help from Girish Dalvi; a team of other designers drew the other Indian scripts."
-    },
-    {
-     "row": "Based on",
-     "text": "Ek Type's earlier Baloo, first released in 2016 in a single bold weight. Baloo 2 adds glyphs, engineering improvements and five weights."
-    },
-    {
-     "row": "Design ideas",
-     "text": "Ek Type calls it a blend of pointy paws in a coat of fur. Its lighter weights keep Baloo's bounce, but only slightly."
+     "text": "Designed for Google's 2017 Valentine's Day Doodle, Pangolin Love, named after the endangered mammal."
     },
     {
      "row": "Where it's used",
-     "text": "Ek Type's Baloo Latin 2 sets the packaging and advertising Landor & Fitch designed for Full'r, a Sri Lankan burger brand."
-    },
-    {
-     "row": "Made for",
-     "text": "Text of all sizes and temperaments, Google says: short bursts or long reams, headlines or bylines."
+     "text": "Google's Valentine's Day 2017 Pangolin Love Doodle."
     }
    ],
    "storySources": {
-    "text": "From Google Fonts' description, the font's GitHub page, Google Fonts' designer profile, Fonts In Use's Baloo page and Fonts In Use's Full'r entry. Not found in them: why it was made.",
+    "text": "From Google Fonts' description. Not found in them: how it was made, what it's based on, its design ideas, what it was made for.",
     "links": [
      {
       "text": "Google Fonts' description",
-      "url": "https://github.com/google/fonts/blob/main/ofl/baloo2/DESCRIPTION.en_us.html"
-     },
-     {
-      "text": "the font's GitHub page",
-      "url": "https://github.com/EkType/Baloo2"
-     },
-     {
-      "text": "Google Fonts' designer profile",
-      "url": "https://github.com/google/fonts/blob/main/catalog/designers/ektype/bio.html"
-     },
-     {
-      "text": "Fonts In Use's Baloo page",
-      "url": "https://fontsinuse.com/typefaces/201080/baloo"
-     },
-     {
-      "text": "Fonts In Use's Full'r entry",
-      "url": "https://fontsinuse.com/uses/47503/full-r"
+      "url": "https://github.com/google/fonts/blob/main/ofl/pangolin/DESCRIPTION.en_us.html"
      }
     ]
    }
   },
-  "Lilita One": {
-   "strip": "a g y l I &",
-   "desc": "Heavy, slightly condensed letters for headlines and short text.",
+  "Delicious Handrawn": {
+   "strip": "a g y k l I &",
+   "desc": "Tall, narrow upright marker handwriting drawn on an iPad in Procreate.",
    "apart": [
-    "Very heavy strokes",
-    "The capital I has crossbars, which helps tell it from l",
-    "The a has a hood, as in printed text; the g is one loop"
+    "Tall, narrow letters with chunky, textured marker strokes",
+    "The a and g are each one loop, with deep descenders on y and p",
+    "The l and the capital I are both plain strokes, so they look alike"
    ],
-   "madeShort": "Made by Juan Montoreano; on Google Fonts since 2012.",
-   "background": "By Juan Montoreano, its original designer; the font's copyright dates from 2011. Google listed it in January 2012, under the SIL Open Font Licence.",
+   "madeShort": "Made by Agung Rohmat; on Google Fonts since 2023.",
+   "background": "By Agung Rohmat, based in Central Java, Indonesia; first released in September 2022. Google listed it in January 2023, under the SIL Open Font Licence.",
    "weight": "Regular only.",
    "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes.",
    "copyLatinOnly": true,
@@ -3497,193 +3465,145 @@
    "weightLoaded": "Regular",
    "story": [
     {
-     "row": "Design ideas",
-     "text": "Its notes say the slightly condensed structure and some eye-catching details add personal and soft looks to any page."
+     "row": "How it was made",
+     "text": "Agung Rohmat drew every letter on his iPad in Procreate, redoing strokes many times because he felt his handwriting was not neat."
     },
     {
-     "row": "Made for",
-     "text": "Headlines and short texts."
+     "row": "Based on",
+     "text": "Agung Rohmat's own handwriting."
     }
    ],
    "storySources": {
-    "text": "From Google Fonts' description and the font's notes file. Not found in them: why it was made, how it was made, what it's based on, where it's used.",
+    "text": "From Google Fonts' description and the font's GitHub page. Not found in them: why it was made, its design ideas, where it's used, what it was made for.",
     "links": [
      {
       "text": "Google Fonts' description",
-      "url": "https://github.com/google/fonts/blob/main/ofl/lilitaone/DESCRIPTION.en_us.html"
+      "url": "https://github.com/google/fonts/blob/main/ofl/delicioushandrawn/DESCRIPTION.en_us.html"
      },
      {
-      "text": "the font's notes file",
-      "url": "https://github.com/google/fonts/blob/main/ofl/lilitaone/FONTLOG.txt"
+      "text": "the font's GitHub page",
+      "url": "https://github.com/alphArtype/Delicious-Handrawn/blob/main/README.md"
      }
     ]
    }
   },
-  "Boogaloo": {
-   "strip": "a g y l I &",
-   "desc": "Classic American lettering of the kind on 1960s LP covers, made as a companion to the Salsa typeface.",
+  "Dosis Semibold": {
+   "strip": "a g y k l I &",
+   "desc": "Clean, slightly narrow rounded sans-serif with pill-shaped ends, loaded in Semibold.",
    "apart": [
-    "Very heavy strokes",
-    "The l and the capital I are both plain strokes, so they look alike",
-    "The a has a hood, as in printed text; the g is one loop"
+    "Rounded stroke ends and tall, straight-sided curves on o, a and g",
+    "The a and g are each one loop",
+    "The l and the capital I are both plain rounded strokes, so they look alike"
    ],
-   "madeShort": "Made by John Vargas Beltrán; on Google Fonts since 2011.",
-   "background": "By John Vargas Beltrán, begun in 2010 as a complement to Salsa, another Vargas Beltrán typeface. Google listed it in December 2011, under the SIL Open Font Licence.",
-   "weight": "Regular only.",
-   "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes.",
+   "madeShort": "Made by Impallari Type; variable family on Google Fonts since 2019.",
+   "background": "Designed by Edgar Tolentino and Pablo Impallari (with Igino Marini credited on GitHub), expanded to a full weight set in September 2011 and remastered as a variable font for Google Fonts in January 2019, under the SIL Open Font Licence.",
+   "weight": "Semibold loads here; the full family can be set to any weight from Extra Light to Extra Bold.",
+   "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes. This copy is Latin only; the full font also has Vietnamese.",
    "copyLatinOnly": true,
-   "familyScripts": [],
+   "familyScripts": [
+    "Vietnamese"
+   ],
+   "weightLoaded": "SemiBold",
+   "story": [
+    {
+     "row": "How it was made",
+     "text": "Started as an Extra Light cut for large sizes, expanded to seven weights in 2011, and remastered as a variable font in 2018–2019."
+    },
+    {
+     "row": "Design ideas",
+     "text": "Its README describes a clean, rounded sans-serif whose lighter cuts stay minimal while bolder cuts carry more personality."
+    }
+   ],
+   "storySources": {
+    "text": "From Google Fonts' description and the font's GitHub page. Not found in them: why it was made, what it's based on, where it's used, what it was made for.",
+    "links": [
+     {
+      "text": "Google Fonts' description",
+      "url": "https://github.com/google/fonts/blob/main/ofl/dosis/DESCRIPTION.en_us.html"
+     },
+     {
+      "text": "the font's GitHub page",
+      "url": "https://github.com/googlefonts/dosis-vf/blob/master/README.md"
+     }
+    ]
+   }
+  },
+  "PT Sans Narrow": {
+   "strip": "a g y k l I &",
+   "desc": "Crisp, narrow humanist sans-serif designed by ParaType for compact typesetting.",
+   "apart": [
+    "The a has a hood, as in printed text; the g is one loop with an open tail",
+    "The l and the capital I are both plain vertical strokes, so they look alike",
+    "Compact width keeps long titles on a single line"
+   ],
+   "madeShort": "Made by ParaType; on Google Fonts since 2010.",
+   "background": "Designed by Alexandra Korolkova, Olga Umpeleva and Vladimir Yefimov and released by ParaType in 2009. Google listed it in September 2010, under the SIL Open Font Licence.",
+   "weight": "Regular loads here; the family also has Bold.",
+   "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes. This copy is Latin only; the full font also has Cyrillic.",
+   "copyLatinOnly": true,
+   "familyScripts": [
+    "Cyrillic"
+   ],
    "weightLoaded": "Regular",
    "story": [
     {
      "row": "Why it was made",
-     "text": "As a complement to Salsa, with the type of Latin American music genres and the culture's own identity in mind."
+     "text": "Developed for the Public Types of Russian Federation project, marking 300 years since Peter the Great's 1708–1710 civil type."
     },
     {
      "row": "Based on",
-     "text": "Classic American lettering, found so often on 1960s LP covers, when Latin music became very popular, before salsa music was born."
-    },
-    {
-     "row": "Design ideas",
-     "text": "Its notes say there is movement, coolness and happiness across all its forms."
+     "text": "Second-half 20th-century Russian sans-serif types blended with contemporary humanist shapes."
     },
     {
      "row": "Made for",
-     "text": "Text meant to remind readers of the 1960s and Latin music."
+     "text": "Narrow styles for economical typesetting, alongside basic and small-size caption styles in the PT Sans family."
     }
    ],
    "storySources": {
-    "text": "From Google Fonts' description, the font's notes file and Google's record for Salsa. Not found in them: how it was made, where it's used.",
+    "text": "From Google Fonts' description. Not found in them: how it was made, its design ideas, where it's used.",
     "links": [
      {
       "text": "Google Fonts' description",
-      "url": "https://github.com/google/fonts/blob/main/ofl/boogaloo/DESCRIPTION.en_us.html"
-     },
-     {
-      "text": "the font's notes file",
-      "url": "https://github.com/google/fonts/blob/main/ofl/boogaloo/FONTLOG.txt"
-     },
-     {
-      "text": "Google's record for Salsa",
-      "url": "https://github.com/google/fonts/blob/main/ofl/salsa/METADATA.pb"
+      "url": "https://github.com/google/fonts/blob/main/ofl/ptsansnarrow/DESCRIPTION.en_us.html"
      }
     ]
    }
   },
-  "Grandstander": {
-   "strip": "a g y l I &",
-   "desc": "Block-lettered display type with soft bulges, as if a traditional sans typeface had been slightly overinflated.",
+  "Economica Bold": {
+   "strip": "a g y k l I &",
+   "desc": "Tall, condensed bold sans-serif made to save horizontal space while staying readable at small sizes.",
    "apart": [
-    "Very heavy strokes with slight bulges",
-    "The l has a curved foot, which helps tell it from a capital I",
-    "The a has a hood, as in printed text; the g has two closed loops"
+    "Tall, condensed letters with slightly flattened curves and open counters",
+    "The a has a hood, as in printed text; the g is one loop",
+    "The l and the capital I are both plain upright strokes"
    ],
-   "madeShort": "Made by Tyler Finck and Etcetera Type Co; on Google Fonts since 2020.",
-   "background": "Led by Tyler Finck, who founded Etcetera Type Co in 2018 to make open-source variable fonts. First released in August 2018; Google listed it in July 2020, under the SIL Open Font Licence.",
-   "weight": "Extra Bold loads here; the full family can be set to any weight from Thin to Black, and has italics.",
-   "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes. This copy is Latin only; the full font also has Vietnamese.",
+   "madeShort": "Made by Vicente Lamónaca; on Google Fonts since 2012.",
+   "background": "By Vicente Lamónaca in Montevideo, Uruguay, developed in 2007 with help from Latin American type colleagues. Google listed it in February 2012, under the SIL Open Font Licence.",
+   "weight": "Bold loads here; the family also has Regular and italics.",
+   "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes.",
    "copyLatinOnly": true,
-   "familyScripts": [
-    "Vietnamese"
-   ],
-   "weightLoaded": "Extra Bold",
+   "familyScripts": [],
+   "weightLoaded": "Bold",
    "story": [
     {
      "row": "How it was made",
-     "text": "Released in August 2018 with only one weight, it grew into a variable font with weight and slant, and has had several updates since."
-    },
-    {
-     "row": "Based on",
-     "text": "Children's books, which Etcetera Type Co says inspired it."
+     "text": "Developed through most of 2007 in Montevideo, Uruguay, as the first internationally distributed digital typeface made there, Google says."
     },
     {
      "row": "Design ideas",
-     "text": "The foundry credits its fun to subtle bends in traditionally straight forms; even its @ has a warm, friendly feeling."
-    }
-   ],
-   "storySources": {
-    "text": "From Google Fonts' description, Etcetera Type Co's archived page (December 2023) and Google Fonts' designer profile. Not found in them: why it was made, where it's used, what it was made for.",
-    "links": [
-     {
-      "text": "Google Fonts' description",
-      "url": "https://github.com/google/fonts/blob/main/ofl/grandstander/DESCRIPTION.en_us.html"
-     },
-     {
-      "text": "Etcetera Type Co's archived page (December 2023)",
-      "url": "https://web.archive.org/web/20231206130929/https://etceteratype.co/grandstander"
-     },
-     {
-      "text": "Google Fonts' designer profile",
-      "url": "https://github.com/google/fonts/blob/main/catalog/designers/etc/bio.html"
-     }
-    ]
-   }
-  },
-  "Big Shoulders Display": {
-   "strip": "a g y l I &",
-   "desc": "Tall, condensed American Gothic made for the Chicago Design System; this version is meant for large sizes.",
-   "apart": [
-    "Tall, narrow letters",
-    "The l and the capital I are both plain strokes, so they look alike",
-    "The a has a hood, as in printed text; the g has two closed loops"
-   ],
-   "madeShort": "Made by Patric King; on Google Fonts since 2019.",
-   "background": "By Patric King of XO Type Co, in Chicago. Part of the Big Shoulders superfamily, with Stencil and Inline versions, each in Text and Display. Google listed it in September 2019, under the SIL Open Font Licence.",
-   "weight": "Extra Bold loads here; the full family can be set to any weight from Thin to Black.",
-   "letters": "Basic English letters, accents such as é, ñ and ü, curly quotes and dashes. This copy is Latin only; the full font also has Vietnamese.",
-   "copyLatinOnly": true,
-   "familyScripts": [
-    "Vietnamese"
-   ],
-   "weightLoaded": "Extra Bold",
-   "story": [
-    {
-     "row": "Why it was made",
-     "text": "For the Chicago Design System and the citizens of Chicago."
-    },
-    {
-     "row": "How it was made",
-     "text": "In August 2019 King added an optical size axis, which split the family into Big Shoulders Text and Big Shoulders Display."
-    },
-    {
-     "row": "Based on",
-     "text": "Chicago's histories in railway transport, public political action and dance, Google says."
-    },
-    {
-     "row": "Design ideas",
-     "text": "One consistent typographic voice for Chicagoans, Google says."
-    },
-    {
-     "row": "Where it's used",
-     "text": "The Chicago Design System uses it as its main typeface; Fonts In Use says it is used for all of the city's official communications."
+     "text": "Open forms and slightly flattened curves keep personality and legibility despite strong horizontal compression."
     },
     {
      "row": "Made for",
-     "text": "Large sizes: the designer's notes say to use Big Shoulders Text up to 72 point and Big Shoulders Display for anything larger."
+     "text": "Saving horizontal space in printed text, originally designed for inkjet printer output."
     }
    ],
    "storySources": {
-    "text": "From Google Fonts' description, the font's GitHub page, XO Type Co's page on it, Google Fonts' designer profile and Fonts In Use.",
+    "text": "From Google Fonts' description. Not found in them: why it was made, what it's based on, where it's used.",
     "links": [
      {
       "text": "Google Fonts' description",
-      "url": "https://github.com/google/fonts/blob/main/ofl/bigshouldersdisplay/DESCRIPTION.en_us.html"
-     },
-     {
-      "text": "the font's GitHub page",
-      "url": "https://github.com/xotypeco/big_shoulders"
-     },
-     {
-      "text": "XO Type Co's page on it",
-      "url": "https://xotype.co/family/big-shoulders/"
-     },
-     {
-      "text": "Google Fonts' designer profile",
-      "url": "https://github.com/google/fonts/blob/main/catalog/designers/patricking/bio.html"
-     },
-     {
-      "text": "Fonts In Use",
-      "url": "https://fontsinuse.com/typefaces/205793/big-shoulders"
+      "url": "https://github.com/google/fonts/blob/main/ofl/economica/DESCRIPTION.en_us.html"
      }
     ]
    }

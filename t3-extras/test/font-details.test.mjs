@@ -42,14 +42,14 @@ const T = C.FONT_TEXT;
 const fam = (name) => C.normalizeCatalog(fontCatalogProjection(fonts)).find((f) => f.name === name);
 const NEW8 = ["Yomogi", "Iansui", "Yusei Magic", "LXGW Marker Gothic", "Gowun Dodum", "Kiwi Maru", "Zen Maru Gothic", "Tsukimi Rounded"];
 const NEW12 = ["Chiron GoRound TC", "Mochiy Pop One", "Stick", "Darumadrop One", "Short Stack", "Itim", "Mali", "Comic Relief", "Crafty Girls", "Swanky and Moo Moo", "Fuzzy Bubbles", "Delius"];
-// Mochiy Pop One moved from Rounded print to Bold in list 4 (4 Dec 2026).
-const ROUND = ["Gowun Dodum", "Kiwi Maru", "Zen Maru Gothic", "Tsukimi Rounded", "Chiron GoRound TC", "Stick", "Darumadrop One"];
-const NEW11 = ["Kalam Bold", "Playpen Sans Bold", "Zen Maru Gothic Bold", "Yanone Kaffeesatz Bold", "Fira Sans Condensed Bold", "Potta One", "Baloo 2", "Lilita One", "Boogaloo", "Grandstander", "Big Shoulders Display"];
+// List 5 (6 Dec 2026): Mochiy Pop One returned to Rounded print, Dosis Semibold added to Rounded print, Bold retired.
+const ROUND = ["Gowun Dodum", "Kiwi Maru", "Zen Maru Gothic", "Tsukimi Rounded", "Chiron GoRound TC", "Mochiy Pop One", "Stick", "Darumadrop One", "Dosis Semibold"];
+const NEW12_L5 = ["Walter Turncoat", "Amatic SC Bold", "Alumni Sans SC Medium", "Alegreya Sans SC Medium", "Overlock SC", "Comic Relief Bold", "Balsamiq Sans", "Pangolin", "Delicious Handrawn", "Dosis Semibold", "PT Sans Narrow", "Economica Bold"];
 
 // ---------------------------------------------------------------- the eight new fonts and the measurements
 
 test("eight new fonts: four Handwritten, four in Rounded print, all print and new in list 2; the left-out fonts stay out", () => {
-  assert.equal(fonts.listVersion, 4);
+  assert.equal(fonts.listVersion, 5);
   assert.deepEqual(F.filter((f) => f.newIn === 2).map((f) => f.name), NEW8);
   assert.deepEqual(F.filter((f) => f.newIn === 2 && f.group === "hand").map((f) => f.name), ["Yomogi", "Iansui", "Yusei Magic", "LXGW Marker Gothic"]);
   assert.deepEqual(F.filter((f) => f.group === "round").map((f) => f.name), ROUND);
@@ -86,12 +86,12 @@ test("measured fields: every family has xRatio and widthVsSystem; the median and
     assert.ok(Number.isInteger(f.widthVsSystem) && Math.abs(f.widthVsSystem) < 80, `${f.name} ${f.widthVsSystem}`);
     assert.equal(typeof f.sizeClamped, "boolean", f.name);
   }
-  // The median is the list before list 4: the eleven Bold faces leave the other faces' size comparisons alone.
-  assert.equal(fonts.xRatioMedian, xRatioMedian(F.filter((f) => f.newIn !== 4)));
+  // The median is the list before list 5: the twelve new faces leave the other faces' size comparisons alone.
+  assert.equal(fonts.xRatioMedian, xRatioMedian(F.filter((f) => f.newIn !== 5)));
   assert.equal(fonts.xRatioMedian, 70);
-  assert.deepEqual(F.filter((f) => f.sizeClamped).map((f) => f.name).sort(), ["Amatic SC", "Rock Salt", "Sedgwick Ave"], "only the 80% floor clamps now");
+  assert.deepEqual(F.filter((f) => f.sizeClamped).map((f) => f.name).sort(), ["Amatic SC", "Amatic SC Bold", "Rock Salt", "Sedgwick Ave"], "only the 80% floor clamps now");
   assert.ok(F.filter((f) => f.sizeClamped).every((f) => f.size === 80));
-  assert.deepEqual(F.filter((f) => f.smallCaps).map((f) => f.name), ["Amatic SC", "Patrick Hand SC"]);
+  assert.deepEqual(F.filter((f) => f.smallCaps).map((f) => f.name), ["Amatic SC", "Patrick Hand SC", "Walter Turncoat", "Amatic SC Bold", "Alumni Sans SC Medium", "Alegreya Sans SC Medium", "Overlock SC"]);
   assert.equal(F.find((f) => f.name === "Yomogi").dashesTouch, true);
   assert.ok(F.find((f) => f.name === "Zen Kurenaido").oneWeight && F.find((f) => f.name === "Bradley Hand").oneWeight);
   assert.ok(!F.find((f) => f.name === "Caveat").oneWeight, "a weight axis is more than one weight");
@@ -120,10 +120,10 @@ test("deriveTags (pure): clamping, the lower-case ratio, the width against the s
 
 test("the catalog carries listVersion, newIn, notes and the measured fields, never files' URLs", () => {
   const cat = fontCatalogProjection(fonts);
-  assert.equal(cat.listVersion, 4);
+  assert.equal(cat.listVersion, 5);
   assert.equal(cat.xRatioMedian, 70);
   assert.equal(cat.uiWidth, fonts.measuredWith.uiWidth);
-  assert.equal(cat.families.length, 82);
+  assert.equal(cat.families.length, 83);
   assert.deepEqual(cat.families.find((f) => f.name === "Gowun Dodum").screen, { score: 97.6, letters: 0.943, reading: 1.01 });
   const ian = cat.families.find((f) => f.name === "Iansui");
   assert.deepEqual([ian.newIn, ian.note, ian.group], [2, "a darker Klee One", "hand"]);
@@ -135,11 +135,11 @@ test("the catalog carries listVersion, newIn, notes and the measured fields, nev
 test("\"new\" shows only while a defined newIn equals a defined listVersion; an old catalog upgrades to none", () => {
   const cat = fontCatalogProjection(fonts);
   const now = C.normalizeCatalog(cat);
-  assert.equal(now.listVersion, 4);
-  assert.deepEqual(plain(now.filter((f) => f.isNew).map((f) => f.name)), NEW11, "list 4: the eleven Bold faces; list 3's twelve are no longer new");
+  assert.equal(now.listVersion, 5);
+  assert.deepEqual(plain(now.filter((f) => f.isNew).map((f) => f.name)), NEW12_L5, "list 5: the twelve thread-title faces; list 3's twelve are no longer new");
   const prev = C.normalizeCatalog({ ...cat, listVersion: 3 });
   assert.deepEqual(plain(prev.filter((f) => f.isNew).map((f) => f.name)), NEW12, "at list 3 the twelve were the new ones");
-  const next = C.normalizeCatalog({ ...cat, listVersion: 5 });
+  const next = C.normalizeCatalog({ ...cat, listVersion: 6 });
   assert.deepEqual(plain(next.filter((f) => f.isNew).map((f) => f.name)), [], "the next list change ends \"new\"");
   const old = C.normalizeCatalog({ families: cat.families });
   assert.equal(old.listVersion, null);
@@ -149,23 +149,23 @@ test("\"new\" shows only while a defined newIn equals a defined listVersion; an 
   assert.equal(now.slice(0, 4).every((f) => f.source === "t3"), true, "T3's own fonts first");
 });
 
-test("menus: Rounded print after Handwritten, Bold last; new first among the tags; Iansui's note", () => {
+test("menus: Small capitals first after T3 Code settings, Rounded print after Handwritten; new first among the tags; Iansui's note", () => {
   const cat = C.normalizeCatalog(fontCatalogProjection(fonts));
   const groups = plain(C.fontOptions(cat, C.readSettings(null), "off", () => true));
-  assert.deepEqual(groups.map((g) => g.label), ["T3 Code settings", "Handwritten", "Rounded print", "Condensed print", "Bold"]);
-  assert.deepEqual(plain(C.FONT_GROUPS).map(([g]) => g), ["t3", "hand", "round", "cond", "bold"]);
+  assert.deepEqual(groups.map((g) => g.label), ["T3 Code settings", "Small capitals", "Handwritten", "Rounded print", "Condensed print"]);
+  assert.deepEqual(plain(C.FONT_GROUPS).map(([g]) => g), ["t3", "sc", "hand", "round", "cond"]);
   const label = (n) => groups.flatMap((g) => g.options).find((o) => o.name === n).label;
   assert.equal(label("Iansui"), "Iansui · a darker Klee One");
   for (const n of ["Yomogi", "Yusei Magic", "LXGW Marker Gothic", "Gowun Dodum", "Kiwi Maru", "Zen Maru Gothic", "Tsukimi Rounded"]) assert.equal(label(n), n);
-  for (const n of NEW12) assert.equal(label(n), n, "list 3's families are no longer new at list 4");
-  for (const n of ["Kalam Bold", "Playpen Sans Bold", "Zen Maru Gothic Bold", "Fira Sans Condensed Bold", "Potta One", "Baloo 2", "Lilita One", "Grandstander"]) assert.equal(label(n), `${n} · new`);
-  assert.equal(label("Yanone Kaffeesatz Bold"), "Yanone Kaffeesatz Bold · new, narrow, tall");
-  assert.equal(label("Boogaloo"), "Boogaloo · new, narrow, tall");
-  assert.equal(label("Big Shoulders Display"), "Big Shoulders Display · new, tall");
+  for (const n of NEW12) assert.equal(label(n), n, "list 3's families are no longer new at list 5");
+  for (const n of ["Walter Turncoat", "Alegreya Sans SC Medium", "Overlock SC", "Comic Relief Bold", "Balsamiq Sans", "Pangolin", "Dosis Semibold"]) assert.equal(label(n), `${n} · new`);
+  assert.equal(label("Alumni Sans SC Medium"), "Alumni Sans SC Medium · new, narrow");
+  for (const n of ["Amatic SC Bold", "Delicious Handrawn", "PT Sans Narrow", "Economica Bold"]) assert.equal(label(n), `${n} · new, narrow, tall`);
   assert.equal(label("Klee One"), "Klee One");
   assert.equal(label("T3 interface font"), "T3 interface font · follows T3's interface font", "T3's own notes unchanged");
-  assert.ok(groups[2].options.every((o) => cat.find((f) => f.name === o.name).group === "round"));
-  assert.ok(groups[4].options.every((o) => cat.find((f) => f.name === o.name).group === "bold"));
+  assert.ok(groups[1].options.every((o) => cat.find((f) => f.name === o.name).group === "sc"));
+  assert.ok(groups[3].options.every((o) => cat.find((f) => f.name === o.name).group === "round"));
+  assert.ok(groups[4].options.every((o) => cat.find((f) => f.name === o.name).group === "cond"));
 });
 
 // ---------------------------------------------------------------- records: content rules
@@ -228,14 +228,14 @@ for (const [label, records] of recordSets) {
   });
 }
 
-test("every family has a record: the 71 earlier ones and the eleven list-4 faces Andy confirmed (4 Dec 2026)", (t) => {
+test("every family has a record: the 71 earlier ones and the twelve list-5 faces Andy confirmed (6 Dec 2026)", (t) => {
   if (!shipped) return t.todo("font-about.json is not in the repo yet: the writer's checked records arrive later");
   assert.equal(shipped.listVersion, fonts.listVersion);
   const missing = F.filter((f) => !shipped.records[f.name]).map((f) => f.name);
   assert.deepEqual(missing, [], "every family in the list has a record");
   assert.equal(Object.keys(shipped.records).length, F.length);
-  assert.equal(F.length, 82);
-  for (const n of NEW11) assert.ok(shipped.records[n], `${n}: its confirmed record`);
+  assert.equal(F.length, 83);
+  for (const n of NEW12_L5) assert.ok(shipped.records[n], `${n}: its confirmed record`);
   assert.ok(shipped.records.Yomogi.letters, "Yomogi's record");
 });
 

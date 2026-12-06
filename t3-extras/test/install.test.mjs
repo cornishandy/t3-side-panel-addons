@@ -62,16 +62,16 @@ test("a test-root install signs the served files and keeps the given node path",
   assert.equal(JSON.parse(fs.readFileSync(path.join(home, "loader-key.json"), "utf8")).spki, "AAAA");
 });
 
-// Install rehearsal for list 4 (4 Dec 2026): an EMPTY test root and a populated T3X_FONTS_DIR (plain test mode skips
+// Install rehearsal for list 5 (6 Dec 2026): an EMPTY test root and a populated T3X_FONTS_DIR (plain test mode skips
 // the font copy, so it would prove nothing). After install.sh's own cleanup step, every installed font and licence
 // is exactly fonts.json's list, each matching its sha256, every Google family resolves its font and licence, and
-// the eleven Bold-group cuts load in T3's headless Chromium from the rehearsal root. Never touches the live install.
+// the twelve new list-5 cuts load in T3's headless Chromium from the rehearsal root. Never touches the live install.
 const fontsDir = process.env.T3X_FONTS_DIR;
 const manifest = JSON.parse(fs.readFileSync(path.join(src, "fonts.json"), "utf8"));
 const complete = Boolean(fontsDir) && manifest.files.every((f) => fs.existsSync(path.join(fontsDir, f.file)));
 const sha = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
 
-test("rehearsal: an empty root with the pinned files installs exactly fonts.json's fonts and licences, and the Bold cuts load", { timeout: 120_000, skip: !complete && "set T3X_FONTS_DIR to a folder holding every pinned file" }, async (t) => {
+test("rehearsal: an empty root with the pinned files installs exactly fonts.json's fonts and licences, and the list-5 cuts load", { timeout: 120_000, skip: !complete && "set T3X_FONTS_DIR to a folder holding every pinned file" }, async (t) => {
   const root = fs.mkdtempSync(path.join(scratch, "rehearsal-"));
   assert.deepEqual(fs.readdirSync(root), [], "an empty install root");
   const first = run(root, { T3X_FONTS_DIR: fontsDir });
@@ -87,20 +87,20 @@ test("rehearsal: an empty root with the pinned files installs exactly fonts.json
     }
   };
   check();
-  assert.equal(installed().length, 149);
+  assert.equal(installed().length, 154);
   assert.equal(fs.readFileSync(path.join(home, "fonts.json"), "utf8"), fs.readFileSync(path.join(src, "fonts.json"), "utf8"));
   assert.equal(JSON.parse(fs.readFileSync(path.join(home, "font-about.json"), "utf8")).listVersion, manifest.listVersion);
   assert.equal(fs.readFileSync(path.join(home, "font-about.json"), "utf8"), fs.readFileSync(path.join(src, "font-about.json"), "utf8"), "the repo's About records, byte for byte");
-  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(home, "font-about.json"), "utf8")).records).sort(), manifest.families.map((f) => f.name).sort(), "a record for each of the 82 families");
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(home, "font-about.json"), "utf8")).records).sort(), manifest.families.map((f) => f.name).sort(), "a record for each of the 83 families");
   // A second run with a stray file: install.sh's cleanup removes it and keeps every pinned file.
   fs.writeFileSync(path.join(home, "fonts", "stray-latin-400.woff2"), "x");
   const second = run(root, { T3X_FONTS_DIR: fontsDir });
   assert.equal(second.status, 0, second.stderr);
   check();
 
-  // The eleven new cuts, loaded from the rehearsal root in T3's headless Chromium.
-  const bold = manifest.families.filter((f) => f.newIn === 4);
-  assert.equal(bold.length, 11);
+  // The twelve new cuts, loaded from the rehearsal root in T3's headless Chromium.
+  const added = manifest.families.filter((f) => f.newIn === 5);
+  assert.equal(added.length, 12);
   const versions = fs.readdirSync(path.join(os.homedir(), ".t3/tools/chrome-headless-shell/mac-arm64")).filter((v) => /^\d+(\.\d+)+$/.test(v)).sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
   const chromeBin = path.join(os.homedir(), ".t3/tools/chrome-headless-shell/mac-arm64", versions[0], "chrome-headless-shell");
   const { SAMPLE } = await import("../tools/fonts.mjs"); // the board's sentence
@@ -133,7 +133,7 @@ test("rehearsal: an empty root with the pinned files installs exactly fonts.json
   const m = await send("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `(async () => {
     const out = {}, c = document.createElement("canvas").getContext("2d"), S = ${JSON.stringify(SAMPLE)};
     c.font = "40px monospace"; const mono = c.measureText(S).width;
-    for (const [name, file] of ${JSON.stringify(bold.map((f) => [f.name, f.file]))}) {
+    for (const [name, file] of ${JSON.stringify(added.map((f) => [f.name, f.file]))}) {
       const buf = await (await fetch("/" + encodeURIComponent(file))).arrayBuffer();
       const face = new FontFace("R " + name, buf);
       try { await face.load(); } catch (e) { out[name] = { status: "error " + e.name }; continue; }
@@ -143,13 +143,13 @@ test("rehearsal: an empty root with the pinned files installs exactly fonts.json
     }
     return out; })()` });
   const res = m.result.result.value;
-  for (const f of bold) {
+  for (const f of added) {
     assert.equal(res[f.name].status, "loaded", f.name);
     assert.ok(Math.abs(res[f.name].width - res[f.name].mono) > 1, `${f.name} draws in its own face`);
     assert.ok(Math.abs(res[f.name].width - f.width) < 1.5, `${f.name}: ${res[f.name].width} at 40 px, the board measured ${f.width}`);
   }
   if (process.env.T3X_REHEARSAL_REPORT) {
     const files = installed().map((f) => ({ file: f, sha256: sha(path.join(home, "fonts", f)), matches: manifest.files.find((x) => x.file === f)?.sha256 === sha(path.join(home, "fonts", f)) }));
-    fs.writeFileSync(process.env.T3X_REHEARSAL_REPORT, `${JSON.stringify({ root: "an empty mkdtemp folder (removed after the run)", installedFonts: files.length, allMatch: files.every((x) => x.matches), strayRemoved: !installed().includes("stray-latin-400.woff2"), boldCuts: res, files }, null, 1)}\n`);
+    fs.writeFileSync(process.env.T3X_REHEARSAL_REPORT, `${JSON.stringify({ root: "an empty mkdtemp folder (removed after the run)", installedFonts: files.length, allMatch: files.every((x) => x.matches), strayRemoved: !installed().includes("stray-latin-400.woff2"), addedCuts: res, files }, null, 1)}\n`);
   }
 });

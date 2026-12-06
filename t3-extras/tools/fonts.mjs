@@ -4,7 +4,8 @@
  *
  *   node tools/fonts.mjs pin [--commit <google/fonts sha>] [--only "Name,Name"]
  *       For each Google family: ask the Google Fonts CSS API for its latin woff2 (one weight: 400, or the
- *       entry's `weight`; a "<Family> Bold" entry is a heavier cut of <Family> and shares its licence file),
+ *       entry's `weight`; an entry with `googleFamily` or a "<Family> Bold" entry whose <Family> is listed
+ *       loads that Google family at the entry's weight and shares its licence file),
  *       download it, record its URL + sha256, and find its real licence (OFL, Apache 2.0 or UFL) in
  *       github.com/google/fonts at one pinned commit. Downloads go to a fresh folder under
  *       ~/Library/Caches/t3-extras-build-r2/ for `measure`. With --only, just those families are
@@ -71,12 +72,14 @@ async function get(url, binary = false) {
 }
 
 /** Which Google Fonts family and weight an entry loads, and the file names pin gives it (pure; tested).
- *  A "<Family> Bold" entry whose <Family> is also in the list is a heavier cut of it (rule N1, 4 Dec 2026):
- *  it asks the API for <Family> at the entry's weight and shares <Family>'s licence file. Every other entry
- *  asks for its own name at its `weight`, 400 when it has none (the 71 families before list 4). */
+ *  An entry with `googleFamily` asks the API for that family at `weight`; a "<Family> Bold" entry whose
+ *  <Family> is also in the list does the same and shares <Family>'s licence file. Every other entry asks
+ *  for its own name at its `weight`, 400 when it has none (the 71 families before list 4). */
 export function cutOf(fam, families) {
   const base = fam.name.endsWith(" Bold") ? fam.name.slice(0, -" Bold".length) : null;
-  const family = base && families.some((f) => f.name === base && f.source === "google") ? base : fam.name;
+  const family = typeof fam.googleFamily === "string" && fam.googleFamily.trim()
+    ? fam.googleFamily.trim()
+    : base && families.some((f) => f.name === base && f.source === "google") ? base : fam.name;
   const weight = Number.isInteger(fam.weight) ? fam.weight : 400;
   return {
     family, weight,
@@ -144,9 +147,9 @@ const median = (xs) => xs.slice().sort((a, b) => a - b)[Math.floor(xs.length / 2
 export function deriveTags(families, ui) {
   const uiXh = typeof ui === "number" ? ui : ui.xh, uiW = typeof ui === "number" ? null : ui.w;
   // narrow and tall compare with the Handwritten medians of the list as it was before families
-  // carried newIn, so adding fonts never re-tags the ones already there (13 Nov 2026: adding four
-  // Handwritten fonts would otherwise have made Nanum Pen Script and Patrick Hand "narrow").
-  const hand = families.filter((f) => f.group === "hand" && f.m && f.newIn == null);
+  // carried newIn (including Patrick Hand SC and Amatic SC, which moved from Handwritten to Small
+  // capitals in list 5), so adding or regrouping fonts never re-tags the ones already there.
+  const hand = families.filter((f) => (f.group === "hand" || f.group === "sc") && f.m && f.newIn == null);
   const wMed = median(hand.map((f) => f.m.w));
   const tMed = median(hand.map((f) => f.m.tall));
   for (const f of families) {

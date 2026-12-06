@@ -119,13 +119,13 @@ test("main text font: its own pick, off by default, two targets on by default, k
 test("Print only (default) hides partly joined and joined; the chips reveal them as specified", () => {
   const base = C.readSettings(null);
   const printOnly = names(C.fontOptions(fonts, base, "off"));
-  assert.equal(printOnly.length, 82 - 13 - 2);
+  assert.equal(printOnly.length, 83 - 13 - 2);
   assert.ok(!printOnly.includes("Caveat") && !printOnly.includes("SignPainter"));
   const partly = names(C.fontOptions(fonts, { ...base, showPartly: true }, "off"));
-  assert.equal(partly.length, 82 - 2);
+  assert.equal(partly.length, 83 - 2);
   assert.ok(partly.includes("Caveat") && !partly.includes("Over the Rainbow"));
   const all = names(C.fontOptions(fonts, { ...base, printOnly: false, showPartly: false }, "off"));
-  assert.equal(all.length, 82, "joined fonts appear when both chips are off");
+  assert.equal(all.length, 83, "joined fonts appear when both chips are off");
   // A migrated joined choice stays listed, labelled, never silently replaced.
   const kept = C.fontOptions(fonts, base, "SignPainter").flatMap((g) => g.options).find((o) => o.name === "SignPainter");
   assert.ok(kept.hidden);
@@ -134,18 +134,18 @@ test("Print only (default) hides partly joined and joined; the chips reveal them
   assert.match(kept.label, /hidden by the filter/);
 });
 
-test("pickers: four groups (Rounded print after Handwritten, Bold last), narrowest first, tags from the measurements", () => {
+test("pickers: four groups (Small capitals first, Rounded print after Handwritten), narrowest first, tags from the measurements", () => {
   const groups = plain(C.fontOptions(fonts, C.readSettings(null), "off", () => true));
-  assert.deepEqual(groups.map((g) => g.label), ["Handwritten", "Rounded print", "Condensed print", "Bold"]);
-  assert.deepEqual(groups[1].options.map((o) => o.name).sort(), ["Chiron GoRound TC", "Darumadrop One", "Gowun Dodum", "Kiwi Maru", "Stick", "Tsukimi Rounded", "Zen Maru Gothic"]);
-  assert.equal(groups[3].options.length, 12, "Bold: the eleven list-4 faces and Mochiy Pop One");
-  assert.ok(groups[3].options.every((o) => fonts.find((f) => f.name === o.name).group === "bold"));
-  const hand = groups[0].options;
+  assert.deepEqual(groups.map((g) => g.label), ["Small capitals", "Handwritten", "Rounded print", "Condensed print"]);
+  assert.equal(groups[0].options.length, 7, "Small capitals: Patrick Hand SC, Amatic SC and five new list-5 faces");
+  assert.ok(groups[0].options.every((o) => fonts.find((f) => f.name === o.name).group === "sc"));
+  assert.deepEqual(groups[2].options.map((o) => o.name).sort(), ["Chiron GoRound TC", "Darumadrop One", "Dosis Semibold", "Gowun Dodum", "Kiwi Maru", "Mochiy Pop One", "Stick", "Tsukimi Rounded", "Zen Maru Gothic"]);
+  const hand = groups[1].options;
   assert.equal(hand[0].name, "Just Another Hand", "the narrowest hand first");
   const widths = hand.map((o) => fonts.find((f) => f.name === o.name).width);
   for (let i = 1; i < widths.length; i++) assert.ok(Math.round(widths[i] / 10) >= Math.round(widths[i - 1] / 10), "sorted by width");
   assert.match(hand[0].label, /★ · narrow, tall/);
-  assert.ok(groups[2].options.every((o) => fonts.find((f) => f.name === o.name).group === "cond"));
+  assert.ok(groups[3].options.every((o) => fonts.find((f) => f.name === o.name).group === "cond"));
   const mac = C.fontOptions(fonts, C.readSettings(null), "off", () => false).flatMap((g) => g.options).find((o) => o.name === "Noteworthy");
   assert.match(mac.label, /not on this Mac/);
 });
