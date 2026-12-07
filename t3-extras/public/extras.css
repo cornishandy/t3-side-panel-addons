@@ -941,6 +941,93 @@ html:not([data-t3x-selecting]) ul[data-t3x-settled-folded] > li:has(> button[dat
   [aria-expanded="true"] > & { transform: rotate(180deg); }
 }
 
+/* ---------- sidebar sections: dynamic auto-fit (Option A) ----------
+ * Dynamically folds overflow rows in long sections (data-t3x-fit-folded) so every section header
+ * and at least its first thread stay in view without scrolling. One owned pill-and-hairline row
+ * sits at each cut ("N more" <-> "Show fewer"), aligned to T3's row inset, with AA contrast across
+ * light, dark and custom themes. Multi-select (data-t3x-selecting) unhides every row immediately. */
+
+html[data-t3x-fit]:not([data-t3x-selecting]) li[data-t3x-fit-folded] { display: none; }
+html[data-t3x-selecting] li[data-t3x^="fit-more-"] { display: none; }
+html[data-t3x-fit]:not([data-t3x-selecting]) ul[data-t3x-fit-shelf~="snoozed"] > li[data-t3x="shelf-more-snoozed"],
+html[data-t3x-fit]:not([data-t3x-selecting]) ul[data-t3x-fit-shelf~="settled"] > li[data-t3x="shelf-more-settled"] { display: none; }
+html[data-t3x-fit]:not([data-t3x-selecting]) ul[data-t3x-fit-hide-settled-more] > li:has(> button[data-sidebar-row="settled:more"]) { display: none; }
+
+.t3x-fit-more { list-style: none; margin: 2px .125rem 1px; }
+.t3x-fit-more-btn {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  width: 100%;
+  height: 1.625rem;
+  padding: 0 var(--sidebar-row-content-inset, .5rem);
+  border: 0;
+  border-radius: var(--control-radius, .375rem);
+  background: transparent;
+  color: color-mix(in oklab, var(--sidebar-foreground, currentColor) 74%, transparent);
+  font: 500 .71875rem/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+  &:hover {
+    background: var(--sidebar-row-hover, color-mix(in oklab, var(--sidebar-foreground, currentColor) 5%, transparent));
+    color: var(--sidebar-foreground, var(--foreground));
+  }
+  &:active { opacity: .86; }
+  &:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: -2px; }
+}
+.t3x-fit-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 8px 3px 6px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--sidebar-foreground, currentColor) 7%, transparent);
+  .t3x-fit-more-btn:hover > & {
+    background: color-mix(in oklab, var(--sidebar-foreground, currentColor) 12%, transparent);
+  }
+}
+.t3x-fit-label {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.t3x-fit-chev {
+  flex: none;
+  width: .625rem;
+  height: .625rem;
+  background: currentColor;
+  opacity: .8;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / .625rem no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / .625rem no-repeat;
+  transition: transform 140ms cubic-bezier(.23, 1, .32, 1);
+  [aria-expanded="true"] > .t3x-fit-pill > & { transform: rotate(180deg); }
+}
+.t3x-fit-rule {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 1px;
+  background: linear-gradient(90deg, color-mix(in oklab, var(--sidebar-foreground, currentColor) 16%, transparent), transparent);
+}
+html[data-t3x-working] .t3x-fit-more-btn[data-t3x-fit-toggle="working"] {
+  color: var(--t3x-work-label);
+  & > .t3x-fit-pill { background: color-mix(in oklab, var(--info, currentColor) 13%, transparent); }
+  &:hover > .t3x-fit-pill { background: color-mix(in oklab, var(--info, currentColor) 20%, transparent); }
+  & > .t3x-fit-rule { background: linear-gradient(90deg, color-mix(in oklab, var(--info, currentColor) 34%, transparent), transparent); }
+}
+html[data-t3x-working] .t3x-fit-more-btn[data-t3x-fit-toggle="snoozed"] {
+  color: color-mix(in oklab, var(--warning-foreground, var(--warning, currentColor)) 85%, var(--sidebar-foreground, currentColor));
+  & > .t3x-fit-pill { background: color-mix(in oklab, var(--warning, currentColor) 11%, transparent); }
+  &:hover > .t3x-fit-pill { background: color-mix(in oklab, var(--warning, currentColor) 17%, transparent); }
+  & > .t3x-fit-rule { background: linear-gradient(90deg, color-mix(in oklab, var(--warning, currentColor) 32%, transparent), transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .t3x-fit-more-btn, .t3x-fit-pill, .t3x-fit-chev { transition: none; }
+}
+
 /* ---------- gaps by time ----------
  * No lines between rows; extras.js marks a row last active 25+ min after the one above it, and
  * it gets a small gap. Row heights and T3's nodes are unchanged; only a top margin. */

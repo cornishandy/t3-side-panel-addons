@@ -64,6 +64,7 @@
     inlineIcon: true,
     projectFull: true,
     workingHeader: true,
+    fitSections: true, // dynamically fit every section header + at least its first thread in view
     snoozedHat: true, // a little striped nightcap perched on each snoozed thread's icon
     settledDone: true, // a quiet check-circle and soft recess on settled threads
     compactThreads: true,
@@ -122,7 +123,7 @@
     detailsMode: "locked", // DETAILS_MODES: while floating, "locked" keeps the card shown, "auto" tucks it until pointed at
     fontTargets: Object.freeze({ composer: true, quotes: true, projects: true, pills: true, headings: true, replies: true, mine: true, ...Object.fromEntries(INTERFACE_TARGETS.map(([key]) => [key, false])) }),
   });
-  const BOOL_KEYS = ["usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "needsYou", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "snoozedHat", "settledDone", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "footerMadePreviewAll", "footerMadeMoreOpen", "detailsFloat"];
+  const BOOL_KEYS = ["usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "needsYou", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "fitSections", "snoozedHat", "settledDone", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "footerMadePreviewAll", "footerMadeMoreOpen", "detailsFloat"];
   const MARKERS = ["bar", "outline", "off"];
   const DETAILS_MODES = ["locked", "auto"];
   const TITLE_LINES = Object.freeze([2, 3, "unlimited"]);
@@ -3322,6 +3323,7 @@
       "data-t3x-inline-icon": st.inlineIcon ? "" : null,
       "data-t3x-project-full": st.projectFull ? "" : null,
       "data-t3x-working": st.workingHeader ? "" : null,
+      "data-t3x-fit": st.fitSections ? "" : null,
       "data-t3x-snoozed-hat": st.snoozedHat ? "" : null,
       "data-t3x-settled-done": st.settledDone ? "" : null,
       "data-t3x-keep-sidebar": st.narrowAutoHide ? null : "",
@@ -3592,6 +3594,160 @@
     return false;
   }
 
+  /** Dynamic sidebar auto-fit (Option A): given the sidebar's populated sections and the vertical
+   *  height available for their thread rows (viewport height minus headers, padding and fixed
+   *  chrome), decide which rows fold so every section's header and at least its first item sit in
+   *  view without scrolling. When every section fits naturally, nothing folds. Otherwise:
+   *  - Protected rows (open route thread or focused/renaming row) are never hidden.
+   *  - Every populated section keeps its first item (index 0) visible.
+   *  - Leftover height prioritizes Working (up to 3 visible rows first), then round-robins across
+   *    Active, Working, Pinned and open Older, then Snoozed and Settled.
+   *  - Expanding a section keeps its toggle anchored at the unexpanded cut (P6) and flips to
+   *    "Show fewer"; if everything fits naturally, stale "Show fewer" toggles vanish. */
+  const FIT_SECTIONS = Object.freeze(["pinned", "active", "older", "working", "snoozed", "settled"]);
+  const FIT_PRIMARY = Object.freeze(["active", "working", "pinned", "older"]);
+  const FIT_SECONDARY = Object.freeze(["snoozed", "settled"]);
+  function fitSectionsPlan(sections, availableHeight, opts = {}) {
+    const list = Array.isArray(sections) ? sections : [];
+    const foldH = Number.isFinite(opts.foldHeight) && opts.foldHeight > 0 ? opts.foldHeight : 29;
+    const out = Object.create(null);
+    const blank = (n) => ({
+      folded: Array(n).fill(false),
+      hiddenCount: 0,
+      displayHidden: 0,
+      showToggle: false,
+      toggleAfterIndex: -1,
+      toggleMode: null,
+      overridesShelfToggle: false,
+      hideNativeMore: false,
+    });
+    if (!Number.isFinite(availableHeight)) {
+      for (const s of list) out[s.id] = blank(Array.isArray(s.items) ? s.items.length : 0);
+      return { naturalFit: true, sections: out };
+    }
+    const prepared = list.map((s) => {
+      const items = Array.isArray(s.items) ? s.items : [];
+      const ord = [];
+      const prot = [];
+      let totalItemH = 0;
+      for (let i = 0; i < items.length; i++) {
+        const h = Number.isFinite(items[i]?.height) && items[i].height > 0 ? items[i].height : 36;
+        totalItemH += h;
+        if (items[i]?.protected) prot.push({ i, h });
+        else ord.push({ i, h });
+      }
+      const extraHidden = Number.isInteger(s.extraHidden) && s.extraHidden > 0 ? s.extraHidden : 0;
+      const shelfToggleH = extraHidden > 0 && Number.isFinite(s.shelfToggleH) && s.shelfToggleH > 0 ? s.shelfToggleH : 0;
+      return {
+        id: s.id,
+        items,
+        ord,
+        prot,
+        totalItemH,
+        extraHidden,
+        shelfToggleH,
+        expanded: Boolean(s.expanded),
+        tookShelf: Boolean(s.tookShelf),
+        userExpandedShelf: Boolean(s.userExpandedShelf),
+      };
+    });
+    const naturalTotal = prepared.reduce((sum, s) => sum + s.totalItemH + s.shelfToggleH, 0);
+    if (naturalTotal <= availableHeight) {
+      for (const s of prepared) out[s.id] = blank(s.items.length);
+      return { naturalFit: true, sections: out };
+    }
+    // Compute unexpanded baseline counts so toggle anchors stay stable when a section is expanded.
+    const byId = Object.create(null);
+    const kept = Object.create(null);
+    let used = 0;
+    for (const s of prepared) {
+      byId[s.id] = s;
+      for (const p of s.prot) used += p.h;
+      const minOrd = s.items.length === 0 || s.items[0]?.protected ? 0 : (s.ord.length > 0 ? 1 : 0);
+      kept[s.id] = minOrd;
+      for (let k = 0; k < minOrd; k++) used += s.ord[k].h;
+      if (minOrd < s.ord.length) used += foldH;
+      else if (s.extraHidden > 0) used += s.shelfToggleH;
+    }
+    let rem = Math.max(0, availableHeight - used);
+    const costOfNext = (s) => {
+      const k = kept[s.id];
+      if (k >= s.ord.length) return Infinity;
+      const h = s.ord[k].h;
+      // Revealing the last ordinary row removes our fold control (restoring shelfToggleH if needed).
+      return k + 1 === s.ord.length ? Math.max(0, h - foldH + s.shelfToggleH) : h;
+    };
+    const tryGrow = (s) => {
+      if (!s) return false;
+      const c = costOfNext(s);
+      if (c <= rem) {
+        kept[s.id]++;
+        rem -= c;
+        return true;
+      }
+      return false;
+    };
+    // Phase 1: prioritize Working up to 3 visible rows so active runs stay visible at a glance.
+    const work = byId.working;
+    if (work) {
+      const target = Math.min(3, work.items.length);
+      while (kept.working + work.prot.length < target && tryGrow(work)) { /* grow working */ }
+    }
+    // Phase 2: fair round-robin across primary sections (Active, Working, Pinned, open Older).
+    let progressed = true;
+    while (progressed) {
+      progressed = false;
+      for (const id of FIT_PRIMARY) if (tryGrow(byId[id])) progressed = true;
+    }
+    // Phase 3: leftover vertical space fills secondary shelves (Snoozed, Settled).
+    progressed = true;
+    while (progressed) {
+      progressed = false;
+      for (const id of FIT_SECONDARY) if (tryGrow(byId[id])) progressed = true;
+    }
+    for (const s of prepared) {
+      const folded = Array(s.items.length).fill(false);
+      const hiddenOrd = s.ord.slice(kept[s.id]);
+      if (!hiddenOrd.length) {
+        out[s.id] = blank(s.items.length);
+        continue;
+      }
+      const toggleAfterIndex = kept[s.id] > 0 ? s.ord[kept[s.id] - 1].i : 0;
+      if (s.userExpandedShelf) {
+        // User explicitly expanded this shelf via shelfLimits' own toggle; don't re-fold or duplicate "Show fewer".
+        out[s.id] = blank(s.items.length);
+        continue;
+      }
+      if (s.expanded) {
+        out[s.id] = {
+          folded,
+          hiddenCount: 0,
+          displayHidden: 0,
+          showToggle: true,
+          toggleAfterIndex,
+          toggleMode: "fewer",
+          overridesShelfToggle: s.tookShelf,
+          hideNativeMore: false,
+        };
+        continue;
+      }
+      for (const entry of hiddenOrd) folded[entry.i] = true;
+      const hiddenCount = hiddenOrd.length;
+      const isShelf = s.id === "snoozed" || s.id === "settled";
+      out[s.id] = {
+        folded,
+        hiddenCount,
+        displayHidden: hiddenCount + s.extraHidden,
+        showToggle: true,
+        toggleAfterIndex,
+        toggleMode: "more",
+        overridesShelfToggle: isShelf,
+        hideNativeMore: s.id === "settled",
+      };
+    }
+    return { naturalFit: false, sections: out };
+  }
+
   /** Gaps by time: for neighbouring rows' age times (ms, newest first; null = unknown), whether a
    *  gap goes before each row. Only where both times are known and the older row was last active
    *  at least GAP_MIN minutes before the newer one; a fixed threshold, so unchanged threads never
@@ -3626,7 +3782,7 @@
   const core = {
     claudeVerdictParts,
     rowAgeHours, olderCutoff, olderRows, olderTitle, OLDER_AFTER, TITLE_LINES, titleSuffix, gapsBefore,
-    SHELF_UNITS, SHELF_UNIT_MS, SHELF_LIMITS, defaultShelfRule, normalizeShelfRule, shelfRuleEqual, isShelfTimeRule, shelfRuleSummary, parseShelfInput, parseSettledBadgeInterval, shelfSnapshotOrderValid, evaluateShelfRowTime, shelfFoldPlan, shelfScopeChanged,
+    SHELF_UNITS, SHELF_UNIT_MS, SHELF_LIMITS, defaultShelfRule, normalizeShelfRule, shelfRuleEqual, isShelfTimeRule, shelfRuleSummary, parseShelfInput, parseSettledBadgeInterval, shelfSnapshotOrderValid, evaluateShelfRowTime, shelfFoldPlan, shelfScopeChanged, FIT_SECTIONS, fitSectionsPlan,
     DEFAULTS, POP_KINDS, readSpots, spotFrom, clearSpot, LEGACY_PRESETS, INTERFACE_TARGETS, FONT_ROLES, HIST, bLegend, readSettings, fontVisible, fontUserHidden, fontListed, fontOptions, fontNeighbor, fontTags, T3_FONTS, parseRoute, widthPct, widthLines, screenBlock, storyBlock, fontMenuMark, fontMenuMarkAfterPill, hideFootCopy, fitSwapKeep,
     FONT_GROUPS, normalizeCatalog, FONT_TEXT, BOLD_SAME_CHECKED, firstFamily, usageSentence, fontAbout, creditText, besideSpot, normId, fmtPct, fmtAge, fmtReset, fmtWhen,
     HUB_STALE_MS, fmtClockCompact, collectScoped, figureStale, hubCarrierStale, mergeHubClaude, withProjections, passed, future, exhausted, hubRead, hubAccountEval, hubChipCandidate, hubSummaryLine, hubTierLine, hubAccountTags, hubSourceText, effectiveClaudeRoute, windowForecast, fableForecastSuppressed, multiForecast,
@@ -3750,7 +3906,7 @@
 
   // ---------- <html> switches for the CSS-only parts ----------
 
-  const ROOT_ATTRS = ["data-t3x-selecting", "data-t3x-tight", "data-t3x-compact", "data-t3x-pinned-label", "data-t3x-fold", "data-t3x-older-open", "data-t3x-onerow", "data-t3x-gaps", "data-t3x-inline-icon", "data-t3x-project-full", "data-t3x-working", "data-t3x-snoozed-hat", "data-t3x-settled-done", "data-t3x-keep-sidebar", "data-t3x-marker", "data-t3x-footer-team", "data-t3x-footer-made", "data-t3x-footer-made-group", "data-t3x-footer-made-badges", "data-t3x-footer-made-preview", "data-t3x-mac-app", "data-t3x-fh", "data-t3x-fb", "data-t3x-fm", ...TARGETS.map((t) => `data-t3x-ft-${t}`)];
+  const ROOT_ATTRS = ["data-t3x-selecting", "data-t3x-tight", "data-t3x-compact", "data-t3x-pinned-label", "data-t3x-fold", "data-t3x-older-open", "data-t3x-onerow", "data-t3x-gaps", "data-t3x-inline-icon", "data-t3x-project-full", "data-t3x-working", "data-t3x-fit", "data-t3x-snoozed-hat", "data-t3x-settled-done", "data-t3x-keep-sidebar", "data-t3x-marker", "data-t3x-footer-team", "data-t3x-footer-made", "data-t3x-footer-made-group", "data-t3x-footer-made-badges", "data-t3x-footer-made-preview", "data-t3x-mac-app", "data-t3x-fh", "data-t3x-fb", "data-t3x-fm", ...TARGETS.map((t) => `data-t3x-ft-${t}`)];
   function applyRootAttrs() {
     const r = D.documentElement;
     for (const [name, value] of Object.entries(rootAttrs(settings))) (value === null ? r.removeAttribute(name) : r.setAttribute(name, value));
@@ -5338,6 +5494,7 @@
         }
       }
     }
+    if (settings.fitSections && !opts?.fromFit) scheduleFitSync();
   }
   function openShelfIfCollapsed(shelf) {
     const toggle = findShelfToggle(shelf);
@@ -5370,10 +5527,504 @@
   }, true);
   // Protect focused/renaming shelf rows immediately, and re-fold once focus leaves.
   const onShelfFocus = (e) => {
-    if (e.target?.closest?.("li[data-thread-item]") || e.relatedTarget?.closest?.("li[data-thread-item]")) scheduleShelfSync();
+    if (e.target?.closest?.("li[data-thread-item]") || e.relatedTarget?.closest?.("li[data-thread-item]")) {
+      scheduleShelfSync();
+      scheduleFitSync();
+    }
   };
   listen(D, "focusin", onShelfFocus);
   listen(D, "focusout", onShelfFocus);
+
+  // ---------- sidebar sections: dynamic auto-fit (Option A) ----------
+  // Dynamically measures the sidebar scroll viewport and every section's rows so each present
+  // section's header and at least its first thread stay in view without scrolling. Prioritizes
+  // Working rows first, then balances Active / Pinned / open Older, then Snoozed / Settled.
+  const FIT_LABELS = Object.freeze({
+    pinned: "pinned",
+    active: "open",
+    older: "older",
+    working: "working",
+    snoozed: "snoozed",
+    settled: "settled",
+  });
+  const fitExpanded = { pinned: false, active: false, older: false, working: false, snoozed: false, settled: false };
+  const fitTookShelf = { snoozed: false, settled: false };
+  const fitState = Object.fromEntries(FIT_SECTIONS.map((id) => [id, { toggleNode: null, hasExtraHidden: false, rows: [] }]));
+  let fitRowHeights = new WeakMap();
+  let fitTogglePressed = false;
+  let fitSyncRaf = 0;
+  let fitSyncUser = false;
+  let fitResizeObs = null;
+  let fitObservedVp = null;
+  let fitLastWidth = 0;
+  let fitLastScope = "";
+  let fitLastList = null;
+  let fitLastKeys = [];
+
+  function resetFitExpandState() {
+    for (const id of FIT_SECTIONS) fitExpanded[id] = false;
+    fitTookShelf.snoozed = false;
+    fitTookShelf.settled = false;
+  }
+  function clearFitHeightCache() {
+    fitRowHeights = new WeakMap();
+  }
+  function detachFitResizeObserver() {
+    fitResizeObs?.disconnect();
+    fitResizeObs = null;
+    fitObservedVp = null;
+  }
+  function clearFitDom() {
+    detachFitResizeObserver();
+    for (const li of D.querySelectorAll("li[data-t3x-fit-folded]")) li.removeAttribute("data-t3x-fit-folded");
+    for (const u of D.querySelectorAll("ul[data-t3x-fit-shelf]")) u.removeAttribute("data-t3x-fit-shelf");
+    for (const u of D.querySelectorAll("ul[data-t3x-fit-hide-settled-more]")) u.removeAttribute("data-t3x-fit-hide-settled-more");
+    for (const id of FIT_SECTIONS) {
+      const st = fitState[id];
+      if (st.toggleNode) {
+        const hadFocus = st.toggleNode.contains(D.activeElement);
+        st.toggleNode.hidden = true;
+        if (st.toggleNode.isConnected) st.toggleNode.remove();
+        if (hadFocus) focusFitFallback(id, st.rows);
+      }
+      st.hasExtraHidden = false;
+      st.rows = [];
+    }
+    fitLastList = null;
+    fitLastScope = "";
+    fitLastKeys = [];
+  }
+  function focusFitFallback(secId, rows) {
+    if (secId === "working" || secId === "snoozed" || secId === "settled") {
+      const hdr = findShelfToggle(secId);
+      if (hdr?.isConnected) { hdr.focus({ preventScroll: true }); return; }
+    }
+    if (secId === "older") {
+      const olderBtn = features.older?.node?.querySelector?.(".t3x-older-btn");
+      if (olderBtn?.isConnected && !features.older.node.hidden) { olderBtn.focus({ preventScroll: true }); return; }
+    }
+    const list = Array.isArray(rows) ? rows : [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const li = list[i];
+      if (!li?.isConnected || li.hasAttribute("data-t3x-fit-folded")) continue;
+      const target = li.querySelector('button, [role="button"], a[href], [tabindex]');
+      if (target) { target.focus({ preventScroll: true }); return; }
+    }
+  }
+  function scheduleFitSync(opts) {
+    if (disposed || paused) return;
+    if (opts?.user) fitSyncUser = true;
+    if (fitSyncRaf) return;
+    fitSyncRaf = requestAnimationFrame(() => {
+      fitSyncRaf = 0;
+      const user = fitSyncUser;
+      fitSyncUser = false;
+      if (!disposed && !paused && !fitTogglePressed && !shelfTogglePressed) syncFitSections({ user });
+    });
+  }
+  const finishFitTogglePointer = () => {
+    if (!fitTogglePressed) return;
+    fitTogglePressed = false;
+    later(0, () => {
+      if (!disposed && !paused && !fitTogglePressed && !shelfTogglePressed) {
+        syncShelfLimits({ fromFit: true });
+        syncFitSections();
+      }
+    });
+  };
+  listen(W, "pointerup", finishFitTogglePointer, true);
+  listen(W, "pointercancel", finishFitTogglePointer, true);
+  listen(W, "resize", () => { if (settings.fitSections) scheduleFitSync(); });
+  cleanups.push(() => {
+    if (fitSyncRaf && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(fitSyncRaf);
+      fitSyncRaf = 0;
+    }
+    detachFitResizeObserver();
+  });
+
+  function findFitList() {
+    const ph = single('li[data-testid="sidebar-active-placeholder"]').el;
+    if (ph?.parentElement?.tagName === "UL") return ph.parentElement;
+    for (const tid of ["sidebar-working-header", "sidebar-settled-header", "sidebar-snoozed-header"]) {
+      const hdr = single(`li[data-testid="${tid}"]`).el;
+      if (hdr?.parentElement?.tagName === "UL") return hdr.parentElement;
+    }
+    return null;
+  }
+  function findFitViewport(list) {
+    if (!list) return null;
+    const explicit = list.closest('[data-slot="scroll-area-viewport"]');
+    if (explicit) return explicit;
+    for (let cur = list.parentElement; cur && cur !== D.body && cur !== D.documentElement; cur = cur.parentElement) {
+      const oy = getComputedStyle(cur).overflowY;
+      if (oy === "auto" || oy === "scroll" || oy === "overlay") return cur;
+    }
+    return null;
+  }
+  function observeFitViewport(vp) {
+    if (fitObservedVp === vp) return;
+    detachFitResizeObserver();
+    fitObservedVp = vp;
+    if (vp && typeof ResizeObserver === "function") {
+      fitResizeObs = new ResizeObserver(() => scheduleFitSync());
+      fitResizeObs.observe(vp);
+    }
+  }
+  function buildFitToggle(secId) {
+    const chev = h("span", { class: "t3x-fit-chev", "aria-hidden": "true" });
+    const label = h("span", { class: "t3x-fit-label" });
+    const pill = h("span", { class: "t3x-fit-pill" }, chev, label);
+    const rule = h("span", { class: "t3x-fit-rule", "aria-hidden": "true" });
+    const btn = h("button", {
+      type: "button",
+      class: "t3x-fit-more-btn",
+      "data-t3x-fit-toggle": secId,
+      "aria-expanded": "false",
+      onpointerdown: () => { fitTogglePressed = true; },
+      onclick: () => {
+        fitTogglePressed = false;
+        const next = !fitExpanded[secId];
+        fitExpanded[secId] = next;
+        let touchedShelf = false;
+        if (secId === "snoozed" || secId === "settled") {
+          if (next && fitState[secId].hasExtraHidden) {
+            fitTookShelf[secId] = true;
+            shelfExpandedAll[secId] = true;
+            touchedShelf = true;
+          } else if (!next && fitTookShelf[secId]) {
+            fitTookShelf[secId] = false;
+            shelfExpandedAll[secId] = false;
+            touchedShelf = true;
+          }
+        }
+        if (touchedShelf) syncShelfLimits({ user: true, fromFit: true });
+        syncFitSections({ user: true });
+        decorateNeeds();
+      },
+    }, pill, rule);
+    return h("li", { [OWN]: `fit-more-${secId}`, class: "t3x-fit-more list-none", hidden: true }, btn);
+  }
+  function fitElementHeight(el, rowGap, ignoreAutoMargin) {
+    if (!el || el.hidden) return 0;
+    const h = el.offsetHeight;
+    if (h <= 0) return 0;
+    let mt = 0, mb = 0;
+    if (!ignoreAutoMargin) {
+      const cs = getComputedStyle(el);
+      mt = parseFloat(cs.marginTop) || 0;
+      mb = parseFloat(cs.marginBottom) || 0;
+    }
+    return h + mt + mb + rowGap;
+  }
+  function syncFitSections(opts = {}) {
+    if (paused || disposed || fitTogglePressed || shelfTogglePressed) return;
+    if (!settings.fitSections) {
+      resetFitExpandState();
+      clearFitDom();
+      return;
+    }
+    const list = findFitList();
+    const vp = findFitViewport(list);
+    if (!list || !vp) {
+      clearFitDom();
+      return;
+    }
+    observeFitViewport(vp);
+    const vpH = vp.clientHeight;
+    const vpW = vp.clientWidth;
+    if (vpH <= 0) return;
+    if (fitLastWidth > 0 && Math.abs(vpW - fitLastWidth) > 2) clearFitHeightCache();
+    fitLastWidth = vpW;
+    if (shelfDragging(list)) return;
+
+    const listStyle = getComputedStyle(list);
+    const rowGap = parseFloat(listStyle.rowGap) || 0;
+    // Measure vertical wrapper padding/borders from list up through viewport + tiny cushion so rounding never scrolls.
+    let chromeH = 4;
+    for (let cur = list; cur; cur = cur.parentElement) {
+      const cs = cur === list ? listStyle : getComputedStyle(cur);
+      chromeH += (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+      if (cur !== vp) {
+        chromeH += (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+      } else {
+        break;
+      }
+    }
+
+    const workExpanded = findShelfToggle("working")?.getAttribute("aria-expanded") !== "false";
+    const snoozeExpanded = findShelfToggle("snoozed")?.getAttribute("aria-expanded") === "true";
+    const settleExpanded = findShelfToggle("settled")?.getAttribute("aria-expanded") === "true";
+    if (!workExpanded) fitExpanded.working = false;
+    if (!snoozeExpanded) { fitExpanded.snoozed = false; fitTookShelf.snoozed = false; }
+    if (!settleExpanded) { fitExpanded.settled = false; fitTookShelf.settled = false; }
+
+    const rawRows = { pinned: [], active: [], older: [], working: [], snoozed: [], settled: [] };
+    const extraHidden = { snoozed: 0, settled: 0 };
+    const shelfToggleH = { snoozed: 0, settled: 0 };
+    let shelfHeaderCount = 0;
+    let olderHeaderVisible = false;
+    let zone = "top";
+    for (const li of list.children) {
+      const own = li.getAttribute(OWN);
+      if (own?.startsWith("fit-more-")) continue;
+      if (own === "shelf-more-snoozed") {
+        if (!li.hidden) shelfToggleH.snoozed = fitElementHeight(li, rowGap, false) || 29;
+        continue;
+      }
+      if (own === "shelf-more-settled") {
+        if (!li.hidden) shelfToggleH.settled = fitElementHeight(li, rowGap, false) || 29;
+        continue;
+      }
+      const tid = li.getAttribute("data-testid") || "";
+      if (tid === "sidebar-pinned-header") {
+        zone = "pinned";
+        chromeH += fitElementHeight(li, rowGap, false);
+        continue;
+      }
+      if (tid === "sidebar-pinned-divider") {
+        zone = "between";
+        chromeH += fitElementHeight(li, rowGap, false);
+        continue;
+      }
+      if (tid === "sidebar-active-placeholder") {
+        zone = "active";
+        chromeH += fitElementHeight(li, rowGap, false);
+        continue;
+      }
+      if (tid === "sidebar-working-header") {
+        zone = "working";
+        shelfHeaderCount++;
+        chromeH += fitElementHeight(li, rowGap, true); // never count Tailwind mt-auto spacer!
+        continue;
+      }
+      if (tid === "sidebar-snoozed-header") {
+        zone = "snoozed";
+        shelfHeaderCount++;
+        chromeH += fitElementHeight(li, rowGap, true);
+        continue;
+      }
+      if (tid === "sidebar-settled-header") {
+        zone = "settled";
+        shelfHeaderCount++;
+        chromeH += fitElementHeight(li, rowGap, true);
+        continue;
+      }
+      if (tid === "sidebar-settled-placeholder" || tid === "sidebar-snoozed-placeholder") {
+        chromeH += fitElementHeight(li, rowGap, false);
+        continue;
+      }
+      if (own === "older") {
+        if (!li.hidden) {
+          olderHeaderVisible = true;
+          chromeH += fitElementHeight(li, rowGap, false);
+        }
+        continue;
+      }
+      if (li.matches("li[data-thread-item]")) {
+        // Respect T3's project-folder mode: never fold rows nested under project folders.
+        if (li.querySelector('[data-testid="sidebar-row-folder"]')) {
+          chromeH += fitElementHeight(li, rowGap, false);
+          continue;
+        }
+        const shelfParent = li.querySelector("[data-sidebar-parent]")?.getAttribute("data-sidebar-parent") || "";
+        if (shelfParent === "shelf:working" || zone === "working") {
+          if (workExpanded) rawRows.working.push(li);
+          continue;
+        }
+        if (shelfParent === "shelf:snoozed" || zone === "snoozed") {
+          if (!snoozeExpanded) continue;
+          if (li.hasAttribute("data-t3x-shelf-folded")) extraHidden.snoozed++;
+          else rawRows.snoozed.push(li);
+          continue;
+        }
+        if (shelfParent === "shelf:settled" || zone === "settled") {
+          if (!settleExpanded) continue;
+          if (li.hasAttribute("data-t3x-shelf-folded")) extraHidden.settled++;
+          else rawRows.settled.push(li);
+          continue;
+        }
+        if (zone === "pinned") {
+          rawRows.pinned.push(li);
+          continue;
+        }
+        if (zone === "active") {
+          if (settings.foldOlder && li.hasAttribute("data-t3x-older")) {
+            if (settings.olderOpen) rawRows.older.push(li);
+          } else {
+            rawRows.active.push(li);
+          }
+          continue;
+        }
+      }
+      // Draft rows, project-folder headers, native settled:more (when visible), or any other chrome <li>.
+      if (li.querySelector('button[data-sidebar-row="settled:more"]')) {
+        if (!list.hasAttribute("data-t3x-settled-folded") && !list.hasAttribute("data-t3x-fit-hide-settled-more")) {
+          chromeH += fitElementHeight(li, rowGap, false);
+        }
+        continue;
+      }
+      chromeH += fitElementHeight(li, rowGap, li.classList.contains("mt-auto"));
+    }
+
+    // If only one section exists with no shelf or older header below it, there is no other section to reveal.
+    const presentSections = (rawRows.pinned.length > 0 ? 1 : 0) + (rawRows.active.length > 0 ? 1 : 0) + (olderHeaderVisible ? 1 : 0) + shelfHeaderCount;
+    if (presentSections < 2) {
+      for (const li of D.querySelectorAll("li[data-t3x-fit-folded]")) li.removeAttribute("data-t3x-fit-folded");
+      for (const u of D.querySelectorAll("ul[data-t3x-fit-shelf]")) u.removeAttribute("data-t3x-fit-shelf");
+      for (const u of D.querySelectorAll("ul[data-t3x-fit-hide-settled-more]")) u.removeAttribute("data-t3x-fit-hide-settled-more");
+      for (const id of FIT_SECTIONS) {
+        const st = fitState[id];
+        if (st.toggleNode) {
+          const hadFocus = st.toggleNode.contains(D.activeElement);
+          st.toggleNode.hidden = true;
+          if (st.toggleNode.isConnected) st.toggleNode.remove();
+          if (hadFocus) focusFitFallback(id, rawRows[id]);
+        }
+      }
+      return;
+    }
+
+    // Reset temporary expands on project-scope switch (not on small row updates or pagination).
+    const scope = list.closest('[data-slot="sidebar-content"]')?.getAttribute("data-sidebar-scope") ?? "";
+    const allKeys = [...rawRows.pinned, ...rawRows.active, ...rawRows.working].map((li) => li.getAttribute("data-thread-item") || "");
+    if (fitLastList !== null && ((fitLastScope !== scope) || shelfScopeChanged(fitLastKeys, allKeys, "active"))) {
+      resetFitExpandState();
+    }
+    fitLastList = list;
+    fitLastScope = scope;
+    fitLastKeys = allKeys;
+
+    // Measure or recall each row's outer height without forcing layout thrash on hidden rows.
+    const sectionsInput = [];
+    for (const id of FIT_SECTIONS) {
+      const rows = rawRows[id];
+      fitState[id].rows = rows;
+      fitState[id].hasExtraHidden = (id === "snoozed" || id === "settled") && extraHidden[id] > 0;
+      if (!rows.length) {
+        sectionsInput.push({ id, items: [], expanded: false, extraHidden: 0, shelfToggleH: 0 });
+        continue;
+      }
+      let sumVis = 0, countVis = 0;
+      const measured = rows.map((li) => {
+        if (!li.hasAttribute("data-t3x-fit-folded") && li.offsetHeight > 0) {
+          const h = fitElementHeight(li, rowGap, false);
+          fitRowHeights.set(li, h);
+          sumVis += h;
+          countVis++;
+          return h;
+        }
+        return null;
+      });
+      const fallbackH = id === "snoozed" || id === "settled" ? 32 : 38;
+      const avgH = countVis > 0 ? sumVis / countVis : fallbackH;
+      const items = rows.map((li, i) => ({
+        height: measured[i] ?? fitRowHeights.get(li) ?? avgH,
+        protected: shelfRowProtected(li),
+      }));
+      const isShelf = id === "snoozed" || id === "settled";
+      sectionsInput.push({
+        id,
+        items,
+        expanded: fitExpanded[id],
+        extraHidden: isShelf ? extraHidden[id] : 0,
+        shelfToggleH: isShelf ? shelfToggleH[id] : 0,
+        tookShelf: isShelf && fitTookShelf[id],
+        userExpandedShelf: isShelf && shelfExpandedAll[id] && !fitExpanded[id],
+      });
+    }
+
+    let foldHeight = 29;
+    for (const id of FIT_SECTIONS) {
+      const n = fitState[id].toggleNode;
+      if (n && n.isConnected && !n.hidden && n.offsetHeight > 0) {
+        foldHeight = fitElementHeight(n, rowGap, false);
+        break;
+      }
+    }
+
+    const plan = fitSectionsPlan(sectionsInput, vpH - chromeH, { foldHeight });
+    const foldedSet = new Set();
+    const overrideShelves = [];
+    let hideSettledMore = false;
+    let unfoldedActiveOrOlder = false;
+    let unfoldedAny = false;
+
+    for (const id of FIT_SECTIONS) {
+      const st = fitState[id];
+      const rows = rawRows[id];
+      const sp = plan.sections[id];
+      if (!sp) continue;
+      rows.forEach((li, i) => {
+        if (sp.folded[i]) {
+          foldedSet.add(li);
+          if (li.getAttribute("data-t3x-fit-folded") !== id) li.setAttribute("data-t3x-fit-folded", id);
+        } else if (li.getAttribute("data-t3x-fit-folded") === id) {
+          li.removeAttribute("data-t3x-fit-folded");
+          unfoldedAny = true;
+          if (id === "active" || id === "older") unfoldedActiveOrOlder = true;
+        }
+      });
+      if (sp.overridesShelfToggle) overrideShelves.push(id);
+      if (sp.hideNativeMore) hideSettledMore = true;
+
+      if (!sp.showToggle) {
+        if (st.toggleNode) {
+          const hadFocus = st.toggleNode.contains(D.activeElement);
+          st.toggleNode.hidden = true;
+          if (st.toggleNode.isConnected) st.toggleNode.remove();
+          if (hadFocus) focusFitFallback(id, rows);
+        }
+      } else {
+        st.toggleNode ??= buildFitToggle(id);
+        const node = st.toggleNode;
+        const hadFocus = node.contains(D.activeElement);
+        const anchor = sp.toggleAfterIndex >= 0 ? rows[sp.toggleAfterIndex] : null;
+        if (anchor && (node.parentElement !== list || node.previousElementSibling !== anchor)) {
+          anchor.after(node);
+          if (hadFocus) node.firstElementChild?.focus({ preventScroll: true });
+        }
+        node.hidden = false;
+        const btn = node.firstElementChild;
+        const pill = btn.firstElementChild;
+        const labelEl = pill.lastElementChild;
+        const isFewer = sp.toggleMode === "fewer";
+        const text = isFewer ? "Show fewer" : `${sp.displayHidden} more`;
+        if (labelEl.textContent !== text) labelEl.textContent = text;
+        btn.setAttribute("aria-expanded", isFewer ? "true" : "false");
+        const secWord = FIT_LABELS[id] || id;
+        const ariaLabel = isFewer
+          ? `Show fewer ${secWord} threads`
+          : `Show ${sp.displayHidden} more ${secWord} ${sp.displayHidden === 1 ? "thread" : "threads"}`;
+        btn.setAttribute("aria-label", ariaLabel);
+        btn.title = isFewer ? `Return ${secWord} threads to auto-fit` : ariaLabel;
+      }
+    }
+
+    for (const li of D.querySelectorAll("li[data-t3x-fit-folded]")) {
+      if (!foldedSet.has(li)) {
+        const old = li.getAttribute("data-t3x-fit-folded");
+        li.removeAttribute("data-t3x-fit-folded");
+        unfoldedAny = true;
+        if (old === "active" || old === "older") unfoldedActiveOrOlder = true;
+      }
+    }
+    const shelfAttr = overrideShelves.join(" ");
+    for (const u of D.querySelectorAll("ul[data-t3x-fit-shelf]")) {
+      if (u !== list || !shelfAttr) u.removeAttribute("data-t3x-fit-shelf");
+    }
+    if (shelfAttr && list.getAttribute("data-t3x-fit-shelf") !== shelfAttr) {
+      list.setAttribute("data-t3x-fit-shelf", shelfAttr);
+    }
+    for (const u of D.querySelectorAll("ul[data-t3x-fit-hide-settled-more]")) {
+      if (u !== list || !hideSettledMore) u.removeAttribute("data-t3x-fit-hide-settled-more");
+    }
+    if (hideSettledMore && !list.hasAttribute("data-t3x-fit-hide-settled-more")) {
+      list.setAttribute("data-t3x-fit-hide-settled-more", "");
+    }
+    if (unfoldedActiveOrOlder && settings.timeGaps && !opts?.fromGaps) decorateGaps();
+    if (unfoldedAny && settings.needsYou) decorateNeeds();
+  }
 
   // ---------- shared /grouping timestamps (gaps by time + shelf time limits) ----------
   let gapTimes = null, groupTimes = null, groupInflight = null, groupTriedAt = 0, groupForceAt = 0, groupEnv = null, groupAsOf = 0, groupOk = false;
@@ -7163,6 +7814,11 @@
     } catch (e) {
       noteError("gaps", e);
     }
+    try {
+      syncFitSections(opts);
+    } catch (e) {
+      noteError("fit", e);
+    }
   }
   every(60e3, () => {
     for (const k of Object.keys(insertCounts)) insertCounts[k] = Math.max(0, insertCounts[k] - 60);
@@ -8589,6 +9245,7 @@
         sw("Stronger section headers", "workingHeader", "Working in blue with tinted threads, Snoozed in amber, Settled with a firm grey line."),
         sw("Nightcaps on snoozed threads", "snoozedHat", "A little striped nightcap and tiny zzz on each snoozed thread's icon; titles stay untouched."),
         sw("Checkmarks on settled threads", "settledDone", "A green done section with solid checkmarks and a soft sage tint; hover reveals the project icon with a corner check."),
+        sw("Auto-fit sections", "fitSections", "Dynamically fits every section header and at least its first thread in view without scrolling. Prioritizes Working; click “N more” to expand."),
         shelfLimitRow("snoozed", "Snoozed when open", "rows, or waking within"),
         shelfLimitRow("settled", "Settled when open", "rows, or settled within"),
         h("div", { class: "t3x-note t3x-note-flush", text: "Applies while a shelf is open (click its header to open or close). Time limits filter Snoozed by time until wake and Settled by when it was settled. Changing a setting opens that shelf once so you can see the result. Settled starts with T3\u2019s first 10 rows; Show 25 more loads older pages." }),
@@ -8654,11 +9311,23 @@
   }
   function change(patch, opts = {}) {
     const wasTeam = settings.footerTeam;
-    const prevSnoozed = settings.snoozedRule, prevSettled = settings.settledRule;
+    const prevSnoozed = settings.snoozedRule, prevSettled = settings.settledRule, prevFit = settings.fitSections;
     settings = patch === null ? readSettings("{}") : readSettings(JSON.stringify({ ...settings, ...patch }));
-    if (patch === null || !shelfRuleEqual(prevSnoozed, settings.snoozedRule)) shelfExpandedAll.snoozed = false;
+    if (patch === null || prevFit !== settings.fitSections) {
+      resetFitExpandState();
+      clearFitHeightCache();
+    } else if (patch && (patchTouchesFonts(patch) || ["compactThreads", "oneRowTitles", "titleLines", "tighter", "inlineIcon", "projectFull", "timeGaps", "workingHeader", "needsYou", "snoozedHat", "settledDone"].some((k) => Object.prototype.hasOwnProperty.call(patch, k)))) {
+      clearFitHeightCache();
+    }
+    if (patch === null || !shelfRuleEqual(prevSnoozed, settings.snoozedRule)) {
+      shelfExpandedAll.snoozed = false;
+      fitExpanded.snoozed = false;
+      fitTookShelf.snoozed = false;
+    }
     if (patch === null || !shelfRuleEqual(prevSettled, settings.settledRule)) {
       shelfExpandedAll.settled = false;
+      fitExpanded.settled = false;
+      fitTookShelf.settled = false;
       shelfPendingNativeMoreFocus = false;
       clearShelfNativeMorePending();
     }
@@ -9672,11 +10341,19 @@
   listen(W, "storage", (e) => {
     if (e.key === SETTINGS_KEY) {
       checkCancel("options");
-      const prevSnoozed = settings.snoozedRule, prevSettled = settings.settledRule;
+      const prevSnoozed = settings.snoozedRule, prevSettled = settings.settledRule, prevFit = settings.fitSections;
       settings = readSettings(e.newValue);
-      if (!shelfRuleEqual(prevSnoozed, settings.snoozedRule)) shelfExpandedAll.snoozed = false;
+      if (prevFit !== settings.fitSections) resetFitExpandState();
+      clearFitHeightCache();
+      if (!shelfRuleEqual(prevSnoozed, settings.snoozedRule)) {
+        shelfExpandedAll.snoozed = false;
+        fitExpanded.snoozed = false;
+        fitTookShelf.snoozed = false;
+      }
       if (!shelfRuleEqual(prevSettled, settings.settledRule)) {
         shelfExpandedAll.settled = false;
+        fitExpanded.settled = false;
+        fitTookShelf.settled = false;
         shelfPendingNativeMoreFocus = false;
         clearShelfNativeMorePending();
       }
@@ -10089,12 +10766,14 @@
     for (const r of records) {
       const t = r.target;
       if (!t || t.nodeType !== 1 || isOwned(t)) continue;
-      if (r.attributeName === "aria-expanded" && t.matches?.('[data-testid="sidebar-snoozed-shelf-toggle"], [data-testid="sidebar-settled-shelf-toggle"]')) {
+      if (r.attributeName === "aria-expanded" && t.matches?.('[data-testid="sidebar-working-shelf-toggle"], [data-testid="sidebar-snoozed-shelf-toggle"], [data-testid="sidebar-settled-shelf-toggle"]')) {
         scheduleShelfSync({ user: true });
+        scheduleFitSync({ user: true });
         return;
       }
       if (r.attributeName === "aria-current" && t.closest?.("li[data-thread-item]")) {
         scheduleShelfSync();
+        scheduleFitSync();
         return;
       }
     }
@@ -10266,6 +10945,9 @@
     for (const el of D.querySelectorAll("[data-t3x-usage-page]")) el.removeAttribute("data-t3x-usage-page");
     for (const el of D.querySelectorAll("[data-t3x-shelf-folded]")) el.removeAttribute("data-t3x-shelf-folded");
     for (const el of D.querySelectorAll("[data-t3x-settled-folded]")) el.removeAttribute("data-t3x-settled-folded");
+    for (const el of D.querySelectorAll("[data-t3x-fit-folded]")) el.removeAttribute("data-t3x-fit-folded");
+    for (const el of D.querySelectorAll("[data-t3x-fit-shelf]")) el.removeAttribute("data-t3x-fit-shelf");
+    for (const el of D.querySelectorAll("[data-t3x-fit-hide-settled-more]")) el.removeAttribute("data-t3x-fit-hide-settled-more");
     for (const el of D.querySelectorAll("[data-t3x-older]")) el.removeAttribute("data-t3x-older");
     for (const el of D.querySelectorAll("[data-t3x-tailnet]")) el.removeAttribute("data-t3x-tailnet");
     for (const el of D.querySelectorAll("[data-t3x-clock]")) el.removeAttribute("data-t3x-clock");

@@ -1655,7 +1655,97 @@ test("claudeVerdictParts preserves hub pooled Fable warning with plan name and s
     true,
     null,
   ));
-  assert.deepEqual(parts, ["Direct", "Ultra 2: running high"]);
   const stale = plain(C.claudeVerdictParts({ tierName: "Direct", poolStale: true, stops: ["Fable 90%"] }, true, null));
+  assert.deepEqual(parts, ["Direct", "Ultra 2: running high"]);
   assert.deepEqual(stale, ["Direct (stale)", "stops: Fable 90%"]);
+});
+
+test("sidebar dynamic auto-fit (Option A): settings, Working priority, natural fit, protected rows, stable expand anchor, and merged shelf counts", () => {
+  // Default ON, boolean validated, rootAttr wired.
+  const d = C.readSettings(null);
+  assert.equal(d.fitSections, true, "fitSections is on by default");
+  assert.equal(C.rootAttrs(d)["data-t3x-fit"], "");
+  assert.equal(C.rootAttrs(C.readSettings(JSON.stringify({ fitSections: false })))["data-t3x-fit"], null);
+  assert.equal(C.readSettings(JSON.stringify({ fitSections: "no" })).fitSections, true, "non-boolean ignored");
+
+  const mkRows = (n, h = 36, prot = []) => Array.from({ length: n }, (_, i) => ({ height: h, protected: prot.includes(i) }));
+
+  // 1. Natural fit: everything fits -> zero folding, zero toggles.
+  const nat = plain(C.fitSectionsPlan([
+    { id: "pinned", items: mkRows(1) },
+    { id: "active", items: mkRows(3) },
+    { id: "working", items: mkRows(2) },
+    { id: "settled", items: mkRows(2, 30) },
+  ], 400, { foldHeight: 28 }));
+  assert.equal(nat.naturalFit, true);
+  assert.equal(nat.sections.active.showToggle, false);
+  assert.equal(nat.sections.working.showToggle, false);
+
+  // 2. Overflow with many Active + 3 Working: Working gets prioritized up to all 3 rows, Active takes remaining space and folds tail.
+  // Floor: pinned(1:36+28=64) + active(1:36+28=64) + working(1:36+28=64) + settled(1:30+28=58) = 250.
+  // With availableHeight = 360: rem = 110 -> Working gets row 2 (36) + row 3 (36-28=8, reclaims fold!) = 44 -> rem = 66.
+  // Phase 2 round-robin: Active +1 (36) -> rem 30; Pinned +1 (36-28=8, reclaims fold!) -> rem 22 -> Pinned 2/2, Working 3/3, Active 2/12!
+  const busy = plain(C.fitSectionsPlan([
+    { id: "pinned", items: mkRows(2, 36) },
+    { id: "active", items: mkRows(12, 36) },
+    { id: "working", items: mkRows(3, 36) },
+    { id: "settled", items: mkRows(3, 30), extraHidden: 7, shelfToggleH: 28 },
+  ], 360, { foldHeight: 28 }));
+  assert.equal(busy.naturalFit, false);
+  assert.deepEqual(busy.sections.working.folded, [false, false, false], "all 3 Working rows stay visible");
+  assert.equal(busy.sections.working.showToggle, false);
+  assert.deepEqual(busy.sections.pinned.folded, [false, false], "both Pinned rows fit after reclaiming fold height");
+  assert.equal(busy.sections.active.hiddenCount, 10, "Active folds excess cleanly");
+  assert.equal(busy.sections.active.toggleAfterIndex, 1);
+  assert.equal(busy.sections.active.toggleMode, "more");
+  // Settled hides 2 of its 3 rows and merges shelfLimits' 7 extraHidden -> displayHidden = 9, overridesShelfToggle = true!
+  assert.equal(busy.sections.settled.hiddenCount, 2);
+  assert.equal(busy.sections.settled.displayHidden, 9, "merges shelfLimits hidden count into one honest button");
+  assert.equal(busy.sections.settled.overridesShelfToggle, true);
+  assert.equal(busy.sections.settled.hideNativeMore, true);
+
+  // 3. Expanding Active keeps toggle anchored at index 1 (P6) and flips to "fewer".
+  const exp = plain(C.fitSectionsPlan([
+    { id: "pinned", items: mkRows(2, 36) },
+    { id: "active", items: mkRows(12, 36), expanded: true },
+    { id: "working", items: mkRows(3, 36) },
+    { id: "settled", items: mkRows(3, 30), extraHidden: 7, shelfToggleH: 28 },
+  ], 360, { foldHeight: 28 }));
+  assert.equal(exp.sections.active.hiddenCount, 0);
+  assert.equal(exp.sections.active.showToggle, true);
+  assert.equal(exp.sections.active.toggleAfterIndex, 1, "Show fewer stays at exact unexpanded anchor");
+  assert.equal(exp.sections.active.toggleMode, "fewer");
+
+  // 4. Protected open row below the cut (index 8) stays visible, and index 0 (section start) stays visible too.
+  // Floor: Active row 0 (36) + protected row 8 (36) + fold (28) + Working row 0 (36) + fold (28) = 164.
+  // At availableHeight = 180: rem = 16 -> Working finishes (cost 36-28=8, rem=8); Active keeps row 0 + protected row 8!
+  const prot = plain(C.fitSectionsPlan([
+    { id: "active", items: mkRows(12, 36, [8]) },
+    { id: "working", items: mkRows(2, 36) },
+  ], 180, { foldHeight: 28 }));
+  assert.equal(prot.sections.active.folded[0], false, "first item in Active stays visible");
+  assert.equal(prot.sections.active.folded[8], false, "protected open thread stays visible");
+  assert.equal(prot.sections.active.folded[1], true);
+  assert.equal(prot.sections.active.toggleAfterIndex, 0);
+
+  // 5. Protected row IS index 0: even in ultra-cramped (<= 0 availableHeight), row 0 stays visible and toggle anchors at index 0.
+  const cramped = plain(C.fitSectionsPlan([
+    { id: "active", items: mkRows(8, 36, [0]) },
+    { id: "working", items: mkRows(4, 36) },
+  ], -20, { foldHeight: 28 }));
+  assert.equal(cramped.naturalFit, false);
+  assert.equal(cramped.sections.active.folded[0], false);
+  assert.equal(cramped.sections.active.hiddenCount, 7);
+  assert.equal(cramped.sections.active.toggleAfterIndex, 0);
+  assert.equal(cramped.sections.working.folded[0], false);
+  assert.equal(cramped.sections.working.hiddenCount, 3);
+
+  // 6. User-expanded shelf via shelfLimits (userExpandedShelf) is never re-folded or given a duplicate Show fewer.
+  const userShelf = plain(C.fitSectionsPlan([
+    { id: "active", items: mkRows(10, 36) },
+    { id: "settled", items: mkRows(10, 30), userExpandedShelf: true },
+  ], 300, { foldHeight: 28 }));
+  assert.equal(userShelf.sections.settled.hiddenCount, 0);
+  assert.equal(userShelf.sections.settled.showToggle, false);
+  assert.equal(userShelf.sections.settled.overridesShelfToggle, false);
 });
