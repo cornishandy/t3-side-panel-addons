@@ -1748,4 +1748,38 @@ test("sidebar dynamic auto-fit (Option A): settings, Working priority, natural f
   assert.equal(userShelf.sections.settled.hiddenCount, 0);
   assert.equal(userShelf.sections.settled.showToggle, false);
   assert.equal(userShelf.sections.settled.overridesShelfToggle, false);
+
+  // 7. Click stability: protecting ANY already-visible row (including the last visible row right
+  // above "N more", or two rows simultaneously on mousedown) NEVER moves toggles or steals rows!
+  const mkStable = (aProt = [], wProt = [], sProt = [], sExp = false) => plain(C.fitSectionsPlan([
+    { id: "pinned", items: mkRows(2, 38) },
+    { id: "active", items: mkRows(14, 38, aProt) },
+    { id: "working", items: mkRows(5, 38, wProt) },
+    { id: "snoozed", items: mkRows(3, 32) },
+    { id: "settled", items: mkRows(10, 32, sProt), expanded: sExp },
+  ], 460, { foldHeight: 29 }));
+  const basePlan = mkStable([0]);
+  // Click last visible Active row (mousedown: [0, 1] both protected; post-click: [1] protected).
+  const lastActIdx = basePlan.sections.active.toggleAfterIndex;
+  assert.ok(lastActIdx >= 1, `expected >= 2 visible Active rows (got ${lastActIdx + 1})`);
+  assert.deepEqual(mkStable([0, lastActIdx]), basePlan, "mousedown on last visible Active row keeps exact layout & toggle anchor");
+  assert.deepEqual(mkStable([lastActIdx]), basePlan, "post-click on last visible Active row never jumps toggle above it");
+  // Click last visible Working row (mousedown + post-click).
+  const lastWorkIdx = basePlan.sections.working.toggleAfterIndex;
+  assert.ok(lastWorkIdx >= 2, `expected >= 3 visible Working rows (got ${lastWorkIdx + 1})`);
+  assert.deepEqual(mkStable([0], [lastWorkIdx]), basePlan, "mousedown on last visible Working row never shifts Active or Working toggle");
+  assert.deepEqual(mkStable([], [lastWorkIdx]), basePlan, "post-click on last visible Working row never shifts Active or Working toggle");
+  // Expanded Settled: clicking ANY expanded row never steals rows from Active/Working above it!
+  const expSettledBase = mkStable([0], [], [], true);
+  assert.deepEqual(mkStable([0], [], [5], true), expSettledBase, "mousedown on expanded Settled row steals zero rows from sections above");
+  assert.deepEqual(mkStable([], [], [5], true), expSettledBase, "post-click on expanded Settled row steals zero rows from sections above");
+
+  // 8. Native settled:more height is budgeted inside Settled (no fold/unfold chromeH oscillation).
+  const withNativeMore = plain(C.fitSectionsPlan([
+    { id: "active", items: mkRows(4, 36) },
+    { id: "settled", items: mkRows(4, 30), nativeMoreH: 28 },
+  ], 280, { foldHeight: 28 }));
+  // Natural total = 144 + 120 + 28 = 292 > 280 -> folds Settled cleanly and hides native settled:more.
+  assert.equal(withNativeMore.naturalFit, false);
+  assert.equal(withNativeMore.sections.settled.hideNativeMore, true);
 });

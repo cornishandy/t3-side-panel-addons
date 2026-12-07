@@ -3627,98 +3627,164 @@
     }
     const prepared = list.map((s) => {
       const items = Array.isArray(s.items) ? s.items : [];
-      const ord = [];
+      const heights = [];
       const prot = [];
       let totalItemH = 0;
       for (let i = 0; i < items.length; i++) {
         const h = Number.isFinite(items[i]?.height) && items[i].height > 0 ? items[i].height : 36;
+        heights.push(h);
+        prot.push(Boolean(items[i]?.protected));
         totalItemH += h;
-        if (items[i]?.protected) prot.push({ i, h });
-        else ord.push({ i, h });
       }
       const extraHidden = Number.isInteger(s.extraHidden) && s.extraHidden > 0 ? s.extraHidden : 0;
       const shelfToggleH = extraHidden > 0 && Number.isFinite(s.shelfToggleH) && s.shelfToggleH > 0 ? s.shelfToggleH : 0;
+      const nativeMoreH = Number.isFinite(s.nativeMoreH) && s.nativeMoreH > 0 ? s.nativeMoreH : 0;
+      const unexpandedFooterH = shelfToggleH + nativeMoreH;
       return {
         id: s.id,
         items,
-        ord,
+        heights,
         prot,
         totalItemH,
         extraHidden,
         shelfToggleH,
+        nativeMoreH,
+        unexpandedFooterH,
         expanded: Boolean(s.expanded),
+        anchorIndex: Number.isInteger(s.anchorIndex) ? s.anchorIndex : -1,
         tookShelf: Boolean(s.tookShelf),
         userExpandedShelf: Boolean(s.userExpandedShelf),
       };
     });
-    const naturalTotal = prepared.reduce((sum, s) => sum + s.totalItemH + s.shelfToggleH, 0);
+    const naturalTotal = prepared.reduce((sum, s) => sum + s.totalItemH + s.unexpandedFooterH, 0);
     if (naturalTotal <= availableHeight) {
       for (const s of prepared) out[s.id] = blank(s.items.length);
       return { naturalFit: true, sections: out };
     }
-    // Compute unexpanded baseline counts so toggle anchors stay stable when a section is expanded.
     const byId = Object.create(null);
-    const kept = Object.create(null);
-    let used = 0;
-    for (const s of prepared) {
-      byId[s.id] = s;
-      for (const p of s.prot) used += p.h;
-      const minOrd = s.items.length === 0 || s.items[0]?.protected ? 0 : (s.ord.length > 0 ? 1 : 0);
-      kept[s.id] = minOrd;
-      for (let k = 0; k < minOrd; k++) used += s.ord[k].h;
-      if (minOrd < s.ord.length) used += foldH;
-      else if (s.extraHidden > 0) used += s.shelfToggleH;
-    }
-    let rem = Math.max(0, availableHeight - used);
-    const costOfNext = (s) => {
-      const k = kept[s.id];
-      if (k >= s.ord.length) return Infinity;
-      const h = s.ord[k].h;
-      // Revealing the last ordinary row removes our fold control (restoring shelfToggleH if needed).
-      return k + 1 === s.ord.length ? Math.max(0, h - foldH + s.shelfToggleH) : h;
-    };
-    const tryGrow = (s) => {
-      if (!s) return false;
-      const c = costOfNext(s);
-      if (c <= rem) {
-        kept[s.id]++;
-        rem -= c;
-        return true;
+    for (const s of prepared) byId[s.id] = s;
+
+    // Allocate contiguous leading prefix cuts (0..cut[s]-1) from heights alone, then reserve height
+    // ONLY for protected rows that genuinely sit below the cut in a folded section. Clicking or
+    // focusing any already-visible row (above the cut or inside an expanded section) never alters
+    // budgets, row counts, or toggle placement, eliminating mid-click and post-click thread shifts.
+    const allocate = (outProt) => {
+      const cut = Object.create(null);
+      let used = 0;
+      const hiddenRemaining = (s, k) => {
+        const pset = outProt?.[s.id];
+        let count = 0;
+        for (let i = k; i < s.items.length; i++) if (!pset?.has(i)) count++;
+        return count;
+      };
+      for (const s of prepared) {
+        const minCut = s.items.length > 0 ? 1 : 0;
+        cut[s.id] = minCut;
+        if (minCut) used += s.heights[0];
+        const pset = outProt?.[s.id];
+        if (pset) for (const idx of pset) if (idx >= minCut) used += s.heights[idx];
+        if (hiddenRemaining(s, minCut) > 0) used += foldH;
+        else used += s.unexpandedFooterH;
       }
-      return false;
+      let rem = Math.max(0, availableHeight - used);
+      const costOfNext = (s) => {
+        const k = cut[s.id];
+        if (k >= s.items.length) return Infinity;
+        const pset = outProt?.[s.id];
+        const rowCost = pset?.has(k) ? 0 : s.heights[k];
+        const hadHidden = hiddenRemaining(s, k) > 0;
+        const willHaveHidden = hiddenRemaining(s, k + 1) > 0;
+        // Revealing the last hidden row removes our fold control (restoring shelfToggleH/nativeMoreH if needed).
+        const toggleDelta = hadHidden && !willHaveHidden ? (s.unexpandedFooterH - foldH) : 0;
+        return Math.max(0, rowCost + toggleDelta);
+      };
+      const tryGrow = (s) => {
+        if (!s) return false;
+        const c = costOfNext(s);
+        if (c <= rem) {
+          cut[s.id]++;
+          rem -= c;
+          return true;
+        }
+        return false;
+      };
+      // Phase 1: prioritize Working up to 3 visible rows so active runs stay visible at a glance.
+      const work = byId.working;
+      if (work) {
+        const target = Math.min(3, work.items.length);
+        const visWork = () => {
+          const pset = outProt?.working;
+          let extra = 0;
+          if (pset) for (const idx of pset) if (idx >= cut.working) extra++;
+          return cut.working + extra;
+        };
+        while (visWork() < target && tryGrow(work)) { /* grow working */ }
+      }
+      // Phase 2: fair round-robin across primary sections (Active, Working, Pinned, open Older).
+      let progressed = true;
+      while (progressed) {
+        progressed = false;
+        for (const id of FIT_PRIMARY) if (tryGrow(byId[id])) progressed = true;
+      }
+      // Phase 3: leftover vertical space fills secondary shelves (Snoozed, Settled).
+      progressed = true;
+      while (progressed) {
+        progressed = false;
+        for (const id of FIT_SECONDARY) if (tryGrow(byId[id])) progressed = true;
+      }
+      return cut;
     };
-    // Phase 1: prioritize Working up to 3 visible rows so active runs stay visible at a glance.
-    const work = byId.working;
-    if (work) {
-      const target = Math.min(3, work.items.length);
-      while (kept.working + work.prot.length < target && tryGrow(work)) { /* grow working */ }
-    }
-    // Phase 2: fair round-robin across primary sections (Active, Working, Pinned, open Older).
-    let progressed = true;
-    while (progressed) {
-      progressed = false;
-      for (const id of FIT_PRIMARY) if (tryGrow(byId[id])) progressed = true;
-    }
-    // Phase 3: leftover vertical space fills secondary shelves (Snoozed, Settled).
-    progressed = true;
-    while (progressed) {
-      progressed = false;
-      for (const id of FIT_SECONDARY) if (tryGrow(byId[id])) progressed = true;
-    }
+
+    // Pass 1: pure, protection-independent sequential cuts.
+    let cut = allocate(null);
+
+    // Pass 2 (only if a non-expanded section has a protected row strictly below its cut):
+    // reserve height for those out-of-cut protected rows so the viewport still fits without scrolling.
+    let outProt = null;
     for (const s of prepared) {
-      const folded = Array(s.items.length).fill(false);
-      const hiddenOrd = s.ord.slice(kept[s.id]);
-      if (!hiddenOrd.length) {
-        out[s.id] = blank(s.items.length);
+      if (s.expanded || s.userExpandedShelf) continue;
+      for (let i = cut[s.id]; i < s.items.length; i++) {
+        if (s.prot[i]) {
+          outProt ??= Object.create(null);
+          (outProt[s.id] ??= new Set()).add(i);
+        }
+      }
+    }
+    if (outProt) {
+      cut = allocate(outProt);
+      let added = false;
+      for (const s of prepared) {
+        if (s.expanded || s.userExpandedShelf) continue;
+        for (let i = cut[s.id]; i < s.items.length; i++) {
+          if (s.prot[i] && !outProt[s.id]?.has(i)) {
+            (outProt[s.id] ??= new Set()).add(i);
+            added = true;
+          }
+        }
+      }
+      if (added) cut = allocate(outProt);
+    }
+
+    for (const s of prepared) {
+      const n = s.items.length;
+      const folded = Array(n).fill(false);
+      const hiddenIndices = [];
+      for (let i = cut[s.id]; i < n; i++) {
+        if (!s.expanded && !s.userExpandedShelf && s.prot[i]) continue;
+        hiddenIndices.push(i);
+      }
+      if (!hiddenIndices.length) {
+        out[s.id] = blank(n);
         continue;
       }
-      const toggleAfterIndex = kept[s.id] > 0 ? s.ord[kept[s.id] - 1].i : 0;
       if (s.userExpandedShelf) {
         // User explicitly expanded this shelf via shelfLimits' own toggle; don't re-fold or duplicate "Show fewer".
-        out[s.id] = blank(s.items.length);
+        out[s.id] = blank(n);
         continue;
       }
+      const defaultAnchor = Math.max(0, hiddenIndices[0] - 1);
       if (s.expanded) {
+        const toggleAfterIndex = s.anchorIndex >= 0 && s.anchorIndex < n ? s.anchorIndex : defaultAnchor;
         out[s.id] = {
           folded,
           hiddenCount: 0,
@@ -3731,15 +3797,15 @@
         };
         continue;
       }
-      for (const entry of hiddenOrd) folded[entry.i] = true;
-      const hiddenCount = hiddenOrd.length;
+      for (const idx of hiddenIndices) folded[idx] = true;
+      const hiddenCount = hiddenIndices.length;
       const isShelf = s.id === "snoozed" || s.id === "settled";
       out[s.id] = {
         folded,
         hiddenCount,
         displayHidden: hiddenCount + s.extraHidden,
         showToggle: true,
-        toggleAfterIndex,
+        toggleAfterIndex: defaultAnchor,
         toggleMode: "more",
         overridesShelfToggle: isShelf,
         hideNativeMore: s.id === "settled",
@@ -5272,6 +5338,7 @@
       onpointerdown: () => { shelfTogglePressed = true; },
       onclick: () => {
         shelfTogglePressed = false;
+        sidebarPointerPressed = false;
         shelfExpandedAll[shelf] = !shelfExpandedAll[shelf];
         syncShelfLimits({ user: true });
         decorateNeeds();
@@ -5282,7 +5349,7 @@
   const finishShelfTogglePointer = () => {
     if (!shelfTogglePressed) return;
     shelfTogglePressed = false;
-    later(0, () => { if (!disposed && !paused && !shelfTogglePressed) syncShelfLimits(); });
+    later(0, () => { if (!disposed && !paused && !shelfTogglePressed && !fitTogglePressed && !sidebarPointerPressed) syncShelfLimits(); });
   };
   listen(W, "pointerup", finishShelfTogglePointer, true);
   listen(W, "pointercancel", finishShelfTogglePointer, true);
@@ -5330,7 +5397,11 @@
     if (resume) scheduleShelfSync();
   }, { passive: true });
   function syncShelfLimits(opts = {}) {
-    if (paused || disposed || shelfTogglePressed) return;
+    if (paused || disposed || shelfTogglePressed || fitTogglePressed || sidebarPointerPressed) {
+      if (shelfTogglePressed || fitTogglePressed || sidebarPointerPressed) shelfSyncDeferred = true;
+      return;
+    }
+    shelfSyncDeferred = false;
     const now = Date.now();
     const anyOpenTime = Object.entries(SHELF_LIMITS).some(([shelf, cfg]) => {
       if (!isShelfTimeRule(settings[cfg.key])) return false;
@@ -5549,9 +5620,13 @@
   });
   const fitExpanded = { pinned: false, active: false, older: false, working: false, snoozed: false, settled: false };
   const fitTookShelf = { snoozed: false, settled: false };
-  const fitState = Object.fromEntries(FIT_SECTIONS.map((id) => [id, { toggleNode: null, hasExtraHidden: false, rows: [] }]));
+  const fitState = Object.fromEntries(FIT_SECTIONS.map((id) => [id, { toggleNode: null, hasExtraHidden: false, rows: [], lastAnchorEl: null, expandAnchorEl: null }]));
   let fitRowHeights = new WeakMap();
+  let fitFoldHeight = 29;
   let fitTogglePressed = false;
+  let sidebarPointerPressed = false;
+  let shelfSyncDeferred = false;
+  let fitSyncDeferred = false;
   let fitSyncRaf = 0;
   let fitSyncUser = false;
   let fitResizeObs = null;
@@ -5562,12 +5637,16 @@
   let fitLastKeys = [];
 
   function resetFitExpandState() {
-    for (const id of FIT_SECTIONS) fitExpanded[id] = false;
+    for (const id of FIT_SECTIONS) {
+      fitExpanded[id] = false;
+      fitState[id].expandAnchorEl = null;
+    }
     fitTookShelf.snoozed = false;
     fitTookShelf.settled = false;
   }
   function clearFitHeightCache() {
     fitRowHeights = new WeakMap();
+    fitFoldHeight = 29;
   }
   function detachFitResizeObserver() {
     fitResizeObs?.disconnect();
@@ -5589,6 +5668,8 @@
       }
       st.hasExtraHidden = false;
       st.rows = [];
+      st.lastAnchorEl = null;
+      st.expandAnchorEl = null;
     }
     fitLastList = null;
     fitLastScope = "";
@@ -5619,19 +5700,57 @@
       fitSyncRaf = 0;
       const user = fitSyncUser;
       fitSyncUser = false;
-      if (!disposed && !paused && !fitTogglePressed && !shelfTogglePressed) syncFitSections({ user });
+      if (disposed || paused) return;
+      if (fitTogglePressed || shelfTogglePressed || sidebarPointerPressed) {
+        fitSyncDeferred = true;
+        return;
+      }
+      syncFitSections({ user });
     });
   }
+  const isSidebarInteractiveTarget = (target) => {
+    if (!target || target.nodeType !== 1) return false;
+    if (target.closest?.('li[data-thread-item], li[data-t3x^="fit-more-"], li[data-t3x^="shelf-more-"], li[data-t3x="older"], [data-testid^="sidebar-"][data-testid$="-shelf-toggle"]')) return true;
+    const list = findFitList();
+    return Boolean(list && list.contains(target));
+  };
+  listen(D, "pointerdown", (e) => {
+    if (disposed || paused) return;
+    if (isSidebarInteractiveTarget(e.target)) sidebarPointerPressed = true;
+  }, true);
+  const finishSidebarPointer = () => {
+    if (!sidebarPointerPressed) return;
+    sidebarPointerPressed = false;
+    later(0, () => {
+      if (disposed || paused || sidebarPointerPressed || fitTogglePressed || shelfTogglePressed) return;
+      if (shelfSyncDeferred) {
+        shelfSyncDeferred = false;
+        syncShelfLimits({ fromFit: true });
+      }
+      if (fitSyncDeferred) {
+        fitSyncDeferred = false;
+        syncFitSections();
+      }
+    });
+  };
+  const clearSidebarPointer = () => {
+    sidebarPointerPressed = false;
+  };
   const finishFitTogglePointer = () => {
     if (!fitTogglePressed) return;
     fitTogglePressed = false;
     later(0, () => {
-      if (!disposed && !paused && !fitTogglePressed && !shelfTogglePressed) {
+      if (!disposed && !paused && !fitTogglePressed && !shelfTogglePressed && !sidebarPointerPressed) {
         syncShelfLimits({ fromFit: true });
         syncFitSections();
       }
     });
   };
+  listen(W, "pointerup", finishSidebarPointer, true);
+  listen(W, "pointercancel", finishSidebarPointer, true);
+  listen(W, "dragstart", clearSidebarPointer, true);
+  listen(W, "dragend", finishSidebarPointer, true);
+  listen(W, "blur", finishSidebarPointer);
   listen(W, "pointerup", finishFitTogglePointer, true);
   listen(W, "pointercancel", finishFitTogglePointer, true);
   listen(W, "resize", () => { if (settings.fitSections) scheduleFitSync(); });
@@ -5684,8 +5803,10 @@
       onpointerdown: () => { fitTogglePressed = true; },
       onclick: () => {
         fitTogglePressed = false;
+        sidebarPointerPressed = false;
         const next = !fitExpanded[secId];
         fitExpanded[secId] = next;
+        fitState[secId].expandAnchorEl = next ? fitState[secId].lastAnchorEl : null;
         let touchedShelf = false;
         if (secId === "snoozed" || secId === "settled") {
           if (next && fitState[secId].hasExtraHidden) {
@@ -5718,7 +5839,11 @@
     return h + mt + mb + rowGap;
   }
   function syncFitSections(opts = {}) {
-    if (paused || disposed || fitTogglePressed || shelfTogglePressed) return;
+    if (paused || disposed || fitTogglePressed || shelfTogglePressed || sidebarPointerPressed) {
+      if (fitTogglePressed || shelfTogglePressed || sidebarPointerPressed) fitSyncDeferred = true;
+      return;
+    }
+    fitSyncDeferred = false;
     if (!settings.fitSections) {
       resetFitExpandState();
       clearFitDom();
@@ -5755,25 +5880,27 @@
     const workExpanded = findShelfToggle("working")?.getAttribute("aria-expanded") !== "false";
     const snoozeExpanded = findShelfToggle("snoozed")?.getAttribute("aria-expanded") === "true";
     const settleExpanded = findShelfToggle("settled")?.getAttribute("aria-expanded") === "true";
-    if (!workExpanded) fitExpanded.working = false;
-    if (!snoozeExpanded) { fitExpanded.snoozed = false; fitTookShelf.snoozed = false; }
-    if (!settleExpanded) { fitExpanded.settled = false; fitTookShelf.settled = false; }
+    if (!workExpanded) { fitExpanded.working = false; fitState.working.expandAnchorEl = null; }
+    if (!snoozeExpanded) { fitExpanded.snoozed = false; fitTookShelf.snoozed = false; fitState.snoozed.expandAnchorEl = null; }
+    if (!settleExpanded) { fitExpanded.settled = false; fitTookShelf.settled = false; fitState.settled.expandAnchorEl = null; }
 
     const rawRows = { pinned: [], active: [], older: [], working: [], snoozed: [], settled: [] };
     const extraHidden = { snoozed: 0, settled: 0 };
     const shelfToggleH = { snoozed: 0, settled: 0 };
+    let settledNativeMoreH = 0;
     let shelfHeaderCount = 0;
     let olderHeaderVisible = false;
     let zone = "top";
     for (const li of list.children) {
       const own = li.getAttribute(OWN);
       if (own?.startsWith("fit-more-")) continue;
-      if (own === "shelf-more-snoozed") {
-        if (!li.hidden) shelfToggleH.snoozed = fitElementHeight(li, rowGap, false) || 29;
-        continue;
-      }
-      if (own === "shelf-more-settled") {
-        if (!li.hidden) shelfToggleH.settled = fitElementHeight(li, rowGap, false) || 29;
+      if (own === "shelf-more-snoozed" || own === "shelf-more-settled") {
+        const key = own === "shelf-more-snoozed" ? "snoozed" : "settled";
+        if (!li.hidden) {
+          const sh = fitElementHeight(li, rowGap, false);
+          if (sh > 0) fitRowHeights.set(li, sh);
+          shelfToggleH[key] = sh || fitRowHeights.get(li) || 29;
+        }
         continue;
       }
       const tid = li.getAttribute("data-testid") || "";
@@ -5859,8 +5986,10 @@
       }
       // Draft rows, project-folder headers, native settled:more (when visible), or any other chrome <li>.
       if (li.querySelector('button[data-sidebar-row="settled:more"]')) {
-        if (!list.hasAttribute("data-t3x-settled-folded") && !list.hasAttribute("data-t3x-fit-hide-settled-more")) {
-          chromeH += fitElementHeight(li, rowGap, false);
+        if (!list.hasAttribute("data-t3x-settled-folded")) {
+          const mh = fitElementHeight(li, rowGap, false);
+          if (mh > 0) fitRowHeights.set(li, mh);
+          settledNativeMoreH = mh || fitRowHeights.get(li) || 29;
         }
         continue;
       }
@@ -5923,22 +6052,27 @@
         protected: shelfRowProtected(li),
       }));
       const isShelf = id === "snoozed" || id === "settled";
+      const anchorEl = fitExpanded[id] ? fitState[id].expandAnchorEl : null;
+      const anchorIndex = anchorEl ? rows.indexOf(anchorEl) : -1;
       sectionsInput.push({
         id,
         items,
         expanded: fitExpanded[id],
+        anchorIndex,
         extraHidden: isShelf ? extraHidden[id] : 0,
         shelfToggleH: isShelf ? shelfToggleH[id] : 0,
+        nativeMoreH: id === "settled" ? settledNativeMoreH : 0,
         tookShelf: isShelf && fitTookShelf[id],
         userExpandedShelf: isShelf && shelfExpandedAll[id] && !fitExpanded[id],
       });
     }
 
-    let foldHeight = 29;
+    let foldHeight = fitFoldHeight;
     for (const id of FIT_SECTIONS) {
       const n = fitState[id].toggleNode;
       if (n && n.isConnected && !n.hidden && n.offsetHeight > 0) {
         foldHeight = fitElementHeight(n, rowGap, false);
+        fitFoldHeight = foldHeight;
         break;
       }
     }
@@ -5969,6 +6103,7 @@
       if (sp.hideNativeMore) hideSettledMore = true;
 
       if (!sp.showToggle) {
+        st.lastAnchorEl = null;
         if (st.toggleNode) {
           const hadFocus = st.toggleNode.contains(D.activeElement);
           st.toggleNode.hidden = true;
@@ -5980,6 +6115,7 @@
         const node = st.toggleNode;
         const hadFocus = node.contains(D.activeElement);
         const anchor = sp.toggleAfterIndex >= 0 ? rows[sp.toggleAfterIndex] : null;
+        if (sp.toggleMode === "more") st.lastAnchorEl = anchor;
         if (anchor && (node.parentElement !== list || node.previousElementSibling !== anchor)) {
           anchor.after(node);
           if (hadFocus) node.firstElementChild?.focus({ preventScroll: true });
@@ -6022,7 +6158,14 @@
     if (hideSettledMore && !list.hasAttribute("data-t3x-fit-hide-settled-more")) {
       list.setAttribute("data-t3x-fit-hide-settled-more", "");
     }
-    if (unfoldedActiveOrOlder && settings.timeGaps && !opts?.fromGaps) decorateGaps();
+    if (unfoldedActiveOrOlder && settings.timeGaps && !opts?.fromGaps) {
+      const tracked = [...rawRows.active, ...rawRows.older];
+      const beforeGaps = tracked.map((li) => li.hasAttribute("data-t3x-gap"));
+      decorateGaps();
+      if (tracked.some((li, i) => li.hasAttribute("data-t3x-gap") !== beforeGaps[i])) {
+        syncFitSections({ ...opts, fromGaps: true });
+      }
+    }
     if (unfoldedAny && settings.needsYou) decorateNeeds();
   }
 

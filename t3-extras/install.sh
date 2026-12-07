@@ -105,6 +105,27 @@ else
   NODE_PATH_ENV="$NODE_BIN_DIR:/usr/bin:/bin:/usr/sbin:/sbin"
 fi
 
+if [[ -z "${T3X_ALLOW_DOWNGRADE:-}" && -d "$HOME_DIR" ]]; then
+  "$NODE" -e '
+    const fs = require("node:fs"), path = require("node:path");
+    const [homeDir, srcDir] = process.argv.slice(1);
+    const reasons = [];
+    try {
+      const live = JSON.parse(fs.readFileSync(path.join(homeDir, "fonts.json"), "utf8"));
+      const src = JSON.parse(fs.readFileSync(path.join(srcDir, "fonts.json"), "utf8"));
+      const lv = Number(live?.listVersion || 0), sv = Number(src?.listVersion || 0);
+      if (lv > sv) reasons.push(`fonts.json listVersion ${sv} < live ${lv}`);
+    } catch {}
+    if (fs.existsSync(path.join(homeDir, "needs.mjs")) && !fs.existsSync(path.join(srcDir, "needs.mjs"))) {
+      reasons.push("needs.mjs is installed live but absent from this checkout");
+    }
+    if (reasons.length) {
+      console.error(`refused: this checkout would downgrade the live install (${reasons.join("; ")}). Install from the active live add-ons branch or set T3X_ALLOW_DOWNGRADE=1.`);
+      process.exit(1);
+    }
+  ' "$HOME_DIR" "$SRC"
+fi
+
 mkdir -p "$HOME_DIR/public" "$HOME_DIR/fonts" "$LAUNCH_DIR"
 chmod 700 "$HOME_DIR"
 

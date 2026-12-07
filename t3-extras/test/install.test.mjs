@@ -62,6 +62,22 @@ test("a test-root install signs the served files and keeps the given node path",
   assert.equal(JSON.parse(fs.readFileSync(path.join(home, "loader-key.json"), "utf8")).spki, "AAAA");
 });
 
+test("refuses to silently downgrade a newer fonts.json listVersion unless T3X_ALLOW_DOWNGRADE=1", () => {
+  const root = fs.mkdtempSync(path.join(scratch, "downgrade-"));
+  const home = path.join(root, ".local/share/t3-extras");
+  fs.mkdirSync(path.join(home, "fonts"), { recursive: true });
+  const higher = { listVersion: Number(manifest.listVersion || 0) + 1, files: [], families: [] };
+  fs.writeFileSync(path.join(home, "fonts.json"), `${JSON.stringify(higher)}\n`);
+  fs.writeFileSync(path.join(home, "fonts", "newer-font.woff2"), "keep");
+  const blocked = run(root);
+  assert.notEqual(blocked.status, 0);
+  assert.match(blocked.stderr, /downgrade/);
+  assert.equal(fs.existsSync(path.join(home, "fonts", "newer-font.woff2")), true, "blocked install leaves existing font files untouched");
+  const forced = run(root, { T3X_ALLOW_DOWNGRADE: "1" });
+  assert.equal(forced.status, 0, forced.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, "fonts.json"), "utf8")).listVersion, manifest.listVersion);
+});
+
 // Install rehearsal for list 5 (6 Dec 2026): an EMPTY test root and a populated T3X_FONTS_DIR (plain test mode skips
 // the font copy, so it would prove nothing). After install.sh's own cleanup step, every installed font and licence
 // is exactly fonts.json's list, each matching its sha256, every Google family resolves its font and licence, and

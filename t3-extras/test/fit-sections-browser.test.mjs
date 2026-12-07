@@ -181,6 +181,11 @@ window.__FIT__ = (() => {
     btn.type = "button";
     btn.className = "row-btn";
     btn.textContent = title;
+    btn.addEventListener("click", () => {
+      state.routeId = id;
+      for (const el of ul.querySelectorAll('[aria-current="page"]')) el.removeAttribute("aria-current");
+      row.setAttribute("aria-current", "page");
+    });
     row.appendChild(btn);
     const meta = document.createElement("span");
     meta.className = "group/sidebar-status-slot relative ml-auto";
@@ -471,12 +476,80 @@ test("dynamic auto-fit sections (Option A): viewport fit, resize, Working priori
     s = await snap();
     assert.ok(s.activeVis.includes("a1"), "first Active row stays visible");
     assert.ok(s.activeVis.includes("a10"), "open route thread a10 stays visible even below cut");
+    const a10PrevBefore = s.fitActive.prev;
     await ev(`document.querySelector('li[data-thread-item="env-1:a1"] button').focus(); 1`);
     await frames();
     await realClick('[data-t3x-fit-toggle="active"]', 140);
     s = await snap();
     assert.equal(s.activeVis.length, 14, "holding pointer on N more while a1 has focus still expands cleanly");
+    assert.equal(s.fitActive?.prev, a10PrevBefore, "expanding while a10 is open keeps Show fewer anchored after the exact same row");
     await realClick('[data-t3x-fit-toggle="active"]');
+
+    // 5b. Thread click stability: pressing & holding (140ms) then clicking ANY visible thread row
+    // (including last visible row above "N more" in Active/Working and rows inside expanded Settled/Active)
+    // must shift ZERO rows mid-press or post-click and must always navigate to the exact clicked thread!
+    const measureVisibleRects = () => ev(`(() => {
+      const out = {};
+      for (const li of document.querySelectorAll('li[data-thread-item], li[data-t3x^="fit-more-"]')) {
+        if (!li.checkVisibility()) continue;
+        const key = li.getAttribute("data-thread-item")?.slice(6) ?? li.getAttribute("data-t3x");
+        out[key] = Math.round(li.getBoundingClientRect().top);
+      }
+      return out;
+    })()`);
+    const clickRowAndAssertZeroShift = async (threadId, label) => {
+      const sel = `li[data-thread-item="env-1:${threadId}"] button.row-btn`;
+      const before = await measureVisibleRects();
+      assert.ok(threadId in before, `${label}: ${threadId} must be visible before click`);
+      const pos = await ev(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); el.scrollIntoView({ block: "nearest" }); const b = el.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+      await frames();
+      const beforeScrolled = await measureVisibleRects();
+      await mouse("mouseMoved", pos.x, pos.y);
+      await frames();
+      await mouse("mousePressed", pos.x, pos.y);
+      await new Promise((r) => setTimeout(r, 140)); // longer than multiple rAF + setTimeout(0) ticks!
+      const during = await measureVisibleRects();
+      assert.deepEqual(during, beforeScrolled, `${label}: zero rows shift during mousedown hold on ${threadId}`);
+      await mouse("mouseReleased", pos.x, pos.y);
+      await settle();
+      assert.equal(await ev(`window.__FIT__.state.routeId`), threadId, `${label}: click lands on ${threadId}`);
+      const after = await measureVisibleRects();
+      assert.deepEqual(after, beforeScrolled, `${label}: zero rows shift after click on ${threadId}`);
+    };
+    await ev(`Object.assign(window.__FIT__.state, { working: 6, active: 12, snoozedOpen: true, settledOpen: true, routeId: "a1" }); document.getElementById("vp").style.height = "660px"; window.__FIT__.render(); 1`);
+    await settle();
+    s = await snap();
+    const lastActive = s.activeVis[s.activeVis.length - 1];
+    const lastWorking = s.workingVis[s.workingVis.length - 1];
+    assert.ok(s.activeVis.length >= 2 && s.activeVis.length < 12 && s.workingVis.length >= 3 && s.workingVis.length < 6, `folded Active (${s.activeVis.length}/12) and Working (${s.workingVis.length}/6) have multiple visible rows`);
+    await clickRowAndAssertZeroShift(lastActive, "last visible Active row above N more");
+    await clickRowAndAssertZeroShift("p2", "Pinned row");
+    await clickRowAndAssertZeroShift(lastWorking, "last visible Working row above N more");
+    await clickRowAndAssertZeroShift("w1", "first Working row");
+    await clickRowAndAssertZeroShift("sn1", "Snoozed row");
+    await clickRowAndAssertZeroShift("st1", "Settled row");
+    await clickRowAndAssertZeroShift("a1", "first Active row");
+    // Expand Settled and click a deep row (st6): must NOT fold rows in Active above or yank st6 under the cursor!
+    await realClick('[data-t3x-fit-toggle="settled"]');
+    await clickRowAndAssertZeroShift("st6", "deep row inside expanded Settled");
+    await ev(`document.querySelector('[data-t3x-fit-toggle="settled"]').scrollIntoView({ block: "nearest" }); 1`);
+    await frames();
+    await realClick('[data-t3x-fit-toggle="settled"]');
+    // Navigate back to a1 (clears below-cut st6 protection), then expand Active and click deep row (a8) and anchor row!
+    await ev(`document.querySelector('li[data-thread-item="env-1:a1"] button.row-btn').scrollIntoView({ block: "nearest" }); 1`);
+    await frames();
+    await realClick('li[data-thread-item="env-1:a1"] button.row-btn', 140);
+    assert.equal(await ev(`window.__FIT__.state.routeId`), "a1");
+    await ev(`document.querySelector('[data-t3x-fit-toggle="active"]').scrollIntoView({ block: "nearest" }); 1`);
+    await frames();
+    await realClick('[data-t3x-fit-toggle="active"]');
+    await clickRowAndAssertZeroShift("a8", "deep row inside expanded Active");
+    await clickRowAndAssertZeroShift(lastActive, "row at anchor inside expanded Active");
+    await ev(`document.querySelector('[data-t3x-fit-toggle="active"]').scrollIntoView({ block: "nearest" }); 1`);
+    await frames();
+    await realClick('[data-t3x-fit-toggle="active"]');
+    await ev(`document.getElementById("vp").style.height = "520px"; Object.assign(window.__FIT__.state, { working: 3, active: 14, snoozedOpen: false, settledOpen: true, routeId: "a1" }); window.__FIT__.render(); 1`);
+    await settle();
 
     // 6. Heavy Working (6 Working, 10 Open, Snoozed open):
     // First at tight 520px (all 5 sections open) -> every section keeps >=1 row with zero overflow;
