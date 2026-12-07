@@ -62,7 +62,8 @@ export function createNeeds(opts = {}) {
   let lastStats = null;
 
   // Persisted live observations & off-thread fingerprints (hashes & IDs only, never user text)
-  let persisted = { lastSeq: null, liveCardMap: {}, finalWrites: {}, actionSeqs: {}, threadSv: {}, cleanFps: {} };
+  const NEEDS_PARSER_VERSION = 2; // bump when parseNeedsFooter recognizes new footer formats so stale cleanFps re-evaluate once
+  let persisted = { parserVersion: NEEDS_PARSER_VERSION, lastSeq: null, liveCardMap: {}, finalWrites: {}, actionSeqs: {}, threadSv: {}, cleanFps: {} };
   let persistedDirty = false;
   let lastSaveAt = 0;
 
@@ -91,14 +92,17 @@ export function createNeeds(opts = {}) {
             }
           }
         }
+        const sameParser = raw.parserVersion === NEEDS_PARSER_VERSION;
         persisted = {
+          parserVersion: NEEDS_PARSER_VERSION,
           lastSeq: Number.isInteger(raw.lastSeq) ? raw.lastSeq : null,
           liveCardMap: trimLiveCardMap(expandedLive, 4000),
           finalWrites: raw.finalWrites && typeof raw.finalWrites === "object" ? trimMapObj(raw.finalWrites, 8000) : {},
           actionSeqs: raw.actionSeqs && typeof raw.actionSeqs === "object" ? trimMapObj(raw.actionSeqs, 8000) : {},
           threadSv: raw.threadSv && typeof raw.threadSv === "object" ? trimMapObj(raw.threadSv, 8000) : {},
-          cleanFps: raw.cleanFps && typeof raw.cleanFps === "object" ? trimMapObj(raw.cleanFps, 3000) : {},
+          cleanFps: sameParser && raw.cleanFps && typeof raw.cleanFps === "object" ? trimMapObj(raw.cleanFps, 3000) : {},
         };
+        if (!sameParser) persistedDirty = true;
         // Seed in-memory fingerprints from known-OFF threads so cold restarts skip unchanged old threads
         for (const [tid, fp] of Object.entries(persisted.cleanFps)) {
           if (typeof fp === "string") fingerprints[tid] = fp;
