@@ -432,11 +432,9 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
       assert.equal(tightGeo.capContent, '""');
       assert.ok(tightGeo.capTopOffset >= 0, `32px tight cap clipped at top: ${tightGeo.capTopOffset}`);
       assert.ok(tightGeo.capBottomMargin >= 10, `32px tight cap bottom margin too small: ${tightGeo.capBottomMargin}`);
-      assert.equal(tightGeo.zzzContent, '""', 'snoozed slim icon row must paint still zzz ::after');
-      assert.ok(tightGeo.zzzTopOffset >= 1, `32px tight zzz clipped at top: ${tightGeo.zzzTopOffset}`);
-      assert.ok(tightGeo.zzzTitleGap >= 0.5, `32px tight zzz touched title: gap=${tightGeo.zzzTitleGap}`);
-      assert.equal(tightGeo.icoOpacity, '0.4');
-      assert.equal(tightGeo.icoFilter, 'grayscale(1)');
+      assert.equal(tightGeo.zzzContent, 'none', 'snoozed slim icon row must NOT paint tiny zzz ::after');
+      assert.equal(tightGeo.icoOpacity, '0.86');
+      assert.equal(tightGeo.icoFilter, 'none');
       assert.equal(tightGeo.workBefore, 'none', 'Working row must not receive nightcap or checkmark');
       assert.equal(tightGeo.normalBefore, 'none', 'Active row must not receive nightcap or checkmark');
       assert.equal(tightGeo.normalBgImg, 'none');
@@ -467,14 +465,14 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
       assert.equal(outlineGeo.activeIcoOpacity, '1', 'active snoozed row restores full-color icon');
       assert.equal(outlineGeo.activeIcoFilter, 'none');
 
-      // Snoozed idle multi-select keeps exact 0.4 / grayscale(1) icon dimming; real hover & focus restore full color
+      // Snoozed idle multi-select keeps clear full-color icon dimming (0.86 / none); real hover & focus restore 1.0
       const snMulti = await ev(`(() => {
         const ico = document.querySelector('#sn-multi .size-4');
         const cs = getComputedStyle(ico);
         return { opacity: cs.opacity, filter: cs.filter };
       })()`);
-      assert.equal(snMulti.opacity, '0.4');
-      assert.equal(snMulti.filter, 'grayscale(1)');
+      assert.equal(snMulti.opacity, '0.86');
+      assert.equal(snMulti.filter, 'none');
       await ev(`document.getElementById('sn-rest').focus(); 1`);
       await settleTransitions('#sn-rest .size-4');
       const snFocus = await ev(`(() => {
@@ -672,10 +670,10 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
       await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 390, y: 880 });
       await frames();
 
-      // 1. Snoozed nightcap paints indigo + cream pixels above #sn-rest's project icon
+      // 1. Crooked Christmas Santa hat paints crimson red + white cuff/pom pixels above #sn-rest's project icon (no zzz)
       const snBox = await ev(`(() => {
         const w = document.querySelector('#sn-rest > div > span:first-child').getBoundingClientRect();
-        return { x: Math.floor(w.x - 4), y: Math.floor(w.y - 9), w: 26, h: 22 };
+        return { x: Math.floor(w.x - 5), y: Math.floor(w.y - 8), w: 24, h: 20 };
       })()`);
       const snOnShot = await send('Page.captureScreenshot', { format: 'png', clip: { x: snBox.x, y: snBox.y, width: snBox.w, height: snBox.h, scale: 1 } });
       await ev(`document.documentElement.removeAttribute('data-t3x-snoozed-hat'); 1`);
@@ -685,44 +683,18 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
       await settleTransitions('#sn-rest .size-4');
       const snOn = decodePng(Buffer.from(snOnShot.result.data, 'base64'));
       const snOff = decodePng(Buffer.from(snOffShot.result.data, 'base64'));
-      let capChanged = 0, indigoPx = 0, creamPx = 0;
+      let capChanged = 0, crimsonPx = 0, whitePx = 0;
       for (let y = 0; y < snOn.height; y++) {
         for (let x = 0; x < snOn.width; x++) {
           const p1 = snOn.pixel(x, y), p2 = snOff.pixel(x, y);
           if (maxDiff(p1, p2) >= 25) capChanged++;
-          if (p1[2] > p1[0] + 25 && p1[2] > 90 && p1[0] < 110) indigoPx++;
-          if (p1[0] > 180 && p1[1] > 170 && p1[2] > 140) creamPx++;
+          if (p1[0] > p1[1] + 50 && p1[0] > p1[2] + 50 && p1[0] > 140) crimsonPx++;
+          if (p1[0] > 200 && p1[1] > 200 && p1[2] > 200) whitePx++;
         }
       }
-      assert.ok(capChanged >= 40, `nightcap artwork did not paint enough pixels (${capChanged})`);
-      assert.ok(indigoPx >= 15, `nightcap missing twilight-indigo pixels (${indigoPx})`);
-      assert.ok(creamPx >= 15, `nightcap missing warm-cream stripe/cuff/pom pixels (${creamPx})`);
-
-      // 1b. Snoozed zzz ::after paints distinct ascending Z pixels in the upper-right pocket above the cap's tail
-      const zzzBox = await ev(`(() => {
-        const w = document.querySelector('#sn-rest > div > span:first-child').getBoundingClientRect();
-        return { x: Math.floor(w.x + 14), y: Math.floor(w.y - 7), w: 12, h: 11 };
-      })()`);
-      const zzzOnShot = await send('Page.captureScreenshot', { format: 'png', clip: { x: zzzBox.x, y: zzzBox.y, width: zzzBox.w, height: zzzBox.h, scale: 1 } });
-      await ev(`(() => {
-        let s = document.getElementById('sn-hide-zzz');
-        if (!s) { s = document.createElement('style'); s.id = 'sn-hide-zzz'; document.head.appendChild(s); }
-        s.textContent = '#sn-rest > div > span::after { display: none !important; }';
-        return 1;
-      })()`);
-      await frames();
-      const zzzOffShot = await send('Page.captureScreenshot', { format: 'png', clip: { x: zzzBox.x, y: zzzBox.y, width: zzzBox.w, height: zzzBox.h, scale: 1 } });
-      await ev(`document.getElementById('sn-hide-zzz').textContent = ''; 1`);
-      await frames();
-      const zzzOn = decodePng(Buffer.from(zzzOnShot.result.data, 'base64'));
-      const zzzOff = decodePng(Buffer.from(zzzOffShot.result.data, 'base64'));
-      let zzzChanged = 0;
-      for (let y = 0; y < zzzOn.height; y++) {
-        for (let x = 0; x < zzzOn.width; x++) {
-          if (maxDiff(zzzOn.pixel(x, y), zzzOff.pixel(x, y)) >= 35) zzzChanged++;
-        }
-      }
-      assert.ok(zzzChanged >= 20, `snoozed zzz artwork did not paint enough pixels (${zzzChanged})`);
+      assert.ok(capChanged >= 35, `Christmas hat artwork did not paint enough pixels (${capChanged})`);
+      assert.ok(crimsonPx >= 12, `Christmas hat missing Santa crimson pixels (${crimsonPx})`);
+      assert.ok(whitePx >= 12, `Christmas hat missing white fur cuff/pom pixels (${whitePx})`);
 
       // 2. Settled rest check-circle paints --t3x-done-ink pixels inside #sd-rest's 16x16 icon slot (while .size-4 has opacity: 0)
       const sdBox = await ev(`(() => {
@@ -987,8 +959,8 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
       })()`);
       assert.equal(panelInfo.snIdx, panelInfo.wkIdx + 1, 'Nightcaps switch must sit right below Stronger section headers');
       assert.equal(panelInfo.sdIdx, panelInfo.snIdx + 1, 'Checkmarks switch must sit right below Nightcaps switch');
-      assert.match(panelInfo.snText, /Nightcaps on snoozed threads/);
-      assert.match(panelInfo.snText, /A little striped nightcap and tiny zzz on each snoozed thread's icon; titles stay untouched\./);
+      assert.match(panelInfo.snText, /Christmas hats on snoozed threads/);
+      assert.match(panelInfo.snText, /A crooked Santa hat with holly on each snoozed thread's icon; keeps the project icon visible\./);
       assert.match(panelInfo.sdText, /Checkmarks on settled threads/);
       assert.match(panelInfo.sdText, /A green done section with solid checkmarks and a soft sage tint; hover reveals the project icon with a corner check\./);
       assert.equal(panelInfo.snChecked, 'true');

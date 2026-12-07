@@ -109,6 +109,7 @@ let needsCatchupTimer = null;
 function needsTick() {
   if (needsCatchupTimer) { clearTimeout(needsCatchupTimer); needsCatchupTimer = null; }
   needsTicking ??= loadNeeds().then((api) => (api ? api.tick() : null)).then((snap) => {
+    if (snap?.threads && typeof snap.threads === "object") latestNeedsThreads = snap.threads;
     if (snap?.stats?.partial && Date.now() - needsAskedAt < ACTIVE_FOR_MS && !needsCatchupTimer) {
       needsCatchupTimer = setTimeout(() => {
         needsCatchupTimer = null;
@@ -128,6 +129,43 @@ function needsSnapshot() {
 setInterval(() => {
   if (Date.now() - needsAskedAt < ACTIVE_FOR_MS) needsTick();
 }, NEEDS_EVERY_MS).unref();
+
+// ---------- 4-state sidebar settle status: loaded when settle.mjs sits beside this file ----------
+const SETTLE_EVERY_MS = Number(process.env.T3X_SETTLE_EVERY_MS || 10_000);
+let settleAskedAt = 0;
+let settleTicking = null;
+let settleLoad = null;
+let latestNeedsThreads = null;
+function loadSettle() {
+  if (!settleLoad) {
+    settleLoad = (async () => {
+      const file = path.join(DIR, "settle.mjs");
+      if (!fs.existsSync(file)) return null;
+      const mod = await import(pathToFileURL(file).href);
+      return mod.createSettle({
+        log,
+        home: process.env.T3X_HOME || undefined,
+        statev2: process.env.T3X_STATEV2 || undefined,
+        holdsFile: process.env.T3X_READ_HOLDS || path.join(DIR, "read-holds.json"),
+        statusFile: process.env.T3X_SETTLE_STATUS || path.join(DIR, "settle-status.json"),
+        getNeedsThreads: () => latestNeedsThreads,
+      });
+    })();
+  }
+  return settleLoad;
+}
+function settleTick() {
+  settleTicking ??= loadSettle().then((api) => (api ? api.tick() : null)).catch(() => {}).finally(() => {
+    settleTicking = null;
+  });
+  return settleTicking;
+}
+function settleSnapshot() {
+  return loadSettle().then((api) => (api ? api.snapshot() : { ok: false, asOf: null, error: "missing", threads: {} }));
+}
+setInterval(() => {
+  if (Date.now() - settleAskedAt < ACTIVE_FOR_MS) settleTick();
+}, SETTLE_EVERY_MS).unref();
 
 const USAGE_EVERY_MS = Number(process.env.T3X_USAGE_EVERY_MS || 180_000); // Codex is read every 3 min while T3 polls
 const FRESH_FLOOR_MS = Number(process.env.T3X_FRESH_FLOOR_MS || 30_000); // a popover may ask for a fresh read, at most every 30 s
@@ -761,11 +799,34 @@ export function handler(req, res) {
     const first = needsAskedAt === 0;
     needsAskedAt = Date.now();
     const answer = () => needsSnapshot().then((snap) => {
+      if (snap?.threads && typeof snap.threads === "object") latestNeedsThreads = snap.threads;
       if (!res.headersSent) send(res, 200, JSON.stringify(snap), { ...cors, "Content-Type": "application/json" });
     }, () => {
       if (!res.headersSent) send(res, 200, JSON.stringify({ ok: false, asOf: null, error: "read", threads: {} }), { ...cors, "Content-Type": "application/json" });
     });
     return first ? Promise.race([needsTick(), new Promise((r) => setTimeout(r, 2_500))]).then(answer, answer) : answer();
+  }
+  if (p === "/settle") {
+    const first = settleAskedAt === 0;
+    settleAskedAt = Date.now();
+    const answer = () => settleSnapshot().then((snap) => {
+      if (!res.headersSent) send(res, 200, JSON.stringify(snap), { ...cors, "Content-Type": "application/json" });
+    }, () => {
+      if (!res.headersSent) send(res, 200, JSON.stringify({ ok: false, asOf: null, error: "read", threads: {} }), { ...cors, "Content-Type": "application/json" });
+    });
+    return first ? Promise.race([settleTick(), new Promise((r) => setTimeout(r, 2_500))]).then(answer, answer) : answer();
+  }
+  if (p === "/read-hold") {
+    const q = url.searchParams;
+    return loadSettle().then((api) => {
+      if (!api) return send(res, 503, JSON.stringify({ ok: false, error: "missing" }), { ...cors, "Content-Type": "application/json" });
+      const out = api.applyHold({
+        threadId: q.get("thread"),
+        action: q.get("action"),
+        replyId: q.get("reply") || null,
+      });
+      return send(res, out.ok ? 200 : 400, JSON.stringify(out), { ...cors, "Content-Type": "application/json" });
+    }, () => send(res, 500, JSON.stringify({ ok: false, error: "read" }), { ...cors, "Content-Type": "application/json" }));
   }
   if (p === "/font-catalog") return send(res, 200, FONT_CATALOG, { ...cors, "Content-Type": "application/json" });
   if (p === "/font-about") return send(res, 200, FONT_ABOUT, { ...cors, "Content-Type": "application/json" });

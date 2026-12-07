@@ -9,6 +9,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { parseLeanFooterLines } from "./settle-core.mjs";
 
 const INF = Infinity;
 const KIND = Object.freeze({ clear: 0, items: 1, action: 2 });
@@ -1208,7 +1209,7 @@ function parseTableItemsFromLines(lines, startIdx) {
  */
 const CM_HTML_BLOCK_OPEN = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:\s|\/?>|$)/i;
 const CM_RAW_HTML_OPEN = /^ {0,3}<(pre|script|style|textarea)(?:[\s>]|$)/i;
-const FOOTER_PRECHECK_RE = /settle-(?:yes|no)|safe[^|\n]{0,16}settle|don['’]t[^|\n]{0,16}settle/i;
+const FOOTER_PRECHECK_RE = /settle-(?:yes|no|read)|safe[^|\n]{0,16}settle|don['’]t[^|\n]{0,16}settle|read\s+first|needs\s+you\s*:/i;
 
 function isAnySepRow(cells) {
   return Boolean(cells && cells.length >= 1 && cells.every((c) => /^:?-{1,}:?$/.test(c.trim())));
@@ -1288,7 +1289,7 @@ function applyDetailsTags(cleanLine, depth) {
 }
 
 export function parseNeedsFooter(text) {
-  if (typeof text !== "string" || !text.includes("|") || !FOOTER_PRECHECK_RE.test(text)) {
+  if (typeof text !== "string" || !FOOTER_PRECHECK_RE.test(text)) {
     return { kind: "none", n: 0, topics: [], more: 0 };
   }
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
@@ -1421,11 +1422,27 @@ export function parseNeedsFooter(text) {
   }
   if (lastHr < 0) return { kind: "none", n: 0, topics: [], more: 0 };
 
-  // Find the first non-blank line after the last top-level HR; it must begin the 3-column verdict plan table.
+  // Find the first non-blank line after the last top-level HR; match either the Zero-Cruft lean
+  // 3-line footer (`- **Status:**` / `- **Needs you:**`) OR the legacy 3-column verdict plan table.
   let idx = lastHr + 1;
   while (idx < lines.length && !lines[idx].trim()) idx++;
-  if (idx + 1 >= lines.length) return { kind: "none", n: 0, topics: [], more: 0 };
-  if (isIndentedCodeLine(lines[idx]) || isIndentedCodeLine(lines[idx + 1])) {
+  if (idx >= lines.length) return { kind: "none", n: 0, topics: [], more: 0 };
+  if (isIndentedCodeLine(lines[idx])) {
+    return { kind: "none", n: 0, topics: [], more: 0 };
+  }
+
+  const lean = parseLeanFooterLines(lines, idx);
+  if (lean) {
+    if (lean.needsCount === 0) return { kind: "clear", n: 0, topics: [], more: 0 };
+    return {
+      kind: "items",
+      n: lean.needsCount,
+      topics: lean.needsItems.slice(0, 5),
+      more: Math.max(0, lean.needsCount - 5),
+    };
+  }
+
+  if (idx + 1 >= lines.length || isIndentedCodeLine(lines[idx + 1])) {
     return { kind: "none", n: 0, topics: [], more: 0 };
   }
 

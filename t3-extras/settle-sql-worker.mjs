@@ -1,0 +1,201 @@
+/**
+ * Read-only SQLite worker for 4-state sidebar thread settle status.
+ * Opens T3's statev2.sqlite strictly read-only (`file:...?mode=ro` + `PRAGMA query_only = ON`),
+ * inspects only unsettled, non-archived, non-deleted top-level threads (~30-80 rows, ~150-250 ms),
+ * and closes immediately before replying. Never writes to T3's database and never returns raw
+ * message bodies or prompts outside the worker.
+ */
+import { parentPort } from "node:worker_threads";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
+import { KEEP_OPEN_RE, parseReplyFooter } from "./settle-core.mjs";
+
+const ACTIVE_RUNS = new Set(["queued", "preparing", "starting", "running", "waiting"]);
+const CHILD_WINDOW_MS = 6 * 60 * 60 * 1000;
+
+function safeJson(raw) {
+  if (typeof raw !== "string" || !raw) return null;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+function isoMs(s) {
+  if (typeof s !== "string" || !s) return null;
+  const ms = Date.parse(s);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function isHousekeeping(p) {
+  return Boolean(p && (p.idleCompaction || p.notification || p.delegatedCompletion));
+}
+
+export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
+  const db = new DatabaseSync(`file:${statev2}?mode=ro`, { readOnly: true, timeout: 1500 });
+  try {
+    db.exec("PRAGMA query_only = ON");
+    const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
+    for (const req of [
+      "orchestration_v2_projection_threads",
+      "orchestration_v2_projection_messages",
+      "orchestration_v2_projection_runs",
+      "orchestration_v2_projection_runtime_requests",
+      "orchestration_events",
+    ]) {
+      if (!tables.has(req)) return { ok: false, error: "schema", facts: {} };
+    }
+
+    const threadRows = db.prepare(`
+      SELECT thread_id, project_id, updated_at, created_at, payload_json
+      FROM orchestration_v2_projection_threads
+      WHERE deleted_at IS NULL
+        AND archived_at IS NULL
+        AND (NOT json_valid(payload_json) OR json_extract(payload_json, '$.settledAt') IS NULL)
+        AND (NOT json_valid(payload_json) OR json_extract(payload_json, '$.lineage.parentThreadId') IS NULL)
+        AND (NOT json_valid(payload_json) OR IFNULL(json_extract(payload_json, '$.lineage.relationshipToParent'), '') != 'subagent')
+      ORDER BY updated_at DESC
+      LIMIT 300
+    `).all();
+
+    const stmtMsgs = db.prepare(`
+      SELECT message_id, role, created_at, payload_json
+      FROM orchestration_v2_projection_messages
+      WHERE thread_id = ? AND streaming = 0
+      ORDER BY created_at DESC, message_id DESC
+      LIMIT 25
+    `);
+    const stmtUserKeep = db.prepare(`
+      SELECT json_extract(payload_json, '$.text') AS text
+      FROM orchestration_v2_projection_messages
+      WHERE thread_id = ? AND role = 'user' AND streaming = 0
+        AND json_valid(payload_json)
+        AND COALESCE(json_extract(payload_json, '$.createdBy'), 'user') = 'user'
+    `);
+    const stmtRuns = db.prepare(`
+      SELECT status, ordinal
+      FROM orchestration_v2_projection_runs
+      WHERE thread_id = ?
+      ORDER BY ordinal DESC
+      LIMIT 12
+    `);
+    const stmtPending = db.prepare(`
+      SELECT COUNT(*) AS n
+      FROM orchestration_v2_projection_runtime_requests
+      WHERE thread_id = ? AND status = 'pending'
+    `);
+    const stmtChildActive = db.prepare(`
+      SELECT COUNT(*) AS n
+      FROM orchestration_v2_projection_runs r
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
+      WHERE json_valid(t.payload_json)
+        AND json_extract(t.payload_json, '$.lineage.rootThreadId') = ?
+        AND t.thread_id != ?
+        AND r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+        AND r.requested_at > ?
+    `);
+    const stmtLastVisit = db.prepare(`
+      SELECT occurred_at, json_extract(payload_json, '$.opens.openedAt') AS opened_at
+      FROM orchestration_events
+      WHERE aggregate_kind = 'thread'
+        AND stream_id = ?
+        AND event_type = 'thread.visit-recorded'
+      ORDER BY sequence DESC
+      LIMIT 1
+    `);
+
+    const childCutoffIso = new Date(nowMs - CHILD_WINDOW_MS).toISOString();
+    const facts = {};
+
+    for (const row of threadRows) {
+      const tid = row.thread_id;
+      const p = safeJson(row.payload_json) || {};
+      const snoozedUntilMs = isoMs(p.snoozedUntil);
+      const snoozed = snoozedUntilMs !== null && snoozedUntilMs > nowMs;
+      const settled = Boolean(p.settledAt) || p.settledOverride === "settled";
+      const pinned = isoMs(p.pinnedAt) !== null;
+      const autoSettleDisabled = isoMs(p.autoSettleDisabledAt) !== null;
+      const settledOverride = typeof p.settledOverride === "string" ? p.settledOverride : null;
+
+      // Latest non-housekeeping message
+      let lastMsgRole = null;
+      let lastReplyId = null;
+      let lastReplyAtMs = null;
+      let footer = { format: "none", verdict: null, reason: null, needsItems: [], needsCount: 0 };
+      for (const m of stmtMsgs.all(tid)) {
+        const mp = safeJson(m.payload_json);
+        if (m.role === "user" && isHousekeeping(mp)) continue;
+        lastMsgRole = m.role;
+        lastReplyId = m.message_id || null;
+        lastReplyAtMs = isoMs(m.created_at);
+        if (m.role === "assistant") {
+          footer = parseReplyFooter(mp?.text || "");
+        }
+        break;
+      }
+
+      // Runs & pending cards
+      const runs = stmtRuns.all(tid);
+      const activeRun = runs.some((r) => ACTIVE_RUNS.has(r.status));
+      const latestRunStatus = runs[0]?.status ?? null;
+      const pendingRequestCount = Number(stmtPending.get(tid)?.n) || 0;
+      const activeChildRun = (Number(stmtChildActive.get(tid, tid, childCutoffIso)?.n) || 0) > 0;
+
+      // Real human visit timestamp (from thread.visit-recorded, NEVER polluted by thread.settled!)
+      const vis = stmtLastVisit.get(tid);
+      const openedAtMs = typeof vis?.opened_at === "number" && Number.isFinite(vis.opened_at) ? vis.opened_at : null;
+      const occurredAtMs = isoMs(vis?.occurred_at);
+      const lastHumanVisitAtMs = openedAtMs ?? occurredAtMs ?? null;
+
+      // Did Andy explicitly ask to keep this thread open?
+      let keepOpenAsked = false;
+      for (const u of stmtUserKeep.all(tid)) {
+        if (typeof u.text === "string" && KEEP_OPEN_RE.test(u.text)) {
+          keepOpenAsked = true;
+          break;
+        }
+      }
+
+      facts[tid] = {
+        threadId: tid,
+        projectId: row.project_id || null,
+        pinned,
+        snoozed,
+        settled,
+        settledOverride,
+        autoSettleDisabled,
+        activeRun,
+        activeChildRun,
+        pendingRequestCount,
+        latestRunStatus,
+        lastMsgRole,
+        lastReplyId,
+        lastReplyAtMs,
+        lastHumanVisitAtMs,
+        keepOpenAsked,
+        footer,
+        updatedAtMs: isoMs(p.updatedAt || row.updated_at),
+      };
+    }
+
+    return { ok: true, asOf: nowMs, facts };
+  } catch {
+    return { ok: false, error: "read", facts: {} };
+  } finally {
+    try { db.close(); } catch {}
+  }
+}
+
+if (parentPort) {
+  parentPort.on("message", (msg) => {
+    const { id, statev2, nowMs } = msg || {};
+    try {
+      const res = scanSettleFacts({ statev2, nowMs });
+      parentPort.postMessage({ id, ...res });
+    } catch {
+      parentPort.postMessage({ id, ok: false, error: "worker", facts: {} });
+    }
+  });
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const file = process.argv[2];
+  if (file) console.log(JSON.stringify(scanSettleFacts({ statev2: file }), null, 2));
+}

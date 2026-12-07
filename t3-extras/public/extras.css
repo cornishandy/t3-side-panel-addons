@@ -543,24 +543,22 @@ html[data-t3x-working] [data-testid="sidebar-settled-shelf-toggle"].text-primary
   }
 }
 
-/* ---------- sidebar polish: snoozed nightcap & settled checkmarks ----------
+/* ---------- sidebar polish: snoozed Christmas Santa hat & settled checkmarks ----------
  * Scoped independently via html[data-t3x-snoozed-hat] and html[data-t3x-settled-done].
  * Light mode is Nightly's default <html>; dark mode adds html.dark.
- * - Snoozed rows get a 2-stripe twilight-indigo nightcap perched on the project icon (or
- *   standing alone in iconless / folder rows); titles and wake slots stay untouched.
+ * - Snoozed rows get a crooked Christmas Santa hat with holly perched high on the top-left
+ *   corner of the project icon (no tiny zzz), leaving ~80% of the full-color icon clear;
+ *   titles and wake slots stay untouched.
  * - Settled rows get a quiet slate-sage check-circle and 2.8% neutral recess at rest with
  *   clean upright AA titles, revealing the full-color project icon + corner check over an
  *   opaque state-matched halo on hover/focus/active and yielding cleanly on multi-select. */
 
 html[data-t3x-snoozed-hat] {
-  --t3x-nightcap-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 26'%3E%3Cdefs%3E%3CclipPath id='c'%3E%3Cpath d='M4.4 16.5C5.0 9.4 9.3 3.3 15.9 3.1C21.8 2.9 25.5 7.6 27.2 18.4L24.1 19.2C22.7 14.3 21.1 11.4 18.4 9.8C19.6 11.8 19.9 13.9 19.6 16.5Z'/%3E%3C/clipPath%3E%3C/defs%3E%3Cg transform='rotate(-7 16 14)'%3E%3Cpath d='M4.4 16.5C5.0 9.4 9.3 3.3 15.9 3.1C21.8 2.9 25.5 7.6 27.2 18.4L24.1 19.2C22.7 14.3 21.1 11.4 18.4 9.8C19.6 11.8 19.9 13.9 19.6 16.5Z' fill='%23435496'/%3E%3Cg clip-path='url(%23c)'%3E%3Cpath d='M3.2 11.8Q12.2 9.4 21.2 15.4' fill='none' stroke='%23f6ecd3' stroke-width='3.3' stroke-linecap='round'/%3E%3Cpath d='M9.2 4.4Q17.8 3.6 26.2 14.0' fill='none' stroke='%23f6ecd3' stroke-width='3.2' stroke-linecap='round'/%3E%3Cpath d='M15.4 8.3C17.6 8.9 19.1 10.3 19.8 12.6' fill='none' stroke='%23232d59' stroke-width='1.5' stroke-linecap='round' opacity='.8'/%3E%3C/g%3E%3Cpath d='M4.4 16.5C5.0 9.4 9.3 3.3 15.9 3.1C21.8 2.9 25.5 7.6 27.2 18.4L24.1 19.2C22.7 14.3 21.1 11.4 18.4 9.8C19.6 11.8 19.9 13.9 19.6 16.5Z' fill='none' stroke='%23222c56' stroke-width='1.05' stroke-linejoin='round'/%3E%3Crect x='2.4' y='15.6' width='18.8' height='4.7' rx='2.2' fill='%23f7eed6' stroke='%23293460' stroke-width='1.05'/%3E%3Ccircle cx='26.2' cy='20.8' r='3.5' fill='%23fbf4e2' stroke='%23293460' stroke-width='1.05'/%3E%3Ccircle cx='25.3' cy='19.8' r='1.1' fill='%23ffffff' opacity='.85'/%3E%3C/g%3E%3C/svg%3E");
-  --t3x-zzz-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 12'%3E%3Cpath d='M1.3 8.0H3.9L1.3 10.6H3.9' fill='none' stroke='black' stroke-width='1.15' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M4.9 4.7H8.1L4.9 7.9H8.1' fill='none' stroke='black' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M9.0 1.2H12.7L9.0 4.9H12.7' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  --t3x-zzz-ink: color-mix(in oklab, var(--sidebar-foreground, currentColor) 42%, #435496 58%);
-  --t3x-nightcap-shadow: drop-shadow(0 1px 1px rgb(0 0 0 / .18));
+  --t3x-nightcap-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -3 35 29'%3E%3Cg transform='rotate(-25 14 16)'%3E%3Cpath d='M4.2 15.8C5.4 8.2 10.2 2.8 17.0 2.8C23.0 2.8 27.0 7.2 28.8 16.4L25.4 17.1C24.0 12.2 22.1 9.6 19.3 8.4C20.4 10.5 20.6 13.0 20.1 15.8Z' fill='%23d4242a' stroke='%235c0d11' stroke-width='1.2' stroke-linejoin='round'/%3E%3Cpath d='M16.2 7.2C18.5 7.9 20.2 9.7 21.0 12.2' fill='none' stroke='%238f1419' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M7.6 12.2C8.6 7.9 11.4 5.1 15.2 4.5' fill='none' stroke='%23f87171' stroke-width='1.2' stroke-linecap='round' opacity='.55'/%3E%3Cpath d='M2.2 16.8C2.2 15.2 3.5 14.3 5.2 14.5C6.5 13.7 8.4 13.7 9.8 14.5C11.2 13.7 13.2 13.7 14.6 14.5C16.2 13.7 18.2 13.8 19.5 14.7C20.9 14.7 21.8 15.7 21.7 17.0C21.6 18.6 20.2 19.6 18.5 19.5H5.0C3.3 19.5 2.2 18.4 2.2 16.8Z' fill='%23ffffff' stroke='%235c0d11' stroke-width='1.15' stroke-linejoin='round'/%3E%3Cpath d='M6.0 16.6C4.0 14.4 4.8 12.2 7.6 13.3C7.2 15.0 6.7 16.0 6.0 16.6Z' fill='%2315803d'/%3E%3Cpath d='M7.2 16.8C9.2 14.8 11.4 15.4 10.5 17.9C9.0 17.8 7.9 17.4 7.2 16.8Z' fill='%2316a34a'/%3E%3Ccircle cx='6.7' cy='16.9' r='1.5' fill='%23dc2626'/%3E%3Ccircle cx='28.0' cy='18.6' r='3.9' fill='%23ffffff' stroke='%235c0d11' stroke-width='1.15'/%3E%3Ccircle cx='27.0' cy='17.5' r='1.2' fill='%23f1f5f9'/%3E%3C/g%3E%3C/svg%3E");
+  --t3x-nightcap-shadow: drop-shadow(0 1px 1px rgb(0 0 0 / .22));
 }
 html.dark[data-t3x-snoozed-hat] {
-  --t3x-zzz-ink: color-mix(in oklab, #c8d2f4 76%, var(--sidebar-foreground, currentColor) 24%);
-  --t3x-nightcap-shadow: drop-shadow(0 1px 1.2px rgb(0 0 0 / .42));
+  --t3x-nightcap-shadow: drop-shadow(0 1px 1.2px rgb(0 0 0 / .45));
 }
 
 html[data-t3x-settled-done] {
@@ -589,10 +587,10 @@ html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent=
   overflow: visible;
 }
 html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:has(> .size-4) > .size-4 {
-  opacity: .4;
-  filter: grayscale(1);
-  transform: translateY(3px) scale(0.88);
-  transition: opacity 120ms ease-out, filter 120ms ease-out;
+  opacity: .86;
+  filter: none;
+  transform: translateY(2.5px) scale(0.95);
+  transition: opacity 120ms ease-out;
 }
 @media (prefers-reduced-motion: reduce) {
   html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:has(> .size-4) > .size-4 {
@@ -606,33 +604,20 @@ html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent=
 html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:has(> .size-4)::before {
   content: "";
   position: absolute;
-  left: -3px;
-  top: -8px;
-  width: 23px;
-  height: 19px;
+  left: -4.5px;
+  top: -7.5px;
+  width: 19.5px;
+  height: 15.5px;
   background: var(--t3x-nightcap-svg) center / contain no-repeat;
   pointer-events: none;
   z-index: 3;
   filter: var(--t3x-nightcap-shadow);
 }
 html[data-t3x-snoozed-hat][data-t3x-tight] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:has(> .size-4)::before {
-  top: -7.5px;
-  width: 22px;
-  height: 18px;
-}
-html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:has(> .size-4)::after {
-  content: "";
-  position: absolute;
-  left: 14.5px;
-  top: -6.5px;
-  width: 10.5px;
-  height: 9.5px;
-  background: var(--t3x-zzz-ink);
-  opacity: .88;
-  -webkit-mask: var(--t3x-zzz-mask) center / contain no-repeat;
-  mask: var(--t3x-zzz-mask) center / contain no-repeat;
-  pointer-events: none;
-  z-index: 4;
+  left: -4.5px;
+  top: -7px;
+  width: 18.5px;
+  height: 14.8px;
 }
 html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:empty {
   position: relative;
@@ -1470,6 +1455,117 @@ li:has(> [data-t3x-needs-hdr][data-t3x-needs-2line]) { height: auto !important; 
 }
 .t3x-needs-tip-row { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .t3x-needs-tip-more { color: var(--muted-foreground, #999); margin-top: 2px; }
+
+/* ---------- 4-state thread settle lane (Placement A: unified 16px bottom lane) ----------
+ * Shares the same bottom-lane geometry as Needs you without ever colliding with it.
+ * Adaptive color-mix against --sidebar-foreground guarantees WCAG AA across Light, Dark,
+ * Ocean, Ember, Iris, and warm Orange Dusk themes. */
+:root { --t3x-settle-lane: 22px; }
+li[data-thread-item][data-t3x-settle] { position: relative; --t3x-settle-add: var(--t3x-settle-lane); }
+li[data-thread-item][data-t3x-settle][data-t3x-settle-card] { --t3x-settle-add: calc(var(--t3x-settle-lane) + 2px); }
+li[data-thread-item][data-t3x-settle] > :is([data-sidebar-row], [data-testid^="sidebar-row-"], [data-testid^="thread-row-"]) {
+  box-sizing: border-box !important;
+  height: auto !important;
+  min-height: calc(var(--t3x-settle-base) + var(--t3x-settle-add)) !important;
+  padding-bottom: calc(var(--t3x-settle-pb) + var(--t3x-settle-add)) !important;
+}
+li[data-thread-item][data-t3x-settle] > .t3x-burn { bottom: var(--t3x-settle-add); }
+[data-t3x="settle-lane"] {
+  position: absolute;
+  left: var(--t3x-settle-x, 10px);
+  right: 8px;
+  bottom: 5px;
+  z-index: 25;
+  height: 17px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+.t3x-st-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: 999px;
+  box-sizing: border-box;
+  font: 600 10.5px/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.t3x-st-pill svg { width: 10px; height: 10px; flex: none; }
+.t3x-st-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; }
+.t3x-st-needs {
+  background: var(--t3x-needs-bg);
+  color: var(--t3x-needs-ink);
+  border: 0;
+}
+.t3x-st-read {
+  background: color-mix(in oklab, #7c3aed 17%, var(--sidebar, transparent));
+  color: color-mix(in oklab, #6d28d9 42%, var(--sidebar-foreground, var(--foreground)));
+  border: 1px solid color-mix(in oklab, #7c3aed 40%, transparent);
+}
+.t3x-st-hold {
+  background: color-mix(in oklab, var(--warning, #d97706) 15%, var(--sidebar, transparent));
+  color: color-mix(in oklab, var(--warning, #b45309) 46%, var(--sidebar-foreground, var(--foreground)));
+  border: 1px solid color-mix(in oklab, var(--warning, #d97706) 42%, transparent);
+}
+.t3x-st-settle {
+  background: color-mix(in oklab, var(--success, #16a34a) 13%, var(--sidebar, transparent));
+  color: color-mix(in oklab, var(--success, #15803d) 44%, var(--sidebar-foreground, var(--foreground)));
+  border: 1px solid color-mix(in oklab, var(--success, #16a34a) 34%, transparent);
+  font-weight: 500;
+}
+.t3x-st-act {
+  margin-left: auto;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in oklab, var(--sidebar-foreground, var(--foreground)) 18%, transparent);
+  background: color-mix(in oklab, var(--sidebar-foreground, var(--foreground)) 8%, var(--sidebar, var(--background)));
+  color: var(--sidebar-foreground, var(--foreground));
+  font: 500 10px/1 var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 110ms ease-out, background 110ms ease-out;
+}
+li[data-thread-item][data-t3x-settle]:is(:hover, :focus-within) .t3x-st-act,
+.t3x-st-act:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.t3x-st-act:hover {
+  background: color-mix(in oklab, var(--sidebar-foreground, var(--foreground)) 15%, var(--sidebar, var(--background)));
+}
+.t3x-st-act:active { opacity: .82; }
+.t3x-st-act:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 1px; }
+[data-t3x="settle-lane"][data-narrow="1"] .t3x-st-act { font-size: 0; padding: 0 5px; }
+[data-t3x="settle-lane"][data-narrow="1"] .t3x-st-act::after { content: attr(data-short); font-size: 10px; }
+@media (prefers-reduced-motion: reduce) {
+  .t3x-st-act { transition: none; }
+}
+.t3x-st-tip-guard {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font: 600 10px/1.3 var(--font-sans);
+  vertical-align: middle;
+}
+.t3x-st-tip-lock {
+  background: color-mix(in oklab, #dc2626 15%, transparent);
+  color: color-mix(in oklab, #ef4444 72%, var(--popover-foreground, currentColor));
+}
+.t3x-st-tip-safe {
+  background: color-mix(in oklab, var(--success, #16a34a) 16%, transparent);
+  color: color-mix(in oklab, var(--success, #22c55e) 72%, var(--popover-foreground, currentColor));
+}
 
 /* Action words (<ins>) underline in the browser by default. Quiet them in the reply, then
  * the footer card below puts the line back on one layer: the verb in an open item. */

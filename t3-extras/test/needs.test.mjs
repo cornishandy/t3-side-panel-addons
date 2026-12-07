@@ -355,7 +355,7 @@ test("End-to-end SQLite worker + createNeeds persistence survives event pruning 
     // Also test GET /needs via server.mjs (refuses without Origin, answers cleanly with T3 Origin)
     const dir = path.join(tmp, "srv");
     fs.mkdirSync(path.join(dir, "public"), { recursive: true });
-    for (const f of ["server.mjs", "lib.mjs", "history.mjs", "burn.mjs", "burn-core.mjs", "burn-sql-worker.mjs", "needs.mjs", "needs-core.mjs", "needs-sql-worker.mjs", "fonts.json", "payload.mjs", "private-file.mjs"]) {
+    for (const f of ["server.mjs", "lib.mjs", "history.mjs", "burn.mjs", "burn-core.mjs", "burn-sql-worker.mjs", "needs.mjs", "needs-core.mjs", "needs-sql-worker.mjs", "settle.mjs", "settle-core.mjs", "settle-sql-worker.mjs", "fonts.json", "payload.mjs", "private-file.mjs"]) {
       fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
     }
     fs.writeFileSync(path.join(dir, "public/extras.js"), "void 0;");
