@@ -173,6 +173,9 @@ test("sanitizeReadHoldInput rejects bad thread ids, actions, and reply ids", () 
     threadId: "abc-123:def", action: "keep", replyId: "msg:1",
   });
   assert.equal(sanitizeReadHoldInput({ threadId: "../etc/passwd", action: "keep" }), null);
+  assert.equal(sanitizeReadHoldInput({ threadId: "__proto__", action: "keep" }), null);
+  assert.equal(sanitizeReadHoldInput({ threadId: "constructor", action: "keep" }), null);
+  assert.equal(sanitizeReadHoldInput({ threadId: "prototype", action: "keep" }), null);
   assert.equal(sanitizeReadHoldInput({ threadId: "abc", action: "delete" }), null);
   assert.equal(sanitizeReadHoldInput({ threadId: "abc", action: "keep", replyId: "bad id with space" }), null);
 });

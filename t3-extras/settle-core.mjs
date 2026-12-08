@@ -371,12 +371,14 @@ export function parseReplyFooter(text) {
   return parseLegacyItempropTail(lines) || empty;
 }
 
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype", "toString", "valueOf"]);
+
 export function sanitizeReadHoldInput(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const threadId = typeof raw.threadId === "string" ? raw.threadId.trim() : "";
   const action = typeof raw.action === "string" ? raw.action.trim() : "";
   const replyId = raw.replyId == null || raw.replyId === "" ? null : (typeof raw.replyId === "string" ? raw.replyId.trim() : false);
-  if (!SAFE_ID_RE.test(threadId)) return null;
+  if (!SAFE_ID_RE.test(threadId) || FORBIDDEN_KEYS.has(threadId)) return null;
   if (!["keep", "done", "clear"].includes(action)) return null;
   if (replyId === false || (replyId !== null && !SAFE_REPLY_ID_RE.test(replyId))) return null;
   return { threadId, action, replyId };

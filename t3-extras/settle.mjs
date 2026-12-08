@@ -68,14 +68,14 @@ export function createSettle(opts = {}) {
 
   let rawFacts = {}; // threadId -> facts from worker
   let threads = {}; // threadId -> classified state
-  let holds = {}; // threadId -> { mode: "keep"|"done", replyId, at }
+  let holds = Object.create(null); // threadId -> { mode: "keep"|"done", replyId, at }
   let lastOkAt = 0;
   let lastError = null;
 
   function loadHolds() {
     const raw = readJsonPrivate(holdsFile);
     const src = raw?.holds && typeof raw.holds === "object" ? raw.holds : {};
-    const clean = {};
+    const clean = Object.create(null);
     for (const [tid, entry] of Object.entries(src)) {
       if (!entry || typeof entry !== "object") continue;
       const check = sanitizeReadHoldInput({ threadId: tid, action: entry.mode, replyId: entry.replyId ?? null });
@@ -92,7 +92,9 @@ export function createSettle(opts = {}) {
 
   function saveHolds() {
     const entries = Object.entries(holds).sort((a, b) => (b[1].at || 0) - (a[1].at || 0)).slice(0, MAX_HOLDS);
-    holds = Object.fromEntries(entries);
+    const trimmed = Object.create(null);
+    for (const [k, v] of entries) trimmed[k] = v;
+    holds = trimmed;
     try {
       writeAtomicPrivate(holdsFile, { version: 1, updatedAt: new Date(now()).toISOString(), holds });
     } catch (err) {
