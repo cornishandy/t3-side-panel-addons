@@ -59,6 +59,9 @@
     burnTells: true,
     needsYou: true,
     settleStates: true, // shows Read first / Don't settle / Can settle in the unified bottom lane with Keep / Done actions
+    resultGroups: true, // splits open threads into collapsible Needs input / Don't settle / Read first / Safe to settle groups
+    sectionOrder: Object.freeze(["needs-input", "dont-settle", "working", "read-first", "safe-to-settle", "other", "snoozed", "settled"]),
+    resultGroupOpen: Object.freeze({ "needs-input": true, "dont-settle": true, "read-first": true, "safe-to-settle": true, other: true }),
     handoverButton: true,
     chainPill: true,
     tighter: true,
@@ -124,7 +127,89 @@
     detailsMode: "locked", // DETAILS_MODES: while floating, "locked" keeps the card shown, "auto" tucks it until pointed at
     fontTargets: Object.freeze({ composer: true, quotes: true, projects: true, pills: true, headings: true, replies: true, mine: true, ...Object.fromEntries(INTERFACE_TARGETS.map(([key]) => [key, false])) }),
   });
-  const BOOL_KEYS = ["usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "needsYou", "settleStates", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "fitSections", "snoozedHat", "settledDone", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "footerMadePreviewAll", "footerMadeMoreOpen", "detailsFloat"];
+  const BOOL_KEYS = ["usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "needsYou", "settleStates", "resultGroups", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "fitSections", "snoozedHat", "settledDone", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "footerMadePreviewAll", "footerMadeMoreOpen", "detailsFloat"];
+  const RESULT_GROUPS = Object.freeze([
+    Object.freeze({ id: "needs-input", label: "Needs input", short: "Needs input" }),
+    Object.freeze({ id: "dont-settle", label: "Don't settle", short: "Don't settle" }),
+    Object.freeze({ id: "read-first", label: "Read first", short: "Read first" }),
+    Object.freeze({ id: "safe-to-settle", label: "Safe to settle", short: "Safe to settle" }),
+    Object.freeze({ id: "other", label: "Other", short: "Other" }),
+  ]);
+  const RESULT_GROUP_IDS = Object.freeze(RESULT_GROUPS.map((g) => g.id));
+  const RESULT_GROUP_RANK = Object.freeze({ "needs-input": 0, "dont-settle": 1, "read-first": 2, "safe-to-settle": 3, other: 4 });
+  const SECTION_ORDER_DEFAULT = Object.freeze(["needs-input", "dont-settle", "working", "read-first", "safe-to-settle", "other", "snoozed", "settled"]);
+  const SECTION_META = Object.freeze({
+    "needs-input": Object.freeze({ id: "needs-input", label: "Needs input", kind: "result" }),
+    "dont-settle": Object.freeze({ id: "dont-settle", label: "Don't settle", kind: "result" }),
+    working: Object.freeze({ id: "working", label: "Working", kind: "native" }),
+    "read-first": Object.freeze({ id: "read-first", label: "Read first", kind: "result" }),
+    "safe-to-settle": Object.freeze({ id: "safe-to-settle", label: "Safe to settle", kind: "result" }),
+    other: Object.freeze({ id: "other", label: "Other", kind: "result" }),
+    snoozed: Object.freeze({ id: "snoozed", label: "Snoozed", kind: "native" }),
+    settled: Object.freeze({ id: "settled", label: "Settled", kind: "native" }),
+  });
+  function normalizeSectionOrder(raw) {
+    const out = [];
+    const seen = new Set();
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        if (typeof item === "string" && Object.prototype.hasOwnProperty.call(SECTION_META, item) && !seen.has(item)) {
+          seen.add(item);
+          out.push(item);
+        }
+      }
+    }
+    for (const id of SECTION_ORDER_DEFAULT) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out;
+  }
+  function sectionOrderIsDefault(order) {
+    if (!Array.isArray(order) || order.length !== SECTION_ORDER_DEFAULT.length) return false;
+    return SECTION_ORDER_DEFAULT.every((id, i) => order[i] === id);
+  }
+  function moveSectionOrder(order, id, delta) {
+    const list = normalizeSectionOrder(order);
+    const idx = list.indexOf(id);
+    if (idx < 0) return list;
+    const to = Math.max(0, Math.min(list.length - 1, idx + delta));
+    if (to === idx) return list;
+    const [item] = list.splice(idx, 1);
+    list.splice(to, 0, item);
+    return list;
+  }
+  function reorderSectionOrder(order, fromId, toId) {
+    const list = normalizeSectionOrder(order);
+    const from = list.indexOf(fromId);
+    const to = list.indexOf(toId);
+    if (from < 0 || to < 0 || from === to) return list;
+    const [item] = list.splice(from, 1);
+    list.splice(to, 0, item);
+    return list;
+  }
+  function normalizeResultGroupOpen(raw) {
+    const out = {};
+    for (const id of RESULT_GROUP_IDS) {
+      out[id] = raw && typeof raw === "object" && typeof raw[id] === "boolean" ? raw[id] : true;
+    }
+    return out;
+  }
+  /** Map unified /settle + /needs state (with DOM status fallback) into one mutually exclusive result group. */
+  function classifyRowResultGroup(settleInfo, needsInfo, domStatusText = "") {
+    if (needsInfo && Number(needsInfo.n) > 0) return "needs-input";
+    const st = settleInfo?.state;
+    if (st === "needs") return "needs-input";
+    if (st === "hold") return "dont-settle";
+    if (st === "read") return "read-first";
+    if (st === "settle") return "safe-to-settle";
+    const dom = String(domStatusText ?? "").trim();
+    if (/^(?:input|approval|question|waiting\s+on\s+you)\b/i.test(dom)) return "needs-input";
+    if (/^(?:failed|interrupted|error)\b/i.test(dom)) return "dont-settle";
+    return "other";
+  }
   const MARKERS = ["bar", "outline", "off"];
   const DETAILS_MODES = ["locked", "auto"];
   const TITLE_LINES = Object.freeze([2, 3, "unlimited"]);
@@ -434,6 +519,8 @@
     for (const [shelf, cfg] of Object.entries(SHELF_LIMITS)) {
       out[cfg.key] = normalizeShelfRule(s[cfg.key], s[cfg.legacyKey], s[cfg.legacyLastKey], shelf);
     }
+    out.sectionOrder = normalizeSectionOrder(s.sectionOrder);
+    out.resultGroupOpen = normalizeResultGroupOpen(s.resultGroupOpen);
     out.popSpots = readSpots(s.popSpots);
     if (s.fontHead || s.fontBody) {
       out.fontHead = fontPick(s.fontHead);
@@ -3327,6 +3414,7 @@
       "data-t3x-inline-icon": st.inlineIcon ? "" : null,
       "data-t3x-project-full": st.projectFull ? "" : null,
       "data-t3x-working": st.workingHeader ? "" : null,
+      "data-t3x-result-groups": st.resultGroups ? "" : null,
       "data-t3x-fit": st.fitSections ? "" : null,
       "data-t3x-snoozed-hat": st.snoozedHat ? "" : null,
       "data-t3x-settled-done": st.settledDone ? "" : null,
@@ -3608,12 +3696,13 @@
    *    Active, Working, Pinned and open Older, then Snoozed and Settled.
    *  - Expanding a section keeps its toggle anchored at the unexpanded cut (P6) and flips to
    *    "Show fewer"; if everything fits naturally, stale "Show fewer" toggles vanish. */
-  const FIT_SECTIONS = Object.freeze(["pinned", "active", "older", "working", "snoozed", "settled"]);
-  const FIT_PRIMARY = Object.freeze(["active", "working", "pinned", "older"]);
+  const FIT_SECTIONS = Object.freeze(["pinned", "active", "older", "needs-input", "dont-settle", "read-first", "safe-to-settle", "other", "working", "snoozed", "settled"]);
+  const FIT_PRIMARY = Object.freeze(["active", "working", "pinned", "older", "needs-input", "dont-settle", "read-first", "safe-to-settle", "other"]);
   const FIT_SECONDARY = Object.freeze(["snoozed", "settled"]);
   function fitSectionsPlan(sections, availableHeight, opts = {}) {
     const list = Array.isArray(sections) ? sections : [];
     const foldH = Number.isFinite(opts.foldHeight) && opts.foldHeight > 0 ? opts.foldHeight : 29;
+    const primaryOrder = Array.isArray(opts.primaryOrder) && opts.primaryOrder.length ? opts.primaryOrder : FIT_PRIMARY;
     const out = Object.create(null);
     const blank = (n) => ({
       folded: Array(n).fill(false),
@@ -3724,11 +3813,11 @@
         };
         while (visWork() < target && tryGrow(work)) { /* grow working */ }
       }
-      // Phase 2: fair round-robin across primary sections (Active, Working, Pinned, open Older).
+      // Phase 2: fair round-robin across primary sections (Active, Working, Pinned, open Older, and Result Groups).
       let progressed = true;
       while (progressed) {
         progressed = false;
-        for (const id of FIT_PRIMARY) if (tryGrow(byId[id])) progressed = true;
+        for (const id of primaryOrder) if (tryGrow(byId[id])) progressed = true;
       }
       // Phase 3: leftover vertical space fills secondary shelves (Snoozed, Settled).
       progressed = true;
@@ -3853,6 +3942,7 @@
     claudeVerdictParts,
     rowAgeHours, olderCutoff, olderRows, olderTitle, OLDER_AFTER, TITLE_LINES, titleSuffix, gapsBefore,
     SHELF_UNITS, SHELF_UNIT_MS, SHELF_LIMITS, defaultShelfRule, normalizeShelfRule, shelfRuleEqual, isShelfTimeRule, shelfRuleSummary, parseShelfInput, parseSettledBadgeInterval, shelfSnapshotOrderValid, evaluateShelfRowTime, shelfFoldPlan, shelfScopeChanged, FIT_SECTIONS, fitSectionsPlan,
+    RESULT_GROUPS, RESULT_GROUP_IDS, RESULT_GROUP_RANK, SECTION_ORDER_DEFAULT, SECTION_META, normalizeSectionOrder, sectionOrderIsDefault, moveSectionOrder, reorderSectionOrder, normalizeResultGroupOpen, classifyRowResultGroup,
     DEFAULTS, POP_KINDS, readSpots, spotFrom, clearSpot, LEGACY_PRESETS, INTERFACE_TARGETS, FONT_ROLES, HIST, bLegend, readSettings, fontVisible, fontUserHidden, fontListed, fontOptions, fontNeighbor, fontTags, T3_FONTS, parseRoute, widthPct, widthLines, screenBlock, storyBlock, fontMenuMark, fontMenuMarkAfterPill, hideFootCopy, fitSwapKeep,
     FONT_GROUPS, normalizeCatalog, FONT_TEXT, BOLD_SAME_CHECKED, firstFamily, usageSentence, fontAbout, creditText, besideSpot, normId, fmtPct, fmtAge, fmtReset, fmtWhen,
     HUB_STALE_MS, fmtClockCompact, collectScoped, figureStale, hubCarrierStale, mergeHubClaude, withProjections, passed, future, exhausted, hubRead, hubAccountEval, hubChipCandidate, hubSummaryLine, hubTierLine, hubAccountTags, hubSourceText, effectiveClaudeRoute, windowForecast, fableForecastSuppressed, multiForecast,
@@ -3976,7 +4066,7 @@
 
   // ---------- <html> switches for the CSS-only parts ----------
 
-  const ROOT_ATTRS = ["data-t3x-selecting", "data-t3x-tight", "data-t3x-compact", "data-t3x-pinned-label", "data-t3x-fold", "data-t3x-older-open", "data-t3x-onerow", "data-t3x-gaps", "data-t3x-inline-icon", "data-t3x-project-full", "data-t3x-working", "data-t3x-fit", "data-t3x-snoozed-hat", "data-t3x-settled-done", "data-t3x-keep-sidebar", "data-t3x-marker", "data-t3x-footer-team", "data-t3x-footer-made", "data-t3x-footer-made-group", "data-t3x-footer-made-badges", "data-t3x-footer-made-preview", "data-t3x-mac-app", "data-t3x-fh", "data-t3x-fb", "data-t3x-fm", ...TARGETS.map((t) => `data-t3x-ft-${t}`)];
+  const ROOT_ATTRS = ["data-t3x-selecting", "data-t3x-tight", "data-t3x-compact", "data-t3x-pinned-label", "data-t3x-fold", "data-t3x-older-open", "data-t3x-onerow", "data-t3x-gaps", "data-t3x-inline-icon", "data-t3x-project-full", "data-t3x-working", "data-t3x-result-groups", "data-t3x-fit", "data-t3x-snoozed-hat", "data-t3x-settled-done", "data-t3x-keep-sidebar", "data-t3x-marker", "data-t3x-footer-team", "data-t3x-footer-made", "data-t3x-footer-made-group", "data-t3x-footer-made-badges", "data-t3x-footer-made-preview", "data-t3x-mac-app", "data-t3x-fh", "data-t3x-fb", "data-t3x-fm", ...TARGETS.map((t) => `data-t3x-ft-${t}`)];
   function applyRootAttrs() {
     const r = D.documentElement;
     for (const [name, value] of Object.entries(rootAttrs(settings))) (value === null ? r.removeAttribute(name) : r.setAttribute(name, value));
@@ -4946,7 +5036,7 @@
     meter: (vs, now, summary = composerSummary(vs, now, vs.some((v) => v.hub) ? hubOptions(now) : undefined)) => settings.usageComposer && summary,
     handover: () => settings.handoverButton && toolGates(lastState).handover,
     bars: () => settings.usageSidebar,
-    older: (list, ages = activeRows(list).map(rowAge)) => settings.foldOlder && olderRows(ages, settings.olderAfter).some(Boolean),
+    older: (list, ages = activeRows(list).map(rowAge)) => !rgActiveForList(list) && settings.foldOlder && olderRows(ages, settings.olderAfter).some(Boolean),
   };
 
   // Header: the chain pill, and one compact B glyph per lab with data (no labels; tooltips).
@@ -5196,6 +5286,11 @@
     update(node) {
       const list = node.parentElement;
       if (olderDragging(list)) return;
+      if (rgActiveForList(list)) {
+        for (const li of list.querySelectorAll(":scope > li[data-t3x-older]")) li.removeAttribute("data-t3x-older");
+        node.hidden = true;
+        return;
+      }
       const rows = activeRows(list);
       const ages = rows.map(rowAge);
       const isOlder = olderRows(ages, settings.olderAfter);
@@ -5547,7 +5642,18 @@
         const node = st.toggleNode;
         const hadFocus = node.contains(D.activeElement);
         const anchor = plan.toggleAfterIndex >= 0 ? rows[plan.toggleAfterIndex] : shelfHeaderAnchor(list, headerLi, shelf);
-        if (anchor && (node.parentElement !== list || node.previousElementSibling !== anchor)) {
+        if (list.hasAttribute("data-t3x-rg-list")) {
+          if (node.parentElement !== list) {
+            list.append(node);
+            if (hadFocus) node.firstElementChild?.focus({ preventScroll: true });
+          }
+          const aOrd = Number(anchor?.getAttribute?.("data-t3x-rg-ord"));
+          const hOrd = Number(headerLi?.getAttribute?.("data-t3x-rg-ord"));
+          const ord = Number.isFinite(aOrd)
+            ? (plan.toggleAfterIndex >= 0 ? aOrd + 1 : aOrd + 3)
+            : (Number.isFinite(hOrd) ? hOrd + 5 : null);
+          if (ord !== null) setListOrder(node, ord);
+        } else if (anchor && (node.parentElement !== list || node.previousElementSibling !== anchor)) {
           anchor.after(node);
           if (hadFocus) node.firstElementChild?.focus({ preventScroll: true });
         }
@@ -5611,19 +5717,427 @@
   listen(D, "focusin", onShelfFocus);
   listen(D, "focusout", onShelfFocus);
 
+  // ---------- sidebar sections: result status groups & reorderable section order ----------
+  // Splits open (active) threads into collapsible semantic sections matching T3's Working/Snoozed
+  // shelves (Needs input, Don't settle, Read first, Safe to settle, and Other when non-empty),
+  // driven by the live /settle + /needs single source of truth. Uses CSS Flexbox `order` on the
+  // sidebar <ul> so every section (result groups + Working/Snoozed/Settled) rearranges live in
+  // Andy's chosen order WITHOUT ever moving or removing a React-owned DOM node.
+  const rgState = Object.fromEntries(RESULT_GROUP_IDS.map((id) => [id, { headerNode: null, rows: [] }]));
+  let rgDragId = null;
+
+  function setListOrder(el, ord) {
+    if (!el) return;
+    const s = String(ord);
+    if (el.getAttribute("data-t3x-rg-ord") !== s) el.setAttribute("data-t3x-rg-ord", s);
+    if (el.style.order !== s) el.style.order = s;
+  }
+  function clearListOrder(el) {
+    if (!el) return;
+    if (el.hasAttribute("data-t3x-rg-ord")) el.removeAttribute("data-t3x-rg-ord");
+    if (el.style.order) el.style.removeProperty("order");
+  }
+  function extractRowThreadId(li, localEnv) {
+    if (!li || !localEnv) return null;
+    const item = parseThreadItem(li.getAttribute("data-thread-item"));
+    if (item) {
+      if (normId(item.env) !== normId(localEnv)) return null;
+      return item.threadId;
+    }
+    const compactRow = li.querySelector('[data-testid^="thread-row-"]');
+    return compactRow?.getAttribute("data-testid")?.slice("thread-row-".length) || null;
+  }
+  function readRowDomStatus(li) {
+    const slot = li?.querySelector?.('[class*="group/sidebar-status-slot"] > span:first-child');
+    return slot?.textContent?.trim() ?? "";
+  }
+  function classifyActiveLi(li, localEnv, settleThreads, needsThreads) {
+    const tid = extractRowThreadId(li, localEnv);
+    const sInfo = tid && settleThreads ? settleThreads[tid] : null;
+    const nInfo = tid && needsThreads ? needsThreads[tid] : null;
+    return classifyRowResultGroup(sInfo, nInfo, readRowDomStatus(li));
+  }
+  function listHasActiveFolderRows(list) {
+    if (!list) return false;
+    let zone = "top";
+    for (const li of list.children) {
+      if (li.hasAttribute(OWN)) continue;
+      const tid = li.getAttribute("data-testid") || "";
+      if (tid === "sidebar-active-placeholder") { zone = "active"; continue; }
+      if (tid === "sidebar-working-header" || tid === "sidebar-snoozed-header" || tid === "sidebar-settled-header") { zone = "shelf"; continue; }
+      if (zone === "active" && li.matches("li[data-thread-item]") && li.querySelector('[data-testid="sidebar-row-folder"]')) return true;
+    }
+    return false;
+  }
+  function rgActiveForList(list) {
+    if (!settings.resultGroups || !list) return false;
+    if (listHasActiveFolderRows(list)) return false;
+    const localEnv = lastState?.localEnvironmentId || null;
+    const settleThreads = settleData?.threads || null;
+    const needsThreads = needsData?.threads || null;
+    if (!localEnv || (!settleThreads && !needsThreads)) return false;
+    for (const li of activeRows(list)) {
+      const gid = classifyActiveLi(li, localEnv, settleThreads, needsThreads);
+      if (gid !== "other") return true;
+    }
+    return false;
+  }
+  function buildResultGroupHeader(gid) {
+    const meta = SECTION_META[gid];
+    const label = h("span", { class: "t3x-rg-label", text: meta.label });
+    const rule = h("span", { class: "t3x-rg-rule", "aria-hidden": "true" });
+    const count = h("span", { class: "t3x-rg-count", "aria-hidden": "true" });
+    const chev = h("span", { class: "t3x-rg-chev", "aria-hidden": "true" });
+    const btn = h("button", {
+      type: "button",
+      class: "t3x-rg-btn",
+      "data-t3x-rg-toggle": gid,
+      "aria-expanded": "true",
+      onclick: () => {
+        const nextOpen = settings.resultGroupOpen[gid] === false;
+        if (!nextOpen) {
+          fitExpanded[gid] = false;
+          fitState[gid].expandAnchorEl = null;
+        }
+        change({ resultGroupOpen: { ...settings.resultGroupOpen, [gid]: nextOpen } });
+      },
+    }, label, rule, count, chev);
+    return h("li", { [OWN]: `rg-hdr-${gid}`, class: "t3x-rg-hdr list-none", "data-t3x-rg-sec": gid, hidden: true }, btn);
+  }
+  function syncResultGroupRowEdges(list) {
+    if (!list) return;
+    for (const li of list.querySelectorAll(":scope > li[data-t3x-rg-first]")) li.removeAttribute("data-t3x-rg-first");
+    for (const li of list.querySelectorAll(":scope > li[data-t3x-rg-mid]")) li.removeAttribute("data-t3x-rg-mid");
+    if (!list.hasAttribute("data-t3x-rg-active")) return;
+    for (const gid of RESULT_GROUP_IDS) {
+      let seen = 0;
+      for (const li of rgState[gid].rows) {
+        if (!li.isConnected || li.hasAttribute("data-t3x-rg-collapsed") || li.hasAttribute("data-t3x-fit-folded")) continue;
+        if (seen === 0) li.setAttribute("data-t3x-rg-first", "");
+        else li.setAttribute("data-t3x-rg-mid", "");
+        seen++;
+      }
+    }
+  }
+  function clearResultGroupsDom(list) {
+    const scope = list || D;
+    for (const u of D.querySelectorAll("ul[data-t3x-rg-list]")) {
+      if (!list || u === list) u.removeAttribute("data-t3x-rg-list");
+    }
+    for (const u of D.querySelectorAll("ul[data-t3x-rg-active]")) {
+      if (!list || u === list) u.removeAttribute("data-t3x-rg-active");
+    }
+    for (const id of RESULT_GROUP_IDS) {
+      const st = rgState[id];
+      st.rows = [];
+      if (st.headerNode) {
+        const hadFocus = st.headerNode.contains(D.activeElement);
+        st.headerNode.hidden = true;
+        if (st.headerNode.isConnected) st.headerNode.remove();
+        if (hadFocus) focusFitFallback("active", []);
+      }
+    }
+    for (const el of scope.querySelectorAll("[data-t3x-rg]")) el.removeAttribute("data-t3x-rg");
+    for (const el of scope.querySelectorAll("[data-t3x-rg-collapsed]")) el.removeAttribute("data-t3x-rg-collapsed");
+    for (const el of scope.querySelectorAll("[data-t3x-rg-first]")) el.removeAttribute("data-t3x-rg-first");
+    for (const el of scope.querySelectorAll("[data-t3x-rg-mid]")) el.removeAttribute("data-t3x-rg-mid");
+    for (const el of scope.querySelectorAll("[data-t3x-rg-ord]")) clearListOrder(el);
+  }
+  function syncResultGroups() {
+    const list = findFitList();
+    if (!list) {
+      clearResultGroupsDom();
+      return;
+    }
+    if (shelfDragging(list)) return;
+    if (listHasActiveFolderRows(list)) {
+      clearResultGroupsDom(list);
+      return;
+    }
+    const localEnv = lastState?.localEnvironmentId || null;
+    const settleThreads = settleData?.threads || null;
+    const needsThreads = needsData?.threads || null;
+    const hasStatusData = Boolean(localEnv && (settleThreads || needsThreads));
+
+    // Partition list children into zones without moving any T3-owned node.
+    const beforePinned = [];
+    let pinnedHeader = null, pinnedDivider = null, activePlaceholder = null;
+    const pinnedRows = [];
+    const activeEntries = [];
+    const nativeGroupsByKey = new Map();
+    let workingHeader = null, snoozedHeader = null, settledHeader = null;
+    let snoozedPlaceholder = null, settledPlaceholder = null;
+    let snoozedMore = null, settledMore = null, settledNativeMore = null;
+    const workingRows = [], snoozedRows = [], settledRows = [];
+    let olderHeader = null;
+    let zone = "top";
+
+    for (const li of list.children) {
+      const own = li.getAttribute(OWN);
+      if (own?.startsWith("rg-hdr-") || own?.startsWith("fit-more-")) continue;
+      if (own === "older") { olderHeader = li; continue; }
+      if (own === "shelf-more-snoozed") { snoozedMore = li; continue; }
+      if (own === "shelf-more-settled") { settledMore = li; continue; }
+      const tid = li.getAttribute("data-testid") || "";
+      if (tid === "sidebar-pinned-header") { zone = "pinned"; pinnedHeader = li; continue; }
+      if (tid === "sidebar-pinned-divider") { zone = "between"; pinnedDivider = li; continue; }
+      if (tid === "sidebar-active-placeholder") { zone = "active"; activePlaceholder = li; continue; }
+      if (tid === "sidebar-working-header") { zone = "working"; workingHeader = li; continue; }
+      if (tid === "sidebar-snoozed-header") { zone = "snoozed"; snoozedHeader = li; continue; }
+      if (tid === "sidebar-settled-header") { zone = "settled"; settledHeader = li; continue; }
+      if (tid === "sidebar-snoozed-placeholder") { snoozedPlaceholder = li; continue; }
+      if (tid === "sidebar-settled-placeholder") { settledPlaceholder = li; continue; }
+      if (li.querySelector('button[data-sidebar-row="settled:more"]')) { settledNativeMore = li; continue; }
+
+      if (li.matches("li[data-thread-item]")) {
+        const shelfParent = li.querySelector("[data-sidebar-parent]")?.getAttribute("data-sidebar-parent") || "";
+        if (shelfParent === "shelf:working" || zone === "working") { workingRows.push(li); continue; }
+        if (shelfParent === "shelf:snoozed" || zone === "snoozed") { snoozedRows.push(li); continue; }
+        if (shelfParent === "shelf:settled" || zone === "settled") { settledRows.push(li); continue; }
+        if (zone === "pinned") { pinnedRows.push(li); continue; }
+        if (zone === "active") {
+          if (shelfParent.startsWith("group:active:") && nativeGroupsByKey.has(shelfParent)) {
+            nativeGroupsByKey.get(shelfParent).memberLis.push(li);
+          } else {
+            activeEntries.push({ kind: "row", li });
+          }
+          continue;
+        }
+      }
+      if (zone === "active") {
+        const nativeGrpBtn = li.querySelector('button[data-sidebar-row^="group:active:"]');
+        if (nativeGrpBtn) {
+          const gKey = nativeGrpBtn.getAttribute("data-sidebar-row");
+          const bundle = { kind: "native-group", groupKey: gKey, headerLi: li, memberLis: [] };
+          nativeGroupsByKey.set(gKey, bundle);
+          activeEntries.push(bundle);
+          continue;
+        }
+      }
+      if (zone === "top" || zone === "between") beforePinned.push(li);
+    }
+
+    // Classify every active entry; keep native topic groups unified under their highest-urgency member.
+    const buckets = Object.fromEntries(RESULT_GROUP_IDS.map((id) => [id, []]));
+    let hasNamedResult = false;
+    if (settings.resultGroups && hasStatusData) {
+      for (const entry of activeEntries) {
+        let gid = "other";
+        if (entry.kind === "row") {
+          gid = classifyActiveLi(entry.li, localEnv, settleThreads, needsThreads);
+        } else {
+          let bestRank = RESULT_GROUP_RANK.other;
+          for (const m of entry.memberLis) {
+            const mg = classifyActiveLi(m, localEnv, settleThreads, needsThreads);
+            if (RESULT_GROUP_RANK[mg] < bestRank) {
+              bestRank = RESULT_GROUP_RANK[mg];
+              gid = mg;
+            }
+          }
+        }
+        if (gid !== "other") hasNamedResult = true;
+        buckets[gid].push(entry);
+      }
+    }
+
+    const rgGroupingOn = Boolean(settings.resultGroups && hasNamedResult);
+    const customOrderOn = !sectionOrderIsDefault(settings.sectionOrder);
+    if (!rgGroupingOn && !customOrderOn) {
+      clearResultGroupsDom(list);
+      return;
+    }
+
+    if (!list.hasAttribute("data-t3x-rg-list")) list.setAttribute("data-t3x-rg-list", "");
+    list.toggleAttribute("data-t3x-rg-active", rgGroupingOn);
+
+    // Pause Older while Result Groups owns the active zone.
+    if (rgGroupingOn) {
+      for (const li of list.querySelectorAll(":scope > li[data-t3x-older]")) li.removeAttribute("data-t3x-older");
+      if (olderHeader) olderHeader.hidden = true;
+    }
+
+    const assignedOrd = new Set();
+    const assignedRg = new Set();
+    const collapsedSet = new Set();
+    const assign = (el, ord) => {
+      if (!el) return;
+      assignedOrd.add(el);
+      setListOrder(el, ord);
+    };
+
+    // Fixed top zone (drafts + Pinned + active placeholder)
+    beforePinned.forEach((li, i) => assign(li, i));
+    if (pinnedHeader) assign(pinnedHeader, 100);
+    pinnedRows.forEach((li, i) => assign(li, 110 + i * 2));
+    if (pinnedDivider) assign(pinnedDivider, 9000);
+    if (activePlaceholder) assign(activePlaceholder, 9100);
+
+    const orderList = normalizeSectionOrder(settings.sectionOrder);
+    let placedUngroupedActive = false;
+
+    orderList.forEach((secId, slotIdx) => {
+      const base = (slotIdx + 1) * 10000;
+      if (RESULT_GROUP_IDS.includes(secId)) {
+        const st = rgState[secId];
+        if (rgGroupingOn) {
+          const entries = buckets[secId];
+          if (!entries.length) {
+            st.rows = [];
+            if (st.headerNode) {
+              const hadFocus = st.headerNode.contains(D.activeElement);
+              st.headerNode.hidden = true;
+              if (st.headerNode.isConnected) st.headerNode.remove();
+              if (hadFocus) focusFitFallback("active", []);
+            }
+            return;
+          }
+          st.headerNode ??= buildResultGroupHeader(secId);
+          const hdr = st.headerNode;
+          if (hdr.parentElement !== list) list.append(hdr);
+          hdr.hidden = false;
+          assign(hdr, base);
+          const open = settings.resultGroupOpen[secId] !== false;
+          const rows = [];
+          let ordCursor = base + 10;
+          for (const entry of entries) {
+            if (entry.kind === "row") {
+              const li = entry.li;
+              rows.push(li);
+              assignedRg.add(li);
+              if (li.getAttribute("data-t3x-rg") !== secId) li.setAttribute("data-t3x-rg", secId);
+              if (!open) collapsedSet.add(li);
+              assign(li, ordCursor);
+              ordCursor += 2;
+            } else {
+              assignedRg.add(entry.headerLi);
+              if (entry.headerLi.getAttribute("data-t3x-rg") !== secId) entry.headerLi.setAttribute("data-t3x-rg", secId);
+              if (!open) collapsedSet.add(entry.headerLi);
+              assign(entry.headerLi, ordCursor);
+              ordCursor += 2;
+              for (const m of entry.memberLis) {
+                rows.push(m);
+                assignedRg.add(m);
+                if (m.getAttribute("data-t3x-rg") !== secId) m.setAttribute("data-t3x-rg", secId);
+                if (!open) collapsedSet.add(m);
+                assign(m, ordCursor);
+                ordCursor += 2;
+              }
+            }
+          }
+          st.rows = rows;
+          const btn = hdr.firstElementChild;
+          const countEl = btn.querySelector(".t3x-rg-count");
+          const countText = String(rows.length);
+          if (countEl && countEl.textContent !== countText) countEl.textContent = countText;
+          btn.setAttribute("aria-expanded", open ? "true" : "false");
+          const meta = SECTION_META[secId];
+          const nText = rows.length === 1 ? "1 thread" : `${rows.length} threads`;
+          btn.setAttribute("aria-label", `${meta.label}: ${nText}`);
+          btn.title = `${meta.label}: ${nText}. Click to ${open ? "collapse" : "expand"}.`;
+        } else {
+          // Result groups turned off (or no status data), but user customized section order:
+          // place ungrouped Active (+ Older) rows at the first result-group slot.
+          st.rows = [];
+          if (st.headerNode) {
+            st.headerNode.hidden = true;
+            if (st.headerNode.isConnected) st.headerNode.remove();
+          }
+          if (!placedUngroupedActive) {
+            placedUngroupedActive = true;
+            let ordCursor = base + 10;
+            let olderPlaced = false;
+            for (const entry of activeEntries) {
+              if (entry.kind === "row") {
+                if (!olderPlaced && olderHeader && !olderHeader.hidden && entry.li.hasAttribute("data-t3x-older")) {
+                  olderPlaced = true;
+                  assign(olderHeader, ordCursor);
+                  ordCursor += 2;
+                }
+                assign(entry.li, ordCursor);
+                ordCursor += 2;
+              } else {
+                assign(entry.headerLi, ordCursor);
+                ordCursor += 2;
+                for (const m of entry.memberLis) {
+                  assign(m, ordCursor);
+                  ordCursor += 2;
+                }
+              }
+            }
+          }
+        }
+        return;
+      }
+      if (secId === "working") {
+        if (workingHeader) assign(workingHeader, base);
+        workingRows.forEach((li, i) => assign(li, base + 10 + i * 2));
+        return;
+      }
+      if (secId === "snoozed") {
+        if (snoozedHeader) assign(snoozedHeader, base);
+        if (snoozedPlaceholder) assign(snoozedPlaceholder, base + 2);
+        snoozedRows.forEach((li, i) => assign(li, base + 10 + i * 2));
+        if (snoozedMore && !snoozedMore.hidden) {
+          let lastVis = -1;
+          for (let i = 0; i < snoozedRows.length; i++) {
+            if (!snoozedRows[i].hasAttribute("data-t3x-shelf-folded")) lastVis = i;
+            else break;
+          }
+          assign(snoozedMore, lastVis >= 0 ? base + 10 + lastVis * 2 + 1 : base + 5);
+        }
+        return;
+      }
+      if (secId === "settled") {
+        if (settledHeader) assign(settledHeader, base);
+        if (settledPlaceholder) assign(settledPlaceholder, base + 2);
+        settledRows.forEach((li, i) => assign(li, base + 10 + i * 2));
+        if (settledMore && !settledMore.hidden) {
+          let lastVis = -1;
+          for (let i = 0; i < settledRows.length; i++) {
+            if (!settledRows[i].hasAttribute("data-t3x-shelf-folded")) lastVis = i;
+            else break;
+          }
+          assign(settledMore, lastVis >= 0 ? base + 10 + lastVis * 2 + 1 : base + 5);
+        }
+        if (settledNativeMore) assign(settledNativeMore, base + 9900);
+      }
+    });
+
+    // Clean stale attributes/orders on any rows no longer assigned.
+    for (const el of list.querySelectorAll(":scope > [data-t3x-rg]")) {
+      if (!assignedRg.has(el)) el.removeAttribute("data-t3x-rg");
+    }
+    for (const el of list.querySelectorAll(":scope > [data-t3x-rg-collapsed]")) {
+      if (!collapsedSet.has(el)) el.removeAttribute("data-t3x-rg-collapsed");
+    }
+    for (const el of collapsedSet) {
+      const sec = el.getAttribute("data-t3x-rg") || "";
+      if (el.getAttribute("data-t3x-rg-collapsed") !== sec) el.setAttribute("data-t3x-rg-collapsed", sec);
+    }
+    for (const el of list.querySelectorAll(":scope > [data-t3x-rg-ord]")) {
+      if (!assignedOrd.has(el) && !el.getAttribute(OWN)?.startsWith("fit-more-")) clearListOrder(el);
+    }
+    syncResultGroupRowEdges(list);
+  }
+
   // ---------- sidebar sections: dynamic auto-fit (Option A) ----------
   // Dynamically measures the sidebar scroll viewport and every section's rows so each present
   // section's header and at least its first thread stay in view without scrolling. Prioritizes
-  // Working rows first, then balances Active / Pinned / open Older, then Snoozed / Settled.
+  // Working rows first, then balances Active / Result Groups / Pinned / open Older, then Snoozed / Settled.
   const FIT_LABELS = Object.freeze({
     pinned: "pinned",
     active: "open",
     older: "older",
+    "needs-input": "needs input",
+    "dont-settle": "don't settle",
+    "read-first": "read first",
+    "safe-to-settle": "safe to settle",
+    other: "other",
     working: "working",
     snoozed: "snoozed",
     settled: "settled",
   });
-  const fitExpanded = { pinned: false, active: false, older: false, working: false, snoozed: false, settled: false };
+  const fitExpanded = Object.fromEntries(FIT_SECTIONS.map((id) => [id, false]));
   const fitTookShelf = { snoozed: false, settled: false };
   const fitState = Object.fromEntries(FIT_SECTIONS.map((id) => [id, { toggleNode: null, hasExtraHidden: false, rows: [], lastAnchorEl: null, expandAnchorEl: null }]));
   let fitRowHeights = new WeakMap();
@@ -5685,6 +6199,10 @@
       const hdr = findShelfToggle(secId);
       if (hdr?.isConnected) { hdr.focus({ preventScroll: true }); return; }
     }
+    if (RESULT_GROUP_IDS.includes(secId)) {
+      const rgBtn = rgState[secId]?.headerNode?.querySelector?.(".t3x-rg-btn");
+      if (rgBtn?.isConnected && !rgState[secId].headerNode.hidden) { rgBtn.focus({ preventScroll: true }); return; }
+    }
     if (secId === "older") {
       const olderBtn = features.older?.node?.querySelector?.(".t3x-older-btn");
       if (olderBtn?.isConnected && !features.older.node.hidden) { olderBtn.focus({ preventScroll: true }); return; }
@@ -5715,7 +6233,7 @@
   }
   const isSidebarInteractiveTarget = (target) => {
     if (!target || target.nodeType !== 1) return false;
-    if (target.closest?.('li[data-thread-item], li[data-t3x^="fit-more-"], li[data-t3x^="shelf-more-"], li[data-t3x="older"], [data-testid^="sidebar-"][data-testid$="-shelf-toggle"]')) return true;
+    if (target.closest?.('li[data-thread-item], li[data-t3x^="fit-more-"], li[data-t3x^="shelf-more-"], li[data-t3x^="rg-hdr-"], li[data-t3x="older"], [data-testid^="sidebar-"][data-testid$="-shelf-toggle"]')) return true;
     const list = findFitList();
     return Boolean(list && list.contains(target));
   };
@@ -5890,16 +6408,24 @@
     if (!snoozeExpanded) { fitExpanded.snoozed = false; fitTookShelf.snoozed = false; fitState.snoozed.expandAnchorEl = null; }
     if (!settleExpanded) { fitExpanded.settled = false; fitTookShelf.settled = false; fitState.settled.expandAnchorEl = null; }
 
-    const rawRows = { pinned: [], active: [], older: [], working: [], snoozed: [], settled: [] };
+    const rawRows = Object.fromEntries(FIT_SECTIONS.map((id) => [id, []]));
     const extraHidden = { snoozed: 0, settled: 0 };
     const shelfToggleH = { snoozed: 0, settled: 0 };
     let settledNativeMoreH = 0;
     let shelfHeaderCount = 0;
+    let rgHeaderCount = 0;
     let olderHeaderVisible = false;
     let zone = "top";
     for (const li of list.children) {
       const own = li.getAttribute(OWN);
       if (own?.startsWith("fit-more-")) continue;
+      if (own?.startsWith("rg-hdr-")) {
+        if (!li.hidden) {
+          rgHeaderCount++;
+          chromeH += fitElementHeight(li, rowGap, false);
+        }
+        continue;
+      }
       if (own === "shelf-more-snoozed" || own === "shelf-more-settled") {
         const key = own === "shelf-more-snoozed" ? "snoozed" : "settled";
         if (!li.hidden) {
@@ -5982,6 +6508,16 @@
           continue;
         }
         if (zone === "active") {
+          if (list.hasAttribute("data-t3x-rg-active")) {
+            const gid = li.getAttribute("data-t3x-rg");
+            if (gid && Object.prototype.hasOwnProperty.call(rawRows, gid)) {
+              if (!li.hasAttribute("data-t3x-rg-collapsed")) {
+                if (shelfParent.startsWith("group:active:")) chromeH += fitElementHeight(li, rowGap, false);
+                else rawRows[gid].push(li);
+              }
+              continue;
+            }
+          }
           if (settings.foldOlder && li.hasAttribute("data-t3x-older")) {
             if (settings.olderOpen) rawRows.older.push(li);
           } else {
@@ -6002,8 +6538,8 @@
       chromeH += fitElementHeight(li, rowGap, li.classList.contains("mt-auto"));
     }
 
-    // If only one section exists with no shelf or older header below it, there is no other section to reveal.
-    const presentSections = (rawRows.pinned.length > 0 ? 1 : 0) + (rawRows.active.length > 0 ? 1 : 0) + (olderHeaderVisible ? 1 : 0) + shelfHeaderCount;
+    // If only one section exists with no shelf, result group, or older header below it, there is no other section to reveal.
+    const presentSections = (rawRows.pinned.length > 0 ? 1 : 0) + (rawRows.active.length > 0 ? 1 : 0) + (olderHeaderVisible ? 1 : 0) + rgHeaderCount + shelfHeaderCount;
     if (presentSections < 2) {
       for (const li of D.querySelectorAll("li[data-t3x-fit-folded]")) li.removeAttribute("data-t3x-fit-folded");
       for (const u of D.querySelectorAll("ul[data-t3x-fit-shelf]")) u.removeAttribute("data-t3x-fit-shelf");
@@ -6017,12 +6553,13 @@
           if (hadFocus) focusFitFallback(id, rawRows[id]);
         }
       }
+      syncResultGroupRowEdges(list);
       return;
     }
 
     // Reset temporary expands on project-scope switch (not on small row updates or pagination).
     const scope = list.closest('[data-slot="sidebar-content"]')?.getAttribute("data-sidebar-scope") ?? "";
-    const allKeys = [...rawRows.pinned, ...rawRows.active, ...rawRows.working].map((li) => li.getAttribute("data-thread-item") || "");
+    const allKeys = [...rawRows.pinned, ...rawRows.active, ...RESULT_GROUP_IDS.flatMap((id) => rawRows[id]), ...rawRows.working].map((li) => li.getAttribute("data-thread-item") || "");
     if (fitLastList !== null && ((fitLastScope !== scope) || shelfScopeChanged(fitLastKeys, allKeys, "active"))) {
       resetFitExpandState();
     }
@@ -6083,7 +6620,10 @@
       }
     }
 
-    const plan = fitSectionsPlan(sectionsInput, vpH - chromeH, { foldHeight });
+    const primaryOrder = list.hasAttribute("data-t3x-rg-active")
+      ? [...normalizeSectionOrder(settings.sectionOrder).filter((id) => id !== "snoozed" && id !== "settled"), "pinned", "active", "older"]
+      : null;
+    const plan = fitSectionsPlan(sectionsInput, vpH - chromeH, primaryOrder ? { foldHeight, primaryOrder } : { foldHeight });
     const foldedSet = new Set();
     const overrideShelves = [];
     let hideSettledMore = false;
@@ -6102,7 +6642,7 @@
         } else if (li.getAttribute("data-t3x-fit-folded") === id) {
           li.removeAttribute("data-t3x-fit-folded");
           unfoldedAny = true;
-          if (id === "active" || id === "older") unfoldedActiveOrOlder = true;
+          if (id === "active" || id === "older" || RESULT_GROUP_IDS.includes(id)) unfoldedActiveOrOlder = true;
         }
       });
       if (sp.overridesShelfToggle) overrideShelves.push(id);
@@ -6122,7 +6662,15 @@
         const hadFocus = node.contains(D.activeElement);
         const anchor = sp.toggleAfterIndex >= 0 ? rows[sp.toggleAfterIndex] : null;
         if (sp.toggleMode === "more") st.lastAnchorEl = anchor;
-        if (anchor && (node.parentElement !== list || node.previousElementSibling !== anchor)) {
+        if (list.hasAttribute("data-t3x-rg-list")) {
+          if (node.parentElement !== list) {
+            list.append(node);
+            if (hadFocus) node.firstElementChild?.focus({ preventScroll: true });
+          }
+          const aOrd = Number(anchor?.getAttribute?.("data-t3x-rg-ord"));
+          if (Number.isFinite(aOrd)) setListOrder(node, aOrd + 1);
+        } else if (anchor && (node.parentElement !== list || node.previousElementSibling !== anchor)) {
+          clearListOrder(node);
           anchor.after(node);
           if (hadFocus) node.firstElementChild?.focus({ preventScroll: true });
         }
@@ -6148,7 +6696,7 @@
         const old = li.getAttribute("data-t3x-fit-folded");
         li.removeAttribute("data-t3x-fit-folded");
         unfoldedAny = true;
-        if (old === "active" || old === "older") unfoldedActiveOrOlder = true;
+        if (old === "active" || old === "older" || RESULT_GROUP_IDS.includes(old)) unfoldedActiveOrOlder = true;
       }
     }
     const shelfAttr = overrideShelves.join(" ");
@@ -6164,8 +6712,9 @@
     if (hideSettledMore && !list.hasAttribute("data-t3x-fit-hide-settled-more")) {
       list.setAttribute("data-t3x-fit-hide-settled-more", "");
     }
+    syncResultGroupRowEdges(list);
     if (unfoldedActiveOrOlder && settings.timeGaps && !opts?.fromGaps) {
-      const tracked = [...rawRows.active, ...rawRows.older];
+      const tracked = [...rawRows.active, ...rawRows.older, ...RESULT_GROUP_IDS.flatMap((id) => rawRows[id])];
       const beforeGaps = tracked.map((li) => li.hasAttribute("data-t3x-gap"));
       decorateGaps();
       if (tracked.some((li, i) => li.hasAttribute("data-t3x-gap") !== beforeGaps[i])) {
@@ -6251,6 +6800,18 @@
     const marked = new Set(D.querySelectorAll("li[data-t3x-gap]"));
     if (on && gapTimes) {
       for (const ph of D.querySelectorAll('li[data-testid="sidebar-active-placeholder"]')) {
+        const ul = ph.parentElement;
+        if (ul?.hasAttribute("data-t3x-rg-active")) {
+          for (const gid of RESULT_GROUP_IDS) {
+            const run = rgState[gid].rows.filter((li) => li.isConnected && li.checkVisibility());
+            gapsBefore(run.map(rowTime)).forEach((g, i) => {
+              if (!g) return;
+              marked.delete(run[i]);
+              if (!run[i].hasAttribute("data-t3x-gap")) run[i].setAttribute("data-t3x-gap", "");
+            });
+          }
+          continue;
+        }
         let run = [];
         const flush = () => {
           gapsBefore(run.map(rowTime)).forEach((g, i) => {
@@ -7431,7 +7992,7 @@
   const SETTLE_SKIP_SHELVES = new Set(["shelf:working", "shelf:snoozed", "shelf:settled"]);
 
   function fetchSettle() {
-    if (disposed || !settings.settleStates || settleInflight) return settleInflight;
+    if (disposed || (!settings.settleStates && !settings.resultGroups) || settleInflight) return settleInflight;
     const ctrl = new AbortController();
     requests.add(ctrl);
     const kill = setTimeout(() => ctrl.abort(), 10e3);
@@ -8311,6 +8872,11 @@
       syncShelfLimits(opts);
     } catch (e) {
       noteError("shelves", e);
+    }
+    try {
+      syncResultGroups();
+    } catch (e) {
+      noteError("resultGroups", e);
     }
     try {
       decorateNeeds();
@@ -9721,6 +10287,93 @@
     if (sticky) body.style.scrollPaddingBottom = `${Math.ceil(ui.dockbar.getBoundingClientRect().height)}px`;
     else body.style.removeProperty("scroll-padding-bottom");
   }
+  function sectionOrderControl() {
+    const order = normalizeSectionOrder(settings.sectionOrder);
+    const isDef = sectionOrderIsDefault(order);
+    const moveRow = (id, idx, delta) => {
+      const next = moveSectionOrder(order, id, delta);
+      const nextIdx = next.indexOf(id);
+      const focusKey = delta < 0
+        ? (nextIdx === 0 ? `sec-down-${id}` : `sec-up-${id}`)
+        : (nextIdx === next.length - 1 ? `sec-up-${id}` : `sec-down-${id}`);
+      change({ sectionOrder: next }, { focusOverride: focusKey });
+    };
+    return h("div", { class: "t3x-set t3x-so-box" },
+      h("div", { class: "t3x-so-head" },
+        h("span", { class: "t3x-set-label", text: "Section order" }),
+        h("button", {
+          type: "button",
+          class: "t3x-so-reset",
+          "data-focus": "sec-order-reset",
+          disabled: isDef,
+          title: "Restore default section order",
+          onclick: () => change({ sectionOrder: [...SECTION_ORDER_DEFAULT] }, { focusOverride: "sw-resultGroups" }),
+        }, "Reset"),
+      ),
+      h("div", { class: "t3x-note t3x-so-note", text: "Drag rows or click ↑ ↓ to rearrange sections live. Pinned stays at the top; Other appears only if a thread has no status yet." }),
+      h("div", { class: "t3x-so-list", role: "list", "aria-label": "Sidebar section order" },
+        order.map((id, idx) => {
+          const meta = SECTION_META[id];
+          const row = h("div", {
+            class: "t3x-so-item",
+            role: "listitem",
+            draggable: "true",
+            "data-sec-id": id,
+            ondragstart: (e) => {
+              rgDragId = id;
+              row.classList.add("t3x-so-dragging");
+              try { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", id); } catch {}
+            },
+            ondragend: () => {
+              rgDragId = null;
+              row.classList.remove("t3x-so-dragging");
+              row.parentElement?.querySelectorAll(".t3x-so-over").forEach((n) => n.classList.remove("t3x-so-over"));
+            },
+            ondragover: (e) => {
+              if (!rgDragId || rgDragId === id) return;
+              e.preventDefault();
+              row.classList.add("t3x-so-over");
+            },
+            ondragleave: () => row.classList.remove("t3x-so-over"),
+            ondrop: (e) => {
+              e.preventDefault();
+              row.classList.remove("t3x-so-over");
+              const from = rgDragId || (e.dataTransfer?.getData?.("text/plain") || "");
+              rgDragId = null;
+              if (!from || from === id) return;
+              change({ sectionOrder: reorderSectionOrder(order, from, id) });
+            },
+          },
+            h("span", { class: "t3x-so-grip", "aria-hidden": "true", text: "⠿" }),
+            h("span", { class: "t3x-so-dot", "data-sec-dot": id, "aria-hidden": "true" }),
+            h("span", { class: "t3x-so-name", text: meta.label }),
+            meta.kind === "native" ? h("span", { class: "t3x-so-tag", text: "native" }) : null,
+            h("span", { class: "t3x-so-btns" },
+              h("button", {
+                type: "button",
+                class: "t3x-so-mv",
+                "data-focus": `sec-up-${id}`,
+                disabled: idx === 0,
+                "aria-label": `Move ${meta.label} up`,
+                title: `Move ${meta.label} up`,
+                onclick: (e) => { e.stopPropagation(); moveRow(id, idx, -1); },
+              }, "↑"),
+              h("button", {
+                type: "button",
+                class: "t3x-so-mv",
+                "data-focus": `sec-down-${id}`,
+                disabled: idx === order.length - 1,
+                "aria-label": `Move ${meta.label} down`,
+                title: `Move ${meta.label} down`,
+                onclick: (e) => { e.stopPropagation(); moveRow(id, idx, 1); },
+              }, "↓"),
+            ),
+          );
+          return row;
+        }),
+      ),
+    );
+  }
   function panelBody() {
     if (!catalog) loadCatalog();
     const mode = lastState?.handover?.mode;
@@ -9746,6 +10399,8 @@
       h("section", {}, h("h3", { text: "Sidebar" }),
         sw(addonSettingLabel("needsYou"), "needsYou", "Shows a red Needs you pill on threads whose latest reply footer lists open items for you."),
         sw("Thread settle states", "settleStates", "Shows Read first, Don't settle, or Can settle in the bottom lane on open threads, with 1-click Keep / Done reading."),
+        sw("Result status groups", "resultGroups", "Splits open threads into collapsible Needs input, Don't settle, Read first, and Safe to settle groups (like Working and Snoozed). Replaces Older than 2 days while on."),
+        sectionOrderControl(),
         sw(addonSettingLabel("compactThreads"), "compactThreads", "Project icon and title on one line; hover the icon for the project and branch."),
         sw(addonSettingLabel("oneRowTitles"), "oneRowTitles", "Long titles end in \u2026 but keep a trailing number like (2). Off: titles wrap only as needed, "
           + (settings.compactThreads ? "up to the lines picked below." : "in full (pick a limit with compact threads on).")),
@@ -9835,12 +10490,12 @@
   }
   function change(patch, opts = {}) {
     const wasTeam = settings.footerTeam;
-    const prevSnoozed = settings.snoozedRule, prevSettled = settings.settledRule, prevFit = settings.fitSections;
+    const prevSnoozed = settings.snoozedRule, prevSettled = settings.settledRule, prevFit = settings.fitSections, prevRg = settings.resultGroups;
     settings = patch === null ? readSettings("{}") : readSettings(JSON.stringify({ ...settings, ...patch }));
-    if (patch === null || prevFit !== settings.fitSections) {
+    if (patch === null || prevFit !== settings.fitSections || prevRg !== settings.resultGroups) {
       resetFitExpandState();
       clearFitHeightCache();
-    } else if (patch && (patchTouchesFonts(patch) || ["compactThreads", "oneRowTitles", "titleLines", "tighter", "inlineIcon", "projectFull", "timeGaps", "workingHeader", "needsYou", "settleStates", "snoozedHat", "settledDone"].some((k) => Object.prototype.hasOwnProperty.call(patch, k)))) {
+    } else if (patch && (patchTouchesFonts(patch) || ["compactThreads", "oneRowTitles", "titleLines", "tighter", "inlineIcon", "projectFull", "timeGaps", "workingHeader", "needsYou", "settleStates", "resultGroups", "sectionOrder", "resultGroupOpen", "snoozedHat", "settledDone"].some((k) => Object.prototype.hasOwnProperty.call(patch, k)))) {
       clearFitHeightCache();
     }
     if (patch === null || !shelfRuleEqual(prevSnoozed, settings.snoozedRule)) {
@@ -9872,7 +10527,7 @@
     else burnData = null;
     if (settings.needsYou) fetchNeeds();
     else needsData = null;
-    if (settings.settleStates) fetchSettle();
+    if (settings.settleStates || settings.resultGroups) fetchSettle();
     else settleData = null;
     render({ user: true });
     // Rebuilding the panel throws away an open font menu. The pill has already updated that row; the
@@ -10867,10 +11522,11 @@
   listen(W, "storage", (e) => {
     if (e.key === SETTINGS_KEY) {
       checkCancel("options");
-      const prevSnoozed = settings.snoozedRule, prevSettled = settings.settledRule, prevFit = settings.fitSections;
+      const prevSnoozed = settings.snoozedRule, prevSettled = settings.settledRule, prevFit = settings.fitSections, prevRg = settings.resultGroups;
       settings = readSettings(e.newValue);
-      if (prevFit !== settings.fitSections) resetFitExpandState();
+      if (prevFit !== settings.fitSections || prevRg !== settings.resultGroups) resetFitExpandState();
       clearFitHeightCache();
+      if ((settings.settleStates || settings.resultGroups) && !settleData) fetchSettle();
       if (!shelfRuleEqual(prevSnoozed, settings.snoozedRule)) {
         shelfExpandedAll.snoozed = false;
         fitExpanded.snoozed = false;
@@ -11482,6 +12138,7 @@
     for (const el of D.querySelectorAll("[data-t3x-fit-folded]")) el.removeAttribute("data-t3x-fit-folded");
     for (const el of D.querySelectorAll("[data-t3x-fit-shelf]")) el.removeAttribute("data-t3x-fit-shelf");
     for (const el of D.querySelectorAll("[data-t3x-fit-hide-settled-more]")) el.removeAttribute("data-t3x-fit-hide-settled-more");
+    clearResultGroupsDom();
     for (const el of D.querySelectorAll("[data-t3x-older]")) el.removeAttribute("data-t3x-older");
     for (const el of D.querySelectorAll("[data-t3x-tailnet]")) el.removeAttribute("data-t3x-tailnet");
     for (const el of D.querySelectorAll("[data-t3x-clock]")) el.removeAttribute("data-t3x-clock");

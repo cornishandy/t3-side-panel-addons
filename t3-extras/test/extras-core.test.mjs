@@ -1783,3 +1783,56 @@ test("sidebar dynamic auto-fit (Option A): settings, Working priority, natural f
   assert.equal(withNativeMore.naturalFit, false);
   assert.equal(withNativeMore.sections.settled.hideNativeMore, true);
 });
+
+test("sidebar result status groups & section order: defaults, normalization, move/reorder, classification, and Auto-Fit primaryOrder", () => {
+  const d = C.readSettings(null);
+  assert.equal(d.resultGroups, true, "resultGroups defaults to on");
+  assert.equal(C.rootAttrs(d)["data-t3x-result-groups"], "");
+  assert.equal(C.rootAttrs(C.readSettings(JSON.stringify({ resultGroups: false })))["data-t3x-result-groups"], null);
+  assert.deepEqual(plain(d.sectionOrder), ["needs-input", "dont-settle", "working", "read-first", "safe-to-settle", "other", "snoozed", "settled"]);
+  assert.equal(C.sectionOrderIsDefault(d.sectionOrder), true);
+  assert.deepEqual(plain(d.resultGroupOpen), { "needs-input": true, "dont-settle": true, "read-first": true, "safe-to-settle": true, other: true });
+
+  // Corrupted/partial sectionOrder & resultGroupOpen normalize safely without dropping sections or accepting unknown keys.
+  const norm = plain(C.readSettings(JSON.stringify({
+    sectionOrder: ["working", "bogus", "working", "settled", "needs-input"],
+    resultGroupOpen: { "needs-input": false, "read-first": "no", bogus: false },
+  })));
+  assert.deepEqual(norm.sectionOrder, ["working", "settled", "needs-input", "dont-settle", "read-first", "safe-to-settle", "other", "snoozed"]);
+  assert.equal(C.sectionOrderIsDefault(norm.sectionOrder), false);
+  assert.deepEqual(norm.resultGroupOpen, { "needs-input": false, "dont-settle": true, "read-first": true, "safe-to-settle": true, other: true });
+
+  // moveSectionOrder & reorderSectionOrder clamp cleanly and stay pure.
+  const movedUp = plain(C.moveSectionOrder(d.sectionOrder, "working", -1));
+  assert.deepEqual(movedUp.slice(0, 3), ["needs-input", "working", "dont-settle"]);
+  assert.deepEqual(plain(C.moveSectionOrder(d.sectionOrder, "needs-input", -1)), plain(d.sectionOrder));
+  assert.deepEqual(plain(C.moveSectionOrder(d.sectionOrder, "settled", 1)), plain(d.sectionOrder));
+  const dragged = plain(C.reorderSectionOrder(d.sectionOrder, "safe-to-settle", "needs-input"));
+  assert.equal(dragged[0], "safe-to-settle");
+  assert.equal(dragged[1], "needs-input");
+
+  // classifyRowResultGroup maps /settle + /needs + DOM fallback deterministically.
+  assert.equal(C.classifyRowResultGroup({ state: "settle" }, { n: 1 }), "needs-input", "/needs count wins");
+  assert.equal(C.classifyRowResultGroup({ state: "needs" }, null), "needs-input");
+  assert.equal(C.classifyRowResultGroup({ state: "hold" }, null), "dont-settle");
+  assert.equal(C.classifyRowResultGroup({ state: "read" }, null), "read-first");
+  assert.equal(C.classifyRowResultGroup({ state: "settle" }, null), "safe-to-settle");
+  assert.equal(C.classifyRowResultGroup(null, null, "Approval"), "needs-input");
+  assert.equal(C.classifyRowResultGroup(null, null, "Failed"), "dont-settle");
+  assert.equal(C.classifyRowResultGroup({ state: "none" }, null, "5m"), "other");
+
+  // fitSectionsPlan respects primaryOrder when budgeting Result Status Groups.
+  const mkRows = (n, h = 36) => Array.from({ length: n }, () => ({ height: h, protected: false }));
+  const rgFit = plain(C.fitSectionsPlan([
+    { id: "needs-input", items: mkRows(6) },
+    { id: "dont-settle", items: mkRows(2) },
+    { id: "working", items: mkRows(2) },
+    { id: "read-first", items: mkRows(5) },
+    { id: "safe-to-settle", items: mkRows(6) },
+  ], 340, { foldHeight: 28, primaryOrder: ["needs-input", "dont-settle", "working", "read-first", "safe-to-settle"] }));
+  assert.equal(rgFit.naturalFit, false);
+  assert.equal(rgFit.sections["needs-input"].folded[0], false);
+  assert.equal(rgFit.sections["read-first"].folded[0], false);
+  assert.equal(rgFit.sections["safe-to-settle"].folded[0], false);
+  assert.equal(rgFit.sections["needs-input"].showToggle, true);
+});

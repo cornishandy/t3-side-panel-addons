@@ -1009,8 +1009,199 @@ html[data-t3x-working] .t3x-fit-more-btn[data-t3x-fit-toggle="snoozed"] {
   &:hover > .t3x-fit-pill { background: color-mix(in oklab, var(--warning, currentColor) 17%, transparent); }
   & > .t3x-fit-rule { background: linear-gradient(90deg, color-mix(in oklab, var(--warning, currentColor) 32%, transparent), transparent); }
 }
+
+/* ---------- sidebar sections: result status groups & reorderable section order ----------
+ * Collapsible semantic section headers (Needs input, Don't settle, Read first, Safe to settle,
+ * and Other when non-empty) styled like T3's Working & Snoozed headers: tinted band, 2px matching
+ * rule, tabular count, and chevron. Rows stay untinted so Working keeps its unique blue wash.
+ * CSS Flexbox order rearranges sections cleanly without moving T3's React-owned DOM nodes. */
+
+:root {
+  --t3x-rg-needs: #8b5cf6;
+  --t3x-rg-dont: var(--destructive, #ef4444);
+  --t3x-rg-read: #0ea5a4;
+  --t3x-rg-safe: var(--success, #16a34a);
+  --t3x-rg-other: var(--sidebar-foreground, currentColor);
+  --t3x-rg-band: 11%;
+  --t3x-rg-band-hover: 17%;
+  --t3x-rg-line: 52%;
+}
+html.dark {
+  --t3x-rg-band: 13%;
+  --t3x-rg-band-hover: 19%;
+  --t3x-rg-line: 54%;
+}
+
+ul[data-t3x-rg-list] { display: flex; flex-direction: column; }
+ul[data-t3x-rg-list] > li:is([data-testid="sidebar-working-header"], [data-testid="sidebar-snoozed-header"], [data-testid="sidebar-settled-header"]) { margin-top: 0 !important; }
+html[data-t3x-result-groups]:not([data-t3x-selecting]) li[data-t3x-rg-collapsed] { display: none; }
+html[data-t3x-compact] ul[data-t3x-rg-list] > li[data-thread-item][data-t3x-rg-first] { background-image: none; }
+html[data-t3x-compact]:not([data-t3x-gaps]) ul[data-t3x-rg-list] > li[data-thread-item][data-t3x-rg-mid] {
+  --t3x-thread-rule: color-mix(in oklab, var(--sidebar-foreground, currentColor) 22%, transparent);
+  background: linear-gradient(var(--t3x-thread-rule), var(--t3x-thread-rule)) no-repeat;
+  background-size: 25% 1px;
+  background-position: var(--sidebar-row-content-inset, .5rem) 0;
+}
+
+.t3x-rg-hdr {
+  list-style: none;
+  margin: 0 .125rem;
+  padding-top: 6px;
+}
+.t3x-rg-hdr[data-t3x-rg-sec="needs-input"] { --t3x-rg-c: var(--t3x-rg-needs); --t3x-rg-ink: color-mix(in oklab, #7c3aed 38%, var(--sidebar-foreground, var(--foreground))); }
+.t3x-rg-hdr[data-t3x-rg-sec="dont-settle"] { --t3x-rg-c: var(--t3x-rg-dont); --t3x-rg-ink: color-mix(in oklab, var(--destructive, #dc2626) 38%, var(--sidebar-foreground, var(--foreground))); }
+.t3x-rg-hdr[data-t3x-rg-sec="read-first"] { --t3x-rg-c: var(--t3x-rg-read); --t3x-rg-ink: color-mix(in oklab, #0f766e 34%, var(--sidebar-foreground, var(--foreground))); }
+.t3x-rg-hdr[data-t3x-rg-sec="safe-to-settle"] { --t3x-rg-c: var(--t3x-rg-safe); --t3x-rg-ink: color-mix(in oklab, var(--success, #16a34a) 34%, var(--sidebar-foreground, var(--foreground))); }
+.t3x-rg-hdr[data-t3x-rg-sec="other"] { --t3x-rg-c: var(--t3x-rg-other); --t3x-rg-ink: color-mix(in oklab, var(--sidebar-foreground, var(--foreground)) 82%, transparent); --t3x-rg-band: 7.5%; --t3x-rg-band-hover: 11.5%; --t3x-rg-line: 30%; }
+
+.t3x-rg-btn {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  width: 100%;
+  height: 2rem;
+  padding: 0 .5rem;
+  border: 0;
+  border-radius: var(--control-radius, .375rem);
+  background: color-mix(in oklab, var(--t3x-rg-c) var(--t3x-rg-band), transparent);
+  color: var(--t3x-rg-ink);
+  font: 600 .75rem/1 var(--font-sans);
+  letter-spacing: .015em;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease-out;
+  &:hover { background: color-mix(in oklab, var(--t3x-rg-c) var(--t3x-rg-band-hover), transparent); }
+  &:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: -2px; }
+}
+.t3x-rg-label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t3x-rg-rule {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: color-mix(in oklab, var(--t3x-rg-c) var(--t3x-rg-line), transparent);
+}
+.t3x-rg-count { flex: none; font-weight: 500; font-variant-numeric: tabular-nums; }
+.t3x-rg-chev {
+  flex: none;
+  width: .75rem;
+  height: .75rem;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / .75rem no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / .75rem no-repeat;
+  transition: transform 140ms cubic-bezier(.23, 1, .32, 1);
+  [aria-expanded="false"] > & { transform: rotate(-90deg); }
+}
+
+.t3x-fit-more-btn[data-t3x-fit-toggle="needs-input"] {
+  color: color-mix(in oklab, #7c3aed 38%, var(--sidebar-foreground, var(--foreground)));
+  & > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-needs) 13%, transparent); }
+  &:hover > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-needs) 20%, transparent); }
+  & > .t3x-fit-rule { background: linear-gradient(90deg, color-mix(in oklab, var(--t3x-rg-needs) 34%, transparent), transparent); }
+}
+.t3x-fit-more-btn[data-t3x-fit-toggle="dont-settle"] {
+  color: color-mix(in oklab, var(--destructive, #dc2626) 38%, var(--sidebar-foreground, var(--foreground)));
+  & > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-dont) 13%, transparent); }
+  &:hover > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-dont) 20%, transparent); }
+  & > .t3x-fit-rule { background: linear-gradient(90deg, color-mix(in oklab, var(--t3x-rg-dont) 34%, transparent), transparent); }
+}
+.t3x-fit-more-btn[data-t3x-fit-toggle="read-first"] {
+  color: color-mix(in oklab, #0f766e 34%, var(--sidebar-foreground, var(--foreground)));
+  & > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-read) 13%, transparent); }
+  &:hover > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-read) 20%, transparent); }
+  & > .t3x-fit-rule { background: linear-gradient(90deg, color-mix(in oklab, var(--t3x-rg-read) 34%, transparent), transparent); }
+}
+.t3x-fit-more-btn[data-t3x-fit-toggle="safe-to-settle"] {
+  color: color-mix(in oklab, var(--success, #16a34a) 34%, var(--sidebar-foreground, var(--foreground)));
+  & > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-safe) 13%, transparent); }
+  &:hover > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-safe) 20%, transparent); }
+  & > .t3x-fit-rule { background: linear-gradient(90deg, color-mix(in oklab, var(--t3x-rg-safe) 34%, transparent), transparent); }
+}
+
+/* Section order drag/button control inside ✦ Add-ons -> Settings -> Sidebar */
+.t3x-so-box {
+  margin: 8px 0 10px 38px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--foreground) 2.5%, transparent);
+}
+.t3x-so-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.t3x-so-head .t3x-set-label { font-size: 12px; font-weight: 600; }
+.t3x-so-reset {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: 500 11px/1 var(--font-sans);
+  padding: 3px 7px;
+  cursor: pointer;
+  &:hover:not(:disabled) { color: var(--foreground); background: color-mix(in oklab, var(--foreground) 6%, transparent); }
+  &:disabled { opacity: .38; cursor: default; }
+}
+.t3x-so-note { margin: 0 0 7px !important; font-size: 11px; }
+.t3x-so-list { display: flex; flex-direction: column; gap: 4px; }
+.t3x-so-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--foreground) 2%, transparent);
+  cursor: grab;
+  user-select: none;
+  &:hover { background: color-mix(in oklab, var(--foreground) 5%, transparent); }
+}
+.t3x-so-item.t3x-so-dragging { opacity: .45; }
+.t3x-so-item.t3x-so-over { border-color: var(--primary, var(--ring)); }
+.t3x-so-grip { color: var(--muted-foreground); font-size: 12px; line-height: 1; letter-spacing: -1px; flex: none; }
+.t3x-so-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--muted-foreground); }
+.t3x-so-dot[data-sec-dot="needs-input"] { background: var(--t3x-rg-needs); }
+.t3x-so-dot[data-sec-dot="dont-settle"] { background: var(--t3x-rg-dont); }
+.t3x-so-dot[data-sec-dot="working"] { background: var(--info, #3b82f6); }
+.t3x-so-dot[data-sec-dot="read-first"] { background: var(--t3x-rg-read); }
+.t3x-so-dot[data-sec-dot="safe-to-settle"] { background: var(--t3x-rg-safe); }
+.t3x-so-dot[data-sec-dot="other"] { background: var(--muted-foreground); }
+.t3x-so-dot[data-sec-dot="snoozed"] { background: var(--warning, #f59e0b); }
+.t3x-so-dot[data-sec-dot="settled"] { background: var(--muted-foreground); }
+html[data-t3x-settled-done] .t3x-so-dot[data-sec-dot="settled"] { background: var(--success, #16a34a); }
+.t3x-so-name { flex: 1; min-width: 0; font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t3x-so-tag {
+  flex: none;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 99px;
+  color: var(--muted-foreground);
+  background: color-mix(in oklab, var(--foreground) 7%, transparent);
+}
+.t3x-so-btns { display: inline-flex; gap: 3px; flex: none; }
+.t3x-so-mv {
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--foreground);
+  font: 500 11px/1 var(--font-sans);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  &:hover:not(:disabled) { background: color-mix(in oklab, var(--foreground) 8%, transparent); }
+  &:disabled { opacity: .3; cursor: default; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .t3x-fit-more-btn, .t3x-fit-pill, .t3x-fit-chev { transition: none; }
+  .t3x-fit-more-btn, .t3x-fit-pill, .t3x-fit-chev, .t3x-rg-btn, .t3x-rg-chev { transition: none; }
 }
 
 /* ---------- gaps by time ----------
