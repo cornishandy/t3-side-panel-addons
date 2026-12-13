@@ -500,7 +500,8 @@ html[data-t3x-working] {
   --t3x-work-wash: 6.5%;
   --t3x-work-wash-hover: 10%;
   --t3x-work-wash-active: 12.5%;
-  --t3x-work-label: var(--info-foreground, var(--info, currentColor));
+  --t3x-work-label: color-mix(in oklab, var(--info, currentColor) 45%, var(--sidebar-foreground, currentColor));
+  --t3x-snooze-label: color-mix(in oklab, var(--warning, #b45309) 42%, var(--sidebar-foreground, currentColor));
   --t3x-snooze-band: 9%;
   --t3x-snooze-band-hover: 14%;
   --t3x-settled-band: 7.5%;
@@ -513,7 +514,8 @@ html.dark[data-t3x-working] {
   --t3x-work-wash: 7%;
   --t3x-work-wash-hover: 11.5%;
   --t3x-work-wash-active: 16%;
-  --t3x-work-label: color-mix(in oklab, var(--info-foreground, var(--info, currentColor)) 72%, var(--sidebar-foreground, currentColor));
+  --t3x-work-label: color-mix(in oklab, var(--info, currentColor) 45%, var(--sidebar-foreground, currentColor));
+  --t3x-snooze-label: color-mix(in oklab, var(--warning, #b45309) 42%, var(--sidebar-foreground, currentColor));
   --t3x-snooze-band: 11%;
   --t3x-snooze-band-hover: 16%;
   --t3x-settled-line: 28%;
@@ -556,13 +558,27 @@ html[data-t3x-working] li[data-sidebar-section="working"] [data-testid="sidebar-
 }
 
 html[data-t3x-working] [data-testid="sidebar-snoozed-shelf-toggle"] {
-  color: color-mix(in oklab, var(--warning-foreground, var(--warning, currentColor)) 85%, var(--sidebar-foreground, currentColor));
+  color: var(--t3x-snooze-label);
   font-weight: 600;
   background: color-mix(in oklab, var(--warning, currentColor) var(--t3x-snooze-band), transparent);
   &:hover { background: color-mix(in oklab, var(--warning, currentColor) var(--t3x-snooze-band-hover), transparent); }
   & > span[aria-hidden].flex-1 {
     background: color-mix(in oklab, var(--warning, currentColor) 50%, transparent);
   }
+}
+
+/* Keep Snoozed row titles and wake-time badges WCAG AA readable across all themes, including
+ * warm/light-surface dark themes (e.g. Orange Dusk) where --info-foreground / --warning-foreground
+ * are near-white and T3's text-secondary-label/70 fades titles below AA contrast. */
+html:is([data-t3x-working], [data-t3x-snoozed-hat]) :is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"])[data-sidebar-parent="shelf:snoozed"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) :is(span.min-w-0.flex-1, span[aria-hidden].flex-1, span.text-start.text-sm, span[data-t3x="sfx"]),
+html:is([data-t3x-working], [data-t3x-snoozed-hat]) li[data-sidebar-section="snoozed"] [data-testid="sidebar-row-outline"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) :is(span.min-w-0.flex-1, span[aria-hidden].flex-1, span.text-start.text-sm, span[data-t3x="sfx"]) {
+  color: color-mix(in oklab, var(--sidebar-foreground, currentColor) 88%, var(--sidebar-muted-foreground, var(--muted-foreground, currentColor)) 12%);
+}
+html:is([data-t3x-working], [data-t3x-snoozed-hat]) :is([data-sidebar-parent="shelf:snoozed"], li[data-sidebar-section="snoozed"] [data-sidebar-row]) .text-info-foreground {
+  color: color-mix(in oklab, var(--info, currentColor) 52%, var(--sidebar-foreground, currentColor));
+}
+html:is([data-t3x-working], [data-t3x-snoozed-hat]) :is([data-sidebar-parent="shelf:snoozed"], li[data-sidebar-section="snoozed"] [data-sidebar-row]) .text-warning-foreground {
+  color: color-mix(in oklab, var(--warning, #b45309) 42%, var(--sidebar-foreground, currentColor));
 }
 
 html[data-t3x-working] [data-testid="sidebar-settled-shelf-toggle"]:not(.text-primary) {
@@ -607,7 +623,7 @@ html[data-t3x-settled-done] {
   --t3x-done-ink: color-mix(in oklab, var(--success-foreground, #15803d) 84%, var(--sidebar-foreground, currentColor) 16%);
   --t3x-done-wash: color-mix(in oklab, var(--success, #16a34a) 5.5%, transparent);
   --t3x-done-rail: color-mix(in oklab, var(--success, #16a34a) 45%, transparent);
-  --t3x-settled-hdr-ink: color-mix(in oklab, var(--success-foreground, #15803d) 88%, var(--sidebar-foreground, currentColor) 12%);
+  --t3x-settled-hdr-ink: color-mix(in oklab, var(--success, #16a34a) 42%, var(--sidebar-foreground, currentColor));
   --t3x-settled-green-band: 11%;
   --t3x-settled-green-band-hover: 15.5%;
   --t3x-check-circle-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M8 1.2a6.8 6.8 0 1 0 0 13.6a6.8 6.8 0 1 0 0-13.6ZM4.3 8.2l2.4 2.4l5.0-5.2l-1.15-1.1L6.7 8.25L5.45 7.0Z' fill='black'/%3E%3C/svg%3E");
@@ -617,7 +633,7 @@ html.dark[data-t3x-settled-done] {
   --t3x-done-ink: color-mix(in oklab, var(--success, #22c55e) 72%, var(--sidebar-foreground, currentColor) 28%);
   --t3x-done-wash: color-mix(in oklab, var(--success, #22c55e) 6.5%, transparent);
   --t3x-done-rail: color-mix(in oklab, var(--success, #22c55e) 48%, transparent);
-  --t3x-settled-hdr-ink: color-mix(in oklab, var(--success-foreground, #4ade80) 78%, var(--sidebar-foreground, currentColor) 22%);
+  --t3x-settled-hdr-ink: color-mix(in oklab, var(--success, #22c55e) 42%, var(--sidebar-foreground, currentColor));
   --t3x-settled-green-band: 13%;
   --t3x-settled-green-band-hover: 18%;
 }
@@ -1088,7 +1104,7 @@ html[data-t3x-working] .t3x-fit-more-btn[data-t3x-fit-toggle="working"] {
   & > .t3x-fit-rule { background: linear-gradient(90deg, color-mix(in oklab, var(--info, currentColor) 34%, transparent), transparent); }
 }
 html[data-t3x-working] .t3x-fit-more-btn[data-t3x-fit-toggle="snoozed"] {
-  color: color-mix(in oklab, var(--warning-foreground, var(--warning, currentColor)) 85%, var(--sidebar-foreground, currentColor));
+  color: var(--t3x-snooze-label);
   & > .t3x-fit-pill { background: color-mix(in oklab, var(--warning, currentColor) 11%, transparent); }
   &:hover > .t3x-fit-pill { background: color-mix(in oklab, var(--warning, currentColor) 17%, transparent); }
   & > .t3x-fit-rule { background: linear-gradient(90deg, color-mix(in oklab, var(--warning, currentColor) 32%, transparent), transparent); }

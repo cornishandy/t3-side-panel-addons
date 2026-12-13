@@ -110,6 +110,40 @@ const THEMES = {
       "--ring": "oklch(0.671712 0.169136 293.929)",
     },
   },
+  orangeDusk: {
+    dark: true,
+    vars: {
+      "--sidebar": "#DCA66F",
+      "--sidebar-foreground": "#1F1308",
+      "--sidebar-muted-foreground": "#3B220B",
+      "--sidebar-border": "#BA8450",
+      "--sidebar-row-hover": "#E6B37D",
+      "--sidebar-row-active": "#EEBE8C",
+      "--info": "#042F5E",
+      "--info-foreground": "#EFF8FF",
+      "--warning": "#521700",
+      "--warning-foreground": "#FFF4E6",
+      "--primary": "#7D2C00",
+      "--ring": "#8A3300",
+    },
+  },
+  yellowDusk: {
+    dark: true,
+    vars: {
+      "--sidebar": "#CAB76B",
+      "--sidebar-foreground": "#1C1708",
+      "--sidebar-muted-foreground": "#31270A",
+      "--sidebar-border": "#AC994E",
+      "--sidebar-row-hover": "#D5C377",
+      "--sidebar-row-active": "#DFCE85",
+      "--info": "#063566",
+      "--info-foreground": "#EFF8FF",
+      "--warning": "#662000",
+      "--warning-foreground": "#FFF6E6",
+      "--primary": "#6D4700",
+      "--ring": "#784F00",
+    },
+  },
 };
 
 const PAGE = `<!doctype html><html class="dark"><head><meta charset="utf-8"><style>
