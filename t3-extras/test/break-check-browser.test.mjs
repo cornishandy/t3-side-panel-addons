@@ -412,12 +412,12 @@ test('break-check names: approved labels, visible pieces, anchors, copy and refr
     await seed({settings:{usageHeader:true,usageComposer:true,chainPill:true,burnTells:true,handoverButton:true},state:{...LOCAL,usage:USAGE},burn:HOT});
     const hidden=()=>ev(`Object.fromEntries(['header','composer'].flatMap(id=>[...window.__T3X_CHECK_TEST__.features[id].node.children].map(x=>[x.getAttribute('data-t3x'),x.hidden])))`);
     await until(`window.__T3X_CHECK_TEST__.features.header.node.querySelector('.t3x-burn-hdr').hidden===false`);
-    assert.deepEqual(await hidden(),{'burn-hdr':false,chain:false,'hdr-usage':false,handover:false,meters:false});
+    assert.deepEqual(await hidden(),{'burn-hdr':false,chain:false,'hdr-usage':false,'read-hdr':true,handover:false,meters:false});
     await ev(`location.hash='#/remote1/thread1';1`);
     await until(`window.__T3X_CHECK_TEST__.features.header.node.querySelector('.t3x-chain').hidden===true`);
-    assert.deepEqual(await hidden(),{'burn-hdr':true,chain:true,'hdr-usage':false,handover:false,meters:false});
+    assert.deepEqual(await hidden(),{'burn-hdr':true,chain:true,'hdr-usage':false,'read-hdr':true,handover:false,meters:false});
     await refresh({...LOCAL,tools:{handover:false}});
-    assert.deepEqual(await hidden(),{'burn-hdr':true,chain:true,'hdr-usage':false,handover:true,meters:true});
+    assert.deepEqual(await hidden(),{'burn-hdr':true,chain:true,'hdr-usage':false,'read-hdr':true,handover:true,meters:true});
     assert.equal(await ev(`window.__T3X_CHECK_TEST__.features.header.node.querySelector('.t3x-hdr-usage').textContent`),'Usage —');
   });
   await t.test('inserted-part false alarm removes all its displayed pieces and alert surfaces',async()=>{
