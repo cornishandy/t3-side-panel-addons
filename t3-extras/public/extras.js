@@ -7427,20 +7427,27 @@
   }
 
   // ✦ panel button in the sidebar footer row (always on: it is the off switch for everything else).
+  const isFooterRightItem = (li) => !li.hasAttribute(OWN) && (li.classList.contains("ml-auto") || li.classList.contains("ms-auto"));
   features.panel = {
     on: () => true,
     node: null,
-    find: () => single('[data-slot="sidebar-footer"] > ul[data-slot="sidebar-menu"]'),
+    // Nightly 6171 wrapped ul[data-slot="sidebar-menu"] in a div.drag-region inside sidebar-footer.
+    find: () => single('[data-slot="sidebar-footer"] ul[data-slot="sidebar-menu"]'),
     build() {
       const btn = h("button", { type: "button", class: "t3x-star", "aria-label": "Add-ons (switch each one on or off)", title: "Add-ons", "aria-haspopup": "dialog", "aria-expanded": "false", onclick: (e) => openPanel(e.currentTarget) }, "✦");
       return h("li", { [OWN]: "panel-li", class: "t3x-star-li" }, btn);
     },
     mount(anchor, node) {
       // After T3's own icon buttons, before its right-aligned item (if any).
-      const right = [...anchor.children].find((li) => !li.hasAttribute(OWN) && li.classList.contains("ml-auto"));
+      const right = [...anchor.children].find(isFooterRightItem);
       anchor.insertBefore(node, right ?? null);
     },
-    update() {},
+    update(node) {
+      const anchor = node?.parentElement;
+      if (!anchor || node.contains(D.activeElement)) return;
+      const right = [...anchor.children].find(isFooterRightItem);
+      if (right && (right.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)) anchor.insertBefore(node, right);
+    },
   };
 
   // ---------- burn-rate tells: /burn every 30 s while visible, rows decorated with our own nodes ----------

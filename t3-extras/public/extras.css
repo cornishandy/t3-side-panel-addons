@@ -219,6 +219,7 @@ header[data-chat-header]:has([data-t3x="hdr"]) > div:not([data-workspace-titleba
   color: var(--sidebar-icon-color, var(--sidebar-muted-foreground, var(--muted-foreground)));
   font-size: 15px;
   cursor: pointer;
+  -webkit-app-region: no-drag;
 }
 .t3x-star:hover, .t3x-star[aria-expanded="true"] { background: var(--sidebar-row-hover, var(--accent)); color: var(--sidebar-foreground, var(--foreground)); }
 
