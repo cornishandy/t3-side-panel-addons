@@ -264,7 +264,7 @@ test("4-state settle lane: pills, Keep/Done hover actions, Needs you precedence,
         return ["t-settle", "t-hold", "t-read"].map((id) => {
           const pill = document.querySelector('[data-thread-item="env:' + id + '"] .t3x-st-pill');
           const cs = getComputedStyle(pill);
-          return { id, fg: rgb(cs.color), bg: rgb("${th.sidebar}") };
+          return { id, fg: rgb(cs.color), bg: rgb(cs.backgroundColor) };
         });
       })()`);
       for (const c of colors) {

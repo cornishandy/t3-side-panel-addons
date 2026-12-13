@@ -7709,15 +7709,20 @@
         if (stationary) {
           const tailRight = Math.max(8, Math.round(L.right - sr.right));
           const isCard = row.matches('[data-testid="sidebar-row-card"]');
-          const hoverW = hr && hr.width > 0 ? Math.ceil(hr.width) : (isCard ? 44 : 26);
+          const settleBtn = slot.querySelector('button[aria-label="Settle thread"]');
+          const sbr = settleBtn ? settleBtn.getBoundingClientRect() : null;
+          const hoverTail = hr && hr.width > 0
+            ? Math.max(0, Math.ceil(sr.right - hr.left))
+            : (sbr && sbr.width > 0 ? Math.max(0, Math.ceil(sr.right - sbr.left)) : (isCard ? 24 : 22));
           const lm = li.querySelector('[data-t3x="last-msg"]');
           const lmW = lm ? Math.ceil(lm.getBoundingClientRect().width) : 0;
           const restEl = slot.firstElementChild;
-          const restW = restEl ? Math.ceil(restEl.getBoundingClientRect().width) : 0;
-          const rawTail = Math.max(hoverW, lmW, restW, 24);
-          const tailW = Math.min(rawTail, Math.max(28, Math.round(L.width * 0.34)));
-          const fixedRight = Math.max(12, Math.min(Math.round(L.width - 42), Math.round(tailRight + tailW + 4)));
-          return { restRight: fixedRight, hoverRight: fixedRight, top, slotMin: Math.ceil(tailW + 28) };
+          const rr = restEl ? restEl.getBoundingClientRect() : null;
+          const restTail = rr && rr.width > 0 ? Math.max(Math.ceil(rr.width), Math.ceil(sr.right - rr.left)) : 0;
+          const rawTail = Math.max(hoverTail, lmW, restTail, 22);
+          const tailW = Math.min(rawTail, Math.max(24, Math.round(L.width * 0.30)));
+          const fixedRight = Math.max(10, Math.min(Math.round(L.width - 36), Math.round(tailRight + tailW + 3)));
+          return { restRight: fixedRight, hoverRight: fixedRight, top, slotMin: Math.ceil(tailW + 26) };
         }
         const restRight = Math.max(10, Math.min(Math.round(L.width - 36), Math.round(L.right - (sr.left + 18))));
         const hoverRight = hr && hr.width > 0
@@ -8566,12 +8571,6 @@
       s("path", { d: "M4.7 7.1 6.3 8.7 9.4 5.3" }),
     ]);
   }
-  function makeLockSvg(cls = "") {
-    return s("svg", { class: cls || undefined, viewBox: "0 0 12 12", fill: "none", stroke: "currentColor", "stroke-width": "1.5", "stroke-linecap": "round", "aria-hidden": "true" }, [
-      s("rect", { x: "2.5", y: "5.5", width: "7", height: "5", rx: "1" }),
-      s("path", { d: "M4 5.5V4a2 2 0 1 1 4 0v1.5" }),
-    ]);
-  }
 
   function makeSettleGlyph(info) {
     if (info.state === "needs") return null;
@@ -8593,7 +8592,7 @@
         s("path", { d: "M6 1.7a4.3 4.3 0 1 1-3.4 1.7" }),
       ]);
     }
-    if (info.state === "settle") return info.groupBlocked ? makeLockSvg() : makeCheckSvg();
+    if (info.state === "settle") return makeCheckSvg();
     return null;
   }
 

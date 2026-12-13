@@ -47,6 +47,9 @@ const LONE_LAB = `<div class="mt-0.5 flex min-h-4 min-w-0 items-center gap-1.5 o
 const MULTI_SPACER_LAB = `<div class="mt-0.5 flex min-h-4 min-w-0 items-center gap-1.5 overflow-x-clip text-xs muted"><span class="min-w-0 flex-1"></span><span class="min-w-0 flex-1"></span><span aria-hidden="true" class="pointer-events-none inline-flex shrink-0 items-center gap-1"><span class="inline-flex shrink-0 items-center">${LAB_SVG}</span></span><span class="min-w-0 flex-1"></span></div>`;
 const SUBAGENTS_AND_LAB = `<div class="mt-0.5 flex min-h-4 min-w-0 items-center gap-1.5 overflow-x-clip text-xs muted"><span role="img" aria-label="2 subagents running" class="inline-flex shrink-0 items-center gap-1 text-xs">2</span><span aria-hidden="true" class="pointer-events-none inline-flex shrink-0 items-center gap-1"><span class="inline-flex shrink-0 items-center">${LAB_SVG}</span></span></div>`;
 
+const SETTLE_SVG = `<svg viewBox="0 0 14 14" width="14" height="14" style="width:14px;height:14px;flex:none"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>`;
+const SNOOZE_SVG = `<svg viewBox="0 0 12 12" width="12" height="12" style="width:12px;height:12px;flex:none"><circle cx="6" cy="6" r="4" fill="none" stroke="currentColor"/></svg>`;
+
 // Andy's exact 2-row card (bottom: [], agents on row 2 right of title)
 const twoRowCard = (id, section, parent, proj, title, restHtml, active = false) => `
   <li data-thread-item="env-local-1:${id}" data-sidebar-section="${section}" class="list-none py-0.5">
@@ -59,7 +62,7 @@ const twoRowCard = (id, section, parent, proj, title, restHtml, active = false) 
           </div>
           <span class="group/sidebar-status-slot relative ml-auto flex h-5 shrink-0 items-stretch justify-end text-xs">
             <span class="rest-slot flex items-center self-center tabular-nums muted">${restHtml}</span>
-            <span class="hover-acts"><button type="button" aria-label="Settle thread" onclick="window.__SETTLED_CLICKS.push('${id}')">Settle</button></span>
+            <span class="hover-acts"><button type="button" aria-label="Snooze thread" style="padding:0 6px">${SNOOZE_SVG}</button><button type="button" aria-label="Settle thread" style="display:inline-flex;align-items:center;gap:4px;padding:0 6px" onclick="window.__SETTLED_CLICKS.push('${id}')">${SETTLE_SVG}Settle</button></span>
           </span>
         </div>
         <div class="mt-1 flex min-w-0 gap-1.5 overflow-hidden min-h-5 items-start">
@@ -109,7 +112,7 @@ const outlineRow = (id, section, groupKey, title, restHtml, row2Html) => `
         <span class="flex max-w-[40%] min-w-0 items-center gap-1.5"></span>
         <span class="relative ml-auto flex h-6 shrink-0 items-center justify-end">
           <span class="rest-slot inline-flex justify-end tabular-nums muted">${restHtml}</span>
-          <span class="hover-acts"><button type="button" aria-label="Settle thread" onclick="window.__SETTLED_CLICKS.push('${id}')">✓</button></span>
+          <span class="hover-acts"><button type="button" aria-label="Snooze thread" style="padding:0 6px">${SNOOZE_SVG}</button><button type="button" aria-label="Settle thread" style="display:inline-flex;align-items:center;padding:0 6px" onclick="window.__SETTLED_CLICKS.push('${id}')">${SETTLE_SVG}</button></span>
         </span>
       </div>
       ${row2Html}
@@ -123,7 +126,7 @@ const folderMultilineRow = (id, title, row2Html) => `
         <span class="min-w-0 text-start text-sm truncate grow-title">${title}</span>
         <span class="relative ml-auto flex h-6 shrink-0 items-center justify-end">
           <span class="rest-slot inline-flex justify-end tabular-nums muted">2h</span>
-          <span class="hover-acts"><button type="button" aria-label="Settle thread" onclick="window.__SETTLED_CLICKS.push('${id}')">✓</button></span>
+          <span class="hover-acts"><button type="button" aria-label="Snooze thread" style="padding:0 6px">${SNOOZE_SVG}</button><button type="button" aria-label="Settle thread" style="display:inline-flex;align-items:center;padding:0 6px" onclick="window.__SETTLED_CLICKS.push('${id}')">${SETTLE_SVG}</button></span>
         </span>
       </div>
       ${row2Html}
@@ -359,10 +362,13 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
     assert.ok(layoutCheck.kept3.lab.r <= layoutCheck.kept3.title.l && Math.abs(layoutCheck.kept3.lab.t - layoutCheck.kept3.title.t) <= 6, "Kept-line 3-row card pulls lone lab beside row 2 title");
     assert.ok(layoutCheck.card2.title.r <= layoutCheck.card2.lab.l, "Andy's 2-row card keeps lab icon RIGHT of title untouched");
 
-    // 2. Verify stationary book button (exact same right X at rest & hover) + 500ms tooltip delay!
+    // 2. Verify stationary book button (exact same right X at rest & hover), Snooze hidden, icon-only Settle, tight right placement, dashed check (no lock!), + 500ms tooltip delay!
     const statCheck = await ev(`(() => {
       const li = document.querySelector('[data-thread-item="env-local-1:read-2"]');
       const btn = li.querySelector('button.t3x-st-read');
+      const snooze = li.querySelector('button[aria-label="Snooze thread"]');
+      const settle = li.querySelector('button[aria-label="Settle thread"]');
+      const blkBtn = document.querySelector('[data-thread-item="env-local-1:g-safe-blk"] button.t3x-st-settle');
       const restLeft = Math.round(btn.getBoundingClientRect().left);
       const restRight = Math.round(btn.getBoundingClientRect().right);
       const laneRight = li.style.getPropertyValue("--t3x-settle-r");
@@ -370,10 +376,29 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
       btn.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
       const immediateTip = Boolean(document.querySelector('[data-t3x="settle-tip"]'));
       btn.dispatchEvent(new MouseEvent("mouseleave", { bubbles: false }));
-      return { restLeft, restRight, laneRight, hoverRight, immediateTip };
+      return {
+        restLeft,
+        restRight,
+        laneRight,
+        hoverRight,
+        immediateTip,
+        snoozeDisplay: snooze ? getComputedStyle(snooze).display : null,
+        snoozeWidth: snooze ? Math.round(snooze.getBoundingClientRect().width) : null,
+        settleWidth: settle ? Math.round(settle.getBoundingClientRect().width) : null,
+        blkDisabled: blkBtn?.getAttribute("aria-disabled") || null,
+        blkBorderStyle: blkBtn ? getComputedStyle(blkBtn).borderTopStyle : null,
+        blkHasLockRect: Boolean(blkBtn?.querySelector("svg rect")),
+      };
     })()`);
     assert.equal(statCheck.laneRight, statCheck.hoverRight, "Read-first book must have identical rest & hover right offset");
     assert.equal(statCheck.immediateTip, false, "Read-first hover tooltip must NOT pop immediately (500ms delay)");
+    assert.equal(statCheck.snoozeDisplay, "none", "Per-row hover Snooze button must be hidden");
+    assert.equal(statCheck.snoozeWidth, 0, "Hidden Snooze button must take 0px");
+    assert.ok(statCheck.settleWidth <= 30, `Card Settle button collapses to compact icon-only width (<=30px), got ${statCheck.settleWidth}`);
+    assert.ok(parseInt(statCheck.laneRight, 10) <= 50, `Stationary book button sits snug near right edge (<=50px), got ${statCheck.laneRight}`);
+    assert.equal(statCheck.blkDisabled, "true", "Group-blocked Safe-to-settle row stays non-clickable");
+    assert.equal(statCheck.blkBorderStyle, "dashed", "Group-blocked Safe-to-settle row renders soft dashed check border");
+    assert.equal(statCheck.blkHasLockRect, false, "Group-blocked Safe-to-settle row must NOT render a lock icon");
 
     // 3. Verify Safe to settle bulk button counts ONLY eligible rows (safe-1 = 1; skips safe-pin & g-safe-blk!)
     const initialBulk = await ev(`({
@@ -427,29 +452,45 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
     const settledAfterBulk = await ev(`window.__SETTLED_CLICKS`);
     assert.deepEqual([...settledAfterBulk].sort(), ["read-2", "read-open", "safe-1"], "Settle 3 settles ONLY the 3 eligible threads (skips pinned & group-blocked!)");
 
-    // 7. Orange Dusk AA contrast >= 4.5:1 on book button, header pill, and bulk button!
-    const contrast = await ev(`(() => {
-      const rgb = (bg, fg) => {
-        const c = document.createElement("canvas"); c.width = 1; c.height = 1;
-        const x = c.getContext("2d"); x.fillStyle = bg; x.fillRect(0, 0, 1, 1);
-        x.fillStyle = fg; x.fillRect(0, 0, 1, 1);
-        return [...x.getImageData(0, 0, 1, 1).data.slice(0, 3)];
-      };
-      const book = document.querySelector('[data-thread-item="env-local-1:g-read"] button.t3x-st-read');
-      const hdr = document.querySelector('[data-t3x="read-hdr"]');
-      const bulk = document.querySelector('[data-t3x="rg-bulk-settle"]');
-      const bcs = getComputedStyle(book);
-      const hcs = getComputedStyle(hdr);
-      const kcs = getComputedStyle(bulk);
-      return {
-        book: { fg: rgb("#DCA66F", bcs.color), bg: rgb("#DCA66F", bcs.backgroundColor) },
-        hdr: { fg: rgb("#D8A26B", hcs.color), bg: rgb("#D8A26B", hcs.backgroundColor) },
-        bulk: { fg: rgb("#DCA66F", kcs.color), bg: rgb("#DCA66F", kcs.backgroundColor) },
-      };
-    })()`);
-    assert.ok(cr(contrast.book.fg, contrast.book.bg) >= 4.5, `Orange Dusk book contrast ${cr(contrast.book.fg, contrast.book.bg).toFixed(2)}`);
-    assert.ok(cr(contrast.hdr.fg, contrast.hdr.bg) >= 4.5, `Orange Dusk header pill contrast ${cr(contrast.hdr.fg, contrast.hdr.bg).toFixed(2)}`);
-    assert.ok(cr(contrast.bulk.fg, contrast.bulk.bg) >= 4.5, `Orange Dusk Settle N pill contrast ${cr(contrast.bulk.fg, contrast.bulk.bg).toFixed(2)}`);
+    // 7. Regular Dark, Regular Light, and Orange Dusk AA contrast >= 4.5:1 + distinct magenta-pink Read first hue!
+    const themeSpecs = [
+      { name: "regularDark", dark: true, sidebar: "#111111", hdrBg: "#18181b", fg: "#f5f5f5", warn: "#f59e0b", succ: "#10b981", info: "#3b82f6" },
+      { name: "regularLight", dark: false, sidebar: "#fafafa", hdrBg: "#ffffff", fg: "#18181b", warn: "#d97706", succ: "#16a34a", info: "#2563eb" },
+      { name: "orangeDusk", dark: true, sidebar: "#DCA66F", hdrBg: "#D8A26B", fg: "#1F1308", warn: "#521700", succ: "#043A1C", info: "#042F5E" },
+    ];
+    for (const th of themeSpecs) {
+      const contrast = await ev(`(() => {
+        const r = document.documentElement;
+        r.classList.toggle("dark", ${th.dark});
+        r.style.setProperty("--sidebar", "${th.sidebar}");
+        r.style.setProperty("--sidebar-foreground", "${th.fg}");
+        r.style.setProperty("--foreground", "${th.fg}");
+        r.style.setProperty("--warning", "${th.warn}");
+        r.style.setProperty("--success", "${th.succ}");
+        r.style.setProperty("--info", "${th.info}");
+        const rgb = (bg, fg) => {
+          const c = document.createElement("canvas"); c.width = 1; c.height = 1;
+          const x = c.getContext("2d"); x.fillStyle = bg; x.fillRect(0, 0, 1, 1);
+          x.fillStyle = fg; x.fillRect(0, 0, 1, 1);
+          return [...x.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+        };
+        const book = document.querySelector('[data-thread-item="env-local-1:g-read"] button.t3x-st-read');
+        const hdr = document.querySelector('[data-t3x="read-hdr"]');
+        const bulk = document.querySelector('[data-t3x="rg-bulk-settle"]');
+        const bcs = getComputedStyle(book);
+        const hcs = getComputedStyle(hdr);
+        const kcs = getComputedStyle(bulk);
+        return {
+          book: { fg: rgb("${th.sidebar}", bcs.color), bg: rgb("${th.sidebar}", bcs.backgroundColor) },
+          hdr: { fg: rgb("${th.hdrBg}", hcs.color), bg: rgb("${th.hdrBg}", hcs.backgroundColor) },
+          bulk: { fg: rgb("${th.sidebar}", kcs.color), bg: rgb("${th.sidebar}", kcs.backgroundColor) },
+        };
+      })()`);
+      assert.ok(cr(contrast.book.fg, contrast.book.bg) >= 4.5, `${th.name} book contrast ${cr(contrast.book.fg, contrast.book.bg).toFixed(2)}`);
+      assert.ok(cr(contrast.hdr.fg, contrast.hdr.bg) >= 4.5, `${th.name} header pill contrast ${cr(contrast.hdr.fg, contrast.hdr.bg).toFixed(2)}`);
+      assert.ok(cr(contrast.bulk.fg, contrast.bulk.bg) >= 4.5, `${th.name} Settle N pill contrast ${cr(contrast.bulk.fg, contrast.bulk.bg).toFixed(2)}`);
+      assert.ok(contrast.book.bg[0] > contrast.book.bg[2] + 40, `${th.name} Read-first book must be vivid magenta-pink (not blue/purple), got rgb(${contrast.book.bg})`);
+    }
   } finally {
     clearTimeout(timer);
     try { ws?.close(); } catch {}
