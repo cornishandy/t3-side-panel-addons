@@ -122,6 +122,9 @@ if [[ -z "${T3X_ALLOW_DOWNGRADE:-}" && -d "$HOME_DIR" ]]; then
     if (fs.existsSync(path.join(homeDir, "settle.mjs")) && !fs.existsSync(path.join(srcDir, "settle.mjs"))) {
       reasons.push("settle.mjs is installed live but absent from this checkout");
     }
+    if (fs.existsSync(path.join(homeDir, "thread-times.mjs")) && !fs.existsSync(path.join(srcDir, "thread-times.mjs"))) {
+      reasons.push("thread-times.mjs is installed live but absent from this checkout");
+    }
     if (reasons.length) {
       console.error(`refused: this checkout would downgrade the live install (${reasons.join("; ")}). Install from the active live add-ons branch or set T3X_ALLOW_DOWNGRADE=1.`);
       process.exit(1);
@@ -163,7 +166,7 @@ for f in "$HOME_DIR/fonts"/*; do
   grep -qxF "$(basename "$f")" "$TMP/keep" || rm -f "$f"
 done
 
-install -m 600 "$SRC/server.mjs" "$SRC/lib.mjs" "$SRC/history.mjs" "$SRC/burn.mjs" "$SRC/burn-core.mjs" "$SRC/burn-sql-worker.mjs" "$SRC/needs.mjs" "$SRC/needs-core.mjs" "$SRC/needs-sql-worker.mjs" "$SRC/settle.mjs" "$SRC/settle-core.mjs" "$SRC/settle-sql-worker.mjs" "$SRC/grouping.mjs" "$SRC/grouping-core.mjs" "$SRC/grouping-sql-worker.mjs" "$SRC/fonts.json" "$SRC/payload.mjs" "$SRC/private-file.mjs" "$HOME_DIR/"
+install -m 600 "$SRC/server.mjs" "$SRC/lib.mjs" "$SRC/history.mjs" "$SRC/burn.mjs" "$SRC/burn-core.mjs" "$SRC/burn-sql-worker.mjs" "$SRC/needs.mjs" "$SRC/needs-core.mjs" "$SRC/needs-sql-worker.mjs" "$SRC/settle.mjs" "$SRC/settle-core.mjs" "$SRC/settle-sql-worker.mjs" "$SRC/thread-times.mjs" "$SRC/thread-times-sql-worker.mjs" "$SRC/grouping.mjs" "$SRC/grouping-core.mjs" "$SRC/grouping-sql-worker.mjs" "$SRC/fonts.json" "$SRC/payload.mjs" "$SRC/private-file.mjs" "$HOME_DIR/"
 install -m 600 "$SRC/public/extras.js" "$SRC/public/extras.css" "$HOME_DIR/public/"
 # The sidebar view chooser (Group / Sort / Native) is not installed (25 Oct 2026: native list only).
 # Its source stays in public/grouping.*; the service serves it only when those files are installed.

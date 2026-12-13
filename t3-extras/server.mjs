@@ -167,6 +167,41 @@ setInterval(() => {
   if (Date.now() - settleAskedAt < ACTIVE_FOR_MS) settleTick();
 }, SETTLE_EVERY_MS).unref();
 
+// ---------- per-thread last-message timestamps: loaded when thread-times.mjs sits beside this file ----------
+const THREAD_TIMES_EVERY_MS = Number(process.env.T3X_THREAD_TIMES_EVERY_MS || 15_000);
+let threadTimesAskedAt = 0;
+let threadTimesFreshAt = 0;
+let threadTimesTicking = null;
+let threadTimesLoad = null;
+function loadThreadTimes() {
+  if (!threadTimesLoad) {
+    threadTimesLoad = (async () => {
+      const file = path.join(DIR, "thread-times.mjs");
+      if (!fs.existsSync(file)) return null;
+      const mod = await import(pathToFileURL(file).href);
+      return mod.createThreadTimes({
+        home: process.env.T3X_HOME || undefined,
+        statev2: process.env.T3X_STATEV2 || undefined,
+        getLocalEnvironmentId: () => localEnvironmentId(),
+        cap: Number(process.env.T3X_THREAD_TIMES_CAP || 5000),
+      });
+    })();
+  }
+  return threadTimesLoad;
+}
+function threadTimesTick() {
+  threadTimesTicking ??= loadThreadTimes().then((api) => (api ? api.tick() : null)).catch(() => {}).finally(() => {
+    threadTimesTicking = null;
+  });
+  return threadTimesTicking;
+}
+function threadTimesSnapshot() {
+  return loadThreadTimes().then((api) => (api ? api.snapshot() : { ok: false, asOf: null, localEnvironmentId: localEnvironmentId(), error: "missing", threads: {} }));
+}
+setInterval(() => {
+  if (Date.now() - threadTimesAskedAt < ACTIVE_FOR_MS) threadTimesTick();
+}, THREAD_TIMES_EVERY_MS).unref();
+
 const USAGE_EVERY_MS = Number(process.env.T3X_USAGE_EVERY_MS || 180_000); // Codex is read every 3 min while T3 polls
 const FRESH_FLOOR_MS = Number(process.env.T3X_FRESH_FLOOR_MS || 30_000); // a popover may ask for a fresh read, at most every 30 s
 const ACTIVE_FOR_MS = 5 * 60_000; // T3 counts as open for 5 min after its last /state poll
@@ -815,6 +850,21 @@ export function handler(req, res) {
       if (!res.headersSent) send(res, 200, JSON.stringify({ ok: false, asOf: null, error: "read", threads: {} }), { ...cors, "Content-Type": "application/json" });
     });
     return first ? Promise.race([settleTick(), new Promise((r) => setTimeout(r, 2_500))]).then(answer, answer) : answer();
+  }
+  if (p === "/thread-times") {
+    const nowMs = Date.now();
+    const first = threadTimesAskedAt === 0;
+    const wantFresh = url.searchParams.get("fresh") === "1" && (nowMs - threadTimesFreshAt >= 4_000);
+    threadTimesAskedAt = nowMs;
+    if (wantFresh) threadTimesFreshAt = nowMs;
+    const answer = () => threadTimesSnapshot().then((snap) => {
+      if (!res.headersSent) send(res, 200, JSON.stringify(snap), { ...cors, "Content-Type": "application/json" });
+    }, () => {
+      if (!res.headersSent) send(res, 200, JSON.stringify({ ok: false, asOf: null, localEnvironmentId: localEnvironmentId(), error: "read", threads: {} }), { ...cors, "Content-Type": "application/json" });
+    });
+    return (first || wantFresh)
+      ? Promise.race([threadTimesTick(), new Promise((r) => setTimeout(r, 2_500))]).then(answer, answer)
+      : answer();
   }
   if (p === "/read-hold") {
     const q = url.searchParams;

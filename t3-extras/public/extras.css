@@ -433,6 +433,39 @@ html[data-t3x-inline-icon]:not([data-t3x-compact]) [data-testid="sidebar-row-car
   height: calc(.875rem * 1.3);
 }
 
+/* Nightly 6145 thread groups (sidebar-row-outline): when the second row holds only the
+ * lab/model icon(s) (no branch, PR, diff or environment), pull the lab icon onto the title
+ * row beside the project icon and drop the empty second row. Pure CSS; T3's DOM stays untouched. */
+html[data-t3x-inline-icon] [data-testid="sidebar-row-outline"]:has(
+  > div:nth-child(2):last-child > span[aria-hidden="true"].inline-flex:only-child,
+  > div:nth-child(2):last-child > span:first-child:empty + span[aria-hidden="true"].inline-flex:last-child
+) {
+  flex-direction: row;
+  align-items: center;
+  gap: .4375rem;
+  contain-intrinsic-size: auto 2.25rem;
+  & > div:nth-child(1),
+  & > div:nth-child(2):last-child {
+    display: contents;
+  }
+  & > div:nth-child(1) > .size-4 { order: -3; }
+  & > div:nth-child(2):last-child > span:empty { display: none; }
+  & > div:nth-child(2):last-child > span[aria-hidden="true"].inline-flex {
+    order: -2;
+    height: 1.5rem;
+    align-items: center;
+  }
+  &:has(> div:nth-child(1) > .size-4) > div:nth-child(2):last-child > span[aria-hidden="true"].inline-flex {
+    margin-left: -.125rem;
+  }
+  & > div:nth-child(1) > [data-testid^="sidebar-draft-indicator-"] { order: -1; }
+  & > div:nth-child(1) > :is(span.text-start, input) { order: 0; }
+  & > div:nth-child(1) > span[class*="max-w-[40%]"] { order: 1; }
+  & > div:nth-child(1) > span[class*="max-w-[40%]"]:empty { display: none; }
+  & > div:nth-child(1) > :not(.size-4):not([data-testid^="sidebar-draft-indicator-"]):not(span.text-start):not(input):not(span[class*="max-w-[40%]"]):not(span.relative.ml-auto):not(.sr-only) { order: 2; }
+  & > div:nth-child(1) > span.relative.ml-auto { order: 4; margin-left: auto; }
+}
+
 /* ---------- sidebar polish: project name in full ----------
  * T3 shows the project name on one truncated line between its icon and the status slot
  * (about 8 characters at a 140 px sidebar). Here the row becomes a block: the icon floats
@@ -1865,7 +1898,66 @@ li[data-thread-item][data-t3x-settle]:is(:hover, :focus-within) > [data-t3x="set
 .t3x-st-act:active { opacity: .82; }
 .t3x-st-act:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) {
-  [data-t3x="needs"], [data-t3x="settle-lane"], .t3x-st-act { transition: none; }
+  [data-t3x="needs"], [data-t3x="settle-lane"], [data-t3x="last-msg"], .t3x-st-act { transition: none; }
+}
+
+/* ---------- sidebar polish: last-message timestamp on all threads ----------
+ * Shows short relative age (now, 14m, 2h, 3d) on every sidebar row: cards, thread-group outline
+ * rows, folder rows, slim rows, unread Done rows (replacing Done), Working/Waiting/Snoozed rows
+ * (alongside status/wake time), and Settled rows (replacing settledAt). Zero extra row height;
+ * pure overlay + right-slot padding pocket so T3's React DOM stays untouched. */
+html[data-t3x-last-msg] li[data-thread-item][data-t3x-lm] { position: relative; }
+
+html[data-t3x-last-msg] li[data-thread-item][data-t3x-lm="replace"] :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) > span:first-child {
+  display: none !important;
+}
+
+html[data-t3x-last-msg] li[data-thread-item]:is([data-t3x-lm="replace"], [data-t3x-lm="after"]) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+  padding-right: var(--t3x-lm-pad, 0px);
+}
+html[data-t3x-last-msg] li[data-thread-item][data-t3x-lm="before"] :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+  padding-left: var(--t3x-lm-pad, 0px);
+}
+html[data-t3x-last-msg] li[data-thread-item]:is([data-t3x-lm="replace"], [data-t3x-lm="after"]):is(:hover, .bg-sidebar-row-hover, :has(> .bg-sidebar-row-hover), :has(:is([class*="group/sidebar-status-slot"], span.relative.ml-auto) :is(:focus-visible, [aria-expanded="true"]))) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+  padding-right: 0;
+}
+html[data-t3x-last-msg] li[data-thread-item][data-t3x-lm="before"]:is(:hover, .bg-sidebar-row-hover, :has(> .bg-sidebar-row-hover), :has(:is([class*="group/sidebar-status-slot"], span.relative.ml-auto) :is(:focus-visible, [aria-expanded="true"]))) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+  padding-left: 0;
+}
+
+[data-t3x="last-msg"] {
+  position: absolute;
+  right: var(--t3x-lm-r, 12px);
+  top: var(--t3x-lm-top, 50%);
+  transform: translateY(-50%);
+  z-index: 22;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font: 400 .75rem/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  color: var(--sidebar-muted-foreground, var(--muted-foreground, currentColor));
+  opacity: .88;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: opacity 110ms ease-out;
+}
+.t3x-lm-sep { opacity: .5; }
+html[data-t3x-last-msg] li[data-thread-item][data-t3x-lm]:is(
+  :hover,
+  .bg-sidebar-row-hover,
+  :has(> .bg-sidebar-row-hover),
+  :has(:is([class*="group/sidebar-status-slot"], span.relative.ml-auto) :is(:focus-visible, [aria-expanded="true"])),
+  :has([data-jump-hint]),
+  :has([class*="group/sidebar-status-slot"].hidden, span.relative.ml-auto.hidden)
+) > [data-t3x="last-msg"] {
+  opacity: 0;
+}
+.t3x-lm-tip-when {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted-foreground, #999);
+  font-variant-numeric: tabular-nums;
 }
 .t3x-st-tip-guard {
   display: inline-block;

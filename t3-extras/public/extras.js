@@ -71,6 +71,7 @@
     fitSections: true, // dynamically fit every section header + at least its first thread in view
     snoozedHat: true, // a little striped nightcap perched on each snoozed thread's icon
     settledDone: true, // a quiet check-circle and soft recess on settled threads
+    showLastMessageTime: true, // short relative last-message age (now, 14m, 2h, 3d) on every thread row
     compactThreads: true,
     pinnedLabel: true, // a small "Pinned" label above pinned threads and a line below them
     foldOlder: true, // active threads older than olderAfter fold under one "Older than 2 days" header
@@ -127,7 +128,7 @@
     detailsMode: "locked", // DETAILS_MODES: while floating, "locked" keeps the card shown, "auto" tucks it until pointed at
     fontTargets: Object.freeze({ composer: true, quotes: true, projects: true, pills: true, headings: true, replies: true, mine: true, ...Object.fromEntries(INTERFACE_TARGETS.map(([key]) => [key, false])) }),
   });
-  const BOOL_KEYS = ["usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "needsYou", "settleStates", "resultGroups", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "fitSections", "snoozedHat", "settledDone", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "footerMadePreviewAll", "footerMadeMoreOpen", "detailsFloat"];
+  const BOOL_KEYS = ["usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "needsYou", "settleStates", "resultGroups", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "fitSections", "snoozedHat", "settledDone", "showLastMessageTime", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "footerMadePreviewAll", "footerMadeMoreOpen", "detailsFloat"];
   const RESULT_GROUPS = Object.freeze([
     Object.freeze({ id: "needs-input", label: "Needs input", short: "Needs input" }),
     Object.freeze({ id: "dont-settle", label: "Don't settle", short: "Don't settle" }),
@@ -2432,6 +2433,7 @@
   let settleTipEl = null;
   let settleTipOwner = null;
   const settleNodes = new Map(); // li -> { lane, pill, act, threadId, state }
+  const lastMsgNodes = new Map(); // li -> { el, threadId, sig, mode, pad, hasPos }
   // Capture before T3's delegated handlers: preventing activation keeps the panel mounted
   // and its summary focused. A closed list must still accept our restoration click.
   function footerControl(el, btn, mode) {
@@ -3399,6 +3401,51 @@
     }
   }
 
+  function fmtShortAge(atMs, nowMs = Date.now()) {
+    if (!Number.isFinite(atMs)) return "";
+    const diff = Math.max(0, (Number.isFinite(nowMs) ? nowMs : Date.now()) - atMs);
+    if (diff < 60_000) return "now";
+    const min = Math.floor(diff / 60_000);
+    if (min < 60) return `${min}m`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr}h`;
+    return `${Math.floor(hr / 24)}d`;
+  }
+
+  function fmtLastMsgExact(atMs, nowMs = Date.now()) {
+    if (!Number.isFinite(atMs)) return "";
+    const d = new Date(atMs);
+    const ref = new Date(Number.isFinite(nowMs) ? nowMs : Date.now());
+    const opts = { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
+    if (d.getFullYear() !== ref.getFullYear()) opts.year = "numeric";
+    try {
+      return d.toLocaleString(undefined, opts);
+    } catch {
+      return d.toISOString().slice(0, 16).replace("T", " ");
+    }
+  }
+
+  function fmtLastMsgTooltip(atMs, settledAtMs, isSettled, nowMs = Date.now()) {
+    const main = fmtLastMsgExact(atMs, nowMs);
+    if (!main) return "";
+    if (isSettled && Number.isFinite(settledAtMs)) {
+      const st = fmtLastMsgExact(settledAtMs, nowMs);
+      if (st && st !== main) return `Last message: ${main} · Settled: ${st}`;
+    }
+    return `Last message: ${main}`;
+  }
+
+  function classifyLastMsgSlot({ restText = "", restHasSvg = false, restIsDoneSuccess = false, isSnoozed = false, isSettled = false } = {}) {
+    const text = String(restText || "").trim();
+    if (!text && !restHasSvg) return { mode: "replace", dot: false };
+    if (isSnoozed && (restHasSvg || text)) return { mode: "before", dot: true };
+    if (/^done$/i.test(text)) return { mode: "replace", dot: false };
+    if (!text && restHasSvg && restIsDoneSuccess) return { mode: "replace", dot: false };
+    if (!restHasSvg && /^(?:now|\d+\s*[smhdwy])$/i.test(text)) return { mode: "replace", dot: false };
+    if (isSettled && !restHasSvg) return { mode: "replace", dot: false };
+    return { mode: "after", dot: Boolean(text) };
+  }
+
   /** The <html> attributes for the CSS-only parts (the footer team and Made modes are always set). */
   function rootAttrs(st) {
     const out = {
@@ -3418,6 +3465,7 @@
       "data-t3x-fit": st.fitSections ? "" : null,
       "data-t3x-snoozed-hat": st.snoozedHat ? "" : null,
       "data-t3x-settled-done": st.settledDone ? "" : null,
+      "data-t3x-last-msg": st.showLastMessageTime ? "" : null,
       "data-t3x-keep-sidebar": st.narrowAutoHide ? null : "",
       "data-t3x-marker": st.marker !== "off" ? st.marker : null,
       "data-t3x-footer-team": st.footerTeam,
@@ -3950,6 +3998,7 @@
     FOOTER_TEAM, FOOTER_MADE_MODES, FOOTER_MADE_GROUPS, FOOTER_MADE_BADGES, FOOTER_MADE_PREVIEWS, FOOTER_CARD, FOOTER_MADE, FOOTER_DETAILS, footerPass, madePass, madeCount, holdMadeFromEl, isTailnetUrl, dayHeadingFor, computeFloatPos, isMiniPlayerStore, isRightPanelStore, isBrowserSurfaceStore, findMiniPlayerStores, hasMeasuredBrowserSurface, isAlreadyFloatingTab, activeBrowserTabIdFromRightPanel, tryFloatViaStores, findMarkdownPreviewCtx, resolvePreviewTarget, findPreviewPanelFloatAction, enhanceMadeLists, markFooterMixedSubs, newestAssistantId, timelineFromFiber, readHostTimeline, hostNewestId, laneIsWide, macAppOn, readMacPlatform, rootAttrs, parseThreadItem, burnView, burnTargets, needsTargets, needsPillText, needsAriaLabel, needsHeaderPillText, needsHeaderAriaSuffix, gateLabel, windowBounds, paceOf, projectT3Config, labsFromT3, mergeLabs, labView, views, visibleLabs, mostConstrained, composerSummary, compactLabel, bTooltip, bGeometry,
     forecast, seriesSegments, mergeSeries, dGeometry, fmtClock, lowRefills, compactParts, composerLabel, labUsageFailedSince, antigravityUsageFailedSince, grokUsageFailedSince, toolGates, labsForMerge, labFailure, antigravityFailure, grokFailure, handoverGate, HANDOVER_REQUEST, chainLabel, contrast, STALE_MS, T3_STALE_MS,
     DETAILS_MODES, detailsCorridor, inRect,
+    fmtShortAge, fmtLastMsgExact, fmtLastMsgTooltip, classifyLastMsgSlot,
     wrapMatchMedia, refreshNarrowSidebar, sidebarCands, lineCands, lineGroups, lineLayout, fitParts, plain, forecastBlocks, fableForecast, fableLegend, scopedRowText, spokenUsage, shortBarText, scopedModelOf, resetsTogether, stopLeftOf, lowScoped,
   };
   if (W.__T3X_TEST__) {
@@ -4066,7 +4115,7 @@
 
   // ---------- <html> switches for the CSS-only parts ----------
 
-  const ROOT_ATTRS = ["data-t3x-selecting", "data-t3x-tight", "data-t3x-compact", "data-t3x-pinned-label", "data-t3x-fold", "data-t3x-older-open", "data-t3x-onerow", "data-t3x-gaps", "data-t3x-inline-icon", "data-t3x-project-full", "data-t3x-working", "data-t3x-result-groups", "data-t3x-fit", "data-t3x-snoozed-hat", "data-t3x-settled-done", "data-t3x-keep-sidebar", "data-t3x-marker", "data-t3x-footer-team", "data-t3x-footer-made", "data-t3x-footer-made-group", "data-t3x-footer-made-badges", "data-t3x-footer-made-preview", "data-t3x-mac-app", "data-t3x-fh", "data-t3x-fb", "data-t3x-fm", ...TARGETS.map((t) => `data-t3x-ft-${t}`)];
+  const ROOT_ATTRS = ["data-t3x-selecting", "data-t3x-tight", "data-t3x-compact", "data-t3x-pinned-label", "data-t3x-fold", "data-t3x-older-open", "data-t3x-onerow", "data-t3x-gaps", "data-t3x-inline-icon", "data-t3x-project-full", "data-t3x-working", "data-t3x-result-groups", "data-t3x-fit", "data-t3x-snoozed-hat", "data-t3x-settled-done", "data-t3x-last-msg", "data-t3x-keep-sidebar", "data-t3x-marker", "data-t3x-footer-team", "data-t3x-footer-made", "data-t3x-footer-made-group", "data-t3x-footer-made-badges", "data-t3x-footer-made-preview", "data-t3x-mac-app", "data-t3x-fh", "data-t3x-fb", "data-t3x-fm", ...TARGETS.map((t) => `data-t3x-ft-${t}`)];
   function applyRootAttrs() {
     const r = D.documentElement;
     for (const [name, value] of Object.entries(rootAttrs(settings))) (value === null ? r.removeAttribute(name) : r.setAttribute(name, value));
@@ -5441,6 +5490,7 @@
         sidebarPointerPressed = false;
         shelfExpandedAll[shelf] = !shelfExpandedAll[shelf];
         syncShelfLimits({ user: true });
+        decorateLastMsg();
         decorateNeeds();
         decorateSettle();
       },
@@ -6446,6 +6496,7 @@
         }
         if (touchedShelf) syncShelfLimits({ user: true, fromFit: true });
         syncFitSections({ user: true });
+        decorateLastMsg();
         decorateNeeds();
         decorateSettle();
       },
@@ -6884,6 +6935,7 @@
         syncFitSections({ ...opts, fromGaps: true });
       }
     }
+    if (unfoldedAny && settings.showLastMessageTime) decorateLastMsg();
     if (unfoldedAny && settings.needsYou) decorateNeeds();
     if (unfoldedAny && settings.settleStates) decorateSettle();
   }
@@ -7534,15 +7586,18 @@
     needsTipOwner = null;
   }
 
-  function showNeedsTip(anchorEl, info) {
+  function showNeedsTip(anchorEl, info, threadId = null) {
     if (!anchorEl || !info || !info.n) return hideNeedsTip();
     hideNeedsTip();
     const topics = Array.isArray(info.topics) ? info.topics.slice(0, 5) : [];
     const more = Number(info.more) > 0 ? Number(info.more) : Math.max(0, info.n - topics.length);
+    const lm = threadId ? threadLastMsgInfo(threadId) : null;
+    const lmText = lm ? fmtLastMsgTooltip(lm.at, lm.settledAt, false) : "";
     const tip = h("div", { [OWN]: "needs-tip", class: "t3x-needs-tip", role: "tooltip" },
       h("span", { class: "t3x-needs-tip-ttl", text: needsPillText(info.n) }),
       ...topics.map((t, i) => h("div", { class: "t3x-needs-tip-row", text: /^\d+\.\s/.test(t) ? t : `${i + 1}. ${t}` })),
       more > 0 ? h("div", { class: "t3x-needs-tip-more", text: `+${more} more in the reply` }) : null,
+      lmText ? h("div", { class: "t3x-lm-tip-when", text: lmText }) : null,
     );
     D.body.append(tip);
     const ar = anchorEl.getBoundingClientRect();
@@ -7936,6 +7991,198 @@
     }
   }
 
+  // ---------- per-thread last-message timestamps: /thread-times every 15 s while visible ----------
+  let threadTimesData = null;
+  let threadTimesInflight = null;
+  let threadTimesFreshAt = 0;
+  const THREAD_TIMES_STALE_HOLD_MS = 120e3;
+
+  function threadLastMsgInfo(threadId) {
+    if (!threadId || !threadTimesData?.threads) return null;
+    if (!Object.prototype.hasOwnProperty.call(threadTimesData.threads, threadId)) return null;
+    const rec = threadTimesData.threads[threadId];
+    return rec && Number.isFinite(rec.at) ? rec : null;
+  }
+
+  function fetchThreadTimes(fresh = false) {
+    if (disposed || !settings.showLastMessageTime || threadTimesInflight) return threadTimesInflight;
+    const now = Date.now();
+    if (fresh) {
+      if (now - threadTimesFreshAt < 6e3) return null;
+      threadTimesFreshAt = now;
+    }
+    const ctrl = new AbortController();
+    requests.add(ctrl);
+    const kill = setTimeout(() => ctrl.abort(), 10e3);
+    const qs = fresh ? "?fresh=1" : "";
+    threadTimesInflight = fetch(`${BASE}thread-times${qs}`, { cache: "no-store", signal: ctrl.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then(guarded("thread-times", (j) => {
+        if (disposed) return;
+        const ts = Date.now();
+        if (j && typeof j === "object" && j.ok !== false && j.threads && typeof j.threads === "object") {
+          threadTimesData = {
+            at: Number.isFinite(j.asOf) ? j.asOf : ts,
+            env: typeof j.localEnvironmentId === "string" && j.localEnvironmentId ? j.localEnvironmentId : null,
+            threads: j.threads,
+            ok: true,
+          };
+        } else {
+          const asOf = Number.isFinite(j?.asOf) ? j.asOf : (threadTimesData?.at ?? 0);
+          const freshEnough = Boolean(j && j.threads && typeof j.threads === "object" && asOf > 0 && ts - asOf <= THREAD_TIMES_STALE_HOLD_MS);
+          threadTimesData = freshEnough ? {
+            at: asOf,
+            env: typeof j.localEnvironmentId === "string" && j.localEnvironmentId ? j.localEnvironmentId : (threadTimesData?.env ?? null),
+            threads: j.threads,
+            ok: false,
+          } : null;
+        }
+        render();
+      }), () => {
+        if (!disposed) {
+          if (!threadTimesData || Date.now() - threadTimesData.at > THREAD_TIMES_STALE_HOLD_MS) threadTimesData = null;
+          render();
+        }
+      })
+      .finally(() => {
+        clearTimeout(kill);
+        requests.delete(ctrl);
+        threadTimesInflight = null;
+      });
+    return threadTimesInflight;
+  }
+
+  function clearLastMsgRow(li, entry) {
+    if (entry?.el) entry.el.remove();
+    li.removeAttribute("data-t3x-lm");
+    li.style.removeProperty("--t3x-lm-pad");
+    li.style.removeProperty("--t3x-lm-r");
+    li.style.removeProperty("--t3x-lm-top");
+    lastMsgNodes.delete(li);
+  }
+
+  function decorateLastMsg() {
+    const keep = new Set();
+    const localEnv = threadTimesData?.env || lastState?.localEnvironmentId || null;
+    const threads = settings.showLastMessageTime && threadTimesData?.threads && localEnv ? threadTimesData.threads : null;
+
+    if (threads) {
+      const nowMs = Date.now();
+      const lis = [...D.querySelectorAll("li[data-thread-item]")].slice(0, 800);
+      const targets = [];
+      let sawMissing = false;
+
+      for (const li of lis) {
+        const row = li.querySelector(NEEDS_ROW_SEL);
+        if (!row) continue;
+        const slot = row.querySelector('[class*="group/sidebar-status-slot"], span.relative[class*="ml-auto"]');
+        if (!slot) continue;
+        const item = parseThreadItem(li.getAttribute("data-thread-item"));
+        let tid = null;
+        if (item) {
+          if (normId(item.env) !== normId(localEnv)) continue;
+          tid = item.threadId;
+        } else {
+          const compactRow = li.querySelector('[data-testid^="thread-row-"]');
+          tid = compactRow?.getAttribute("data-testid")?.slice("thread-row-".length) || null;
+        }
+        if (!tid) continue;
+        const rec = Object.prototype.hasOwnProperty.call(threads, tid) ? threads[tid] : null;
+        if (!rec || !Number.isFinite(rec.at)) {
+          if (li.checkVisibility?.() !== false) sawMissing = true;
+          continue;
+        }
+        const sec = rowSection(li, row);
+        const parentShelf = row.getAttribute("data-sidebar-parent") || "";
+        const isSnoozed = sec === "snoozed" || parentShelf === "shelf:snoozed";
+        const isSettled = sec === "settled" || parentShelf === "shelf:settled";
+        const rest = slot.firstElementChild;
+        const restText = rest ? (rest.textContent || "") : "";
+        const restHasSvg = Boolean(rest?.querySelector?.("svg"));
+        const restIsDoneSuccess = Boolean(rest && (rest.classList?.contains?.("text-success-foreground") || rest.querySelector?.(".text-success-foreground")));
+        const cls = classifyLastMsgSlot({ restText, restHasSvg, restIsDoneSuccess, isSnoozed, isSettled });
+        const shortText = fmtShortAge(rec.at, nowMs);
+        if (!shortText) continue;
+        const tipText = fmtLastMsgTooltip(rec.at, rec.settledAt, isSettled, nowMs);
+        targets.push({ li, row, slot, rest, tid, mode: cls.mode, dot: cls.dot, shortText, tipText });
+      }
+
+      const needMeasure = [];
+      for (const t of targets) {
+        let entry = lastMsgNodes.get(t.li);
+        if (!entry || !entry.el) {
+          const el = h("span", { [OWN]: "last-msg" });
+          entry = { el, threadId: t.tid, sig: "", mode: "", pad: "", hasPos: false };
+          lastMsgNodes.set(t.li, entry);
+        }
+        entry.threadId = t.tid;
+        if (entry.el.parentElement !== t.li) t.li.append(entry.el);
+        if (t.li.getAttribute("data-t3x-lm") !== t.mode) t.li.setAttribute("data-t3x-lm", t.mode);
+        const sig = `${t.mode}|${t.dot ? 1 : 0}|${t.shortText}|${t.tipText}`;
+        if (entry.sig !== sig) {
+          entry.sig = sig;
+          entry.mode = t.mode;
+          const txt = h("span", { class: "t3x-lm-txt", text: t.shortText });
+          const sep = t.dot ? h("span", { class: "t3x-lm-sep", "aria-hidden": "true", text: "\u00b7" }) : null;
+          if (t.mode === "before") entry.el.replaceChildren(txt, ...(sep ? [sep] : []));
+          else entry.el.replaceChildren(...(sep ? [sep] : []), txt);
+          if (t.tipText) {
+            entry.el.title = t.tipText;
+            entry.el.setAttribute("aria-label", t.tipText);
+          }
+          needMeasure.push({ ...t, entry });
+        } else if (!entry.pad) {
+          needMeasure.push({ ...t, entry });
+        }
+        keep.add(t.li);
+      }
+
+      const padWrites = [];
+      for (const item of needMeasure) {
+        const w = Math.ceil(item.entry.el.getBoundingClientRect().width);
+        if (w > 0) {
+          const extra = item.mode === "replace" ? 4 : (item.mode === "before" ? 6 : (item.dot ? 4 : 5));
+          padWrites.push([item.li, item.entry, `${w + extra}px`]);
+        }
+      }
+      for (const [li, entry, padPx] of padWrites) {
+        entry.pad = padPx;
+        if (li.style.getPropertyValue("--t3x-lm-pad") !== padPx) li.style.setProperty("--t3x-lm-pad", padPx);
+      }
+
+      const posWrites = [];
+      for (const t of targets) {
+        const entry = lastMsgNodes.get(t.li);
+        if (!entry) continue;
+        let hovered = false;
+        try { hovered = t.li.matches(":hover") || t.li.classList.contains("bg-sidebar-row-hover") || t.row.classList.contains("bg-sidebar-row-hover"); } catch {}
+        if (hovered && entry.hasPos) continue;
+        const L = t.li.getBoundingClientRect();
+        if (L.width <= 0 || L.height <= 0) continue;
+        const sr = t.slot.getBoundingClientRect();
+        if (sr.height <= 0) continue;
+        let right = Math.max(6, Math.round(L.right - sr.right));
+        if (t.mode === "before" && t.rest) {
+          const rr = t.rest.getBoundingClientRect();
+          if (rr.width > 0) right = Math.max(6, Math.round(L.right - rr.left + 4));
+        }
+        const top = Math.max(8, Math.round((sr.top + sr.height / 2) - L.top));
+        posWrites.push([t.li, entry, `${right}px`, `${top}px`]);
+      }
+      for (const [li, entry, rPx, tPx] of posWrites) {
+        entry.hasPos = true;
+        if (li.style.getPropertyValue("--t3x-lm-r") !== rPx) li.style.setProperty("--t3x-lm-r", rPx);
+        if (li.style.getPropertyValue("--t3x-lm-top") !== tPx) li.style.setProperty("--t3x-lm-top", tPx);
+      }
+
+      if (sawMissing) fetchThreadTimes(true);
+    }
+
+    for (const [li, entry] of [...lastMsgNodes.entries()]) {
+      if (!keep.has(li)) clearLastMsgRow(li, entry);
+    }
+  }
+
   function decorateNeeds() {
     const keep = new Set();
     const threads = settings.needsYou && needsData?.threads && lastState?.localEnvironmentId ? needsData.threads : null;
@@ -7963,7 +8210,7 @@
           pill.addEventListener("mouseenter", guarded("needs-hover", () => {
             const cur = needsNodes.get(li);
             const curInfo = cur && needsData?.threads?.[cur.threadId];
-            if (curInfo) showNeedsTip(pill, curInfo);
+            if (curInfo) showNeedsTip(pill, curInfo, cur.threadId);
           }));
           pill.addEventListener("mouseleave", guarded("needs-leave", () => {
             if (needsTipOwner === pill) hideNeedsTip();
@@ -8308,6 +8555,8 @@
         }),
       });
     }
+    const lm = threadId ? threadLastMsgInfo(threadId) : null;
+    const lmText = lm ? fmtLastMsgTooltip(lm.at, lm.settledAt, false) : "";
     const tip = h("div", { [OWN]: "settle-tip", class: `t3x-needs-tip${actBtn ? " t3x-tip-interactive" : ""}`, role: actBtn ? "dialog" : "tooltip" },
       h("div", { style: "display:flex;align-items:center;margin-bottom:4px" },
         h("span", { class: `t3x-st-pill t3x-st-${info.state}` }, ...(tipGlyph ? [tipGlyph] : []), D.createTextNode(label)),
@@ -8316,6 +8565,7 @@
       topics.length
         ? topics.map((t, i) => h("div", { class: "t3x-needs-tip-row", text: /^\d+\.\s/.test(t) ? t : `${i + 1}. ${t}` }))
         : (info.reason ? h("div", { class: "t3x-needs-tip-row", style: "white-space:normal", text: info.reason }) : null),
+      lmText ? h("div", { class: "t3x-lm-tip-when", text: lmText }) : null,
       actBtn ? h("div", { class: "t3x-st-tip-foot" }, actBtn) : null,
     );
     if (actBtn) {
@@ -8546,7 +8796,7 @@
     try { focusVis = t.matches(":focus-visible"); } catch {}
     if (!focusVis) return;
     const info = needsData?.threads?.[entry.threadId];
-    if (info) showNeedsTip(t, info);
+    if (info) showNeedsTip(t, info, entry.threadId);
   });
   listen(D, "focusout", (e) => {
     if (needsTipOwner && (e.target === needsTipOwner || (e.target instanceof Element && needsTipOwner.contains?.(e.target)))) {
@@ -9088,6 +9338,11 @@
       syncResultGroups();
     } catch (e) {
       noteError("resultGroups", e);
+    }
+    try {
+      decorateLastMsg();
+    } catch (e) {
+      noteError("lastMsg", e);
     }
     try {
       decorateNeeds();
@@ -10635,6 +10890,7 @@
         sw("Stronger section headers", "workingHeader", "Working in blue with tinted threads, Snoozed in amber, Settled with a firm grey line."),
         sw("Christmas hats on snoozed threads", "snoozedHat", "A crooked Santa hat with holly on each snoozed thread's icon; keeps the project icon visible."),
         sw("Checkmarks on settled threads", "settledDone", "A green done section with solid checkmarks and a soft sage tint; hover reveals the project icon with a corner check."),
+        sw("Last message time on all threads", "showLastMessageTime", "Shows short relative age (now, 14m, 2h, 3d) on every thread, including groups, unread, working, snoozed, and settled."),
         sw("Auto-fit sections", "fitSections", "Dynamically fits every section header and at least its first thread in view without scrolling. Prioritizes Working; click “N more” to expand."),
         shelfLimitRow("snoozed", "Snoozed when open", "rows, or waking within"),
         shelfLimitRow("settled", "Settled when open", "rows, or settled within"),
@@ -10706,7 +10962,7 @@
     if (patch === null || prevFit !== settings.fitSections || prevRg !== settings.resultGroups) {
       resetFitExpandState();
       clearFitHeightCache();
-    } else if (patch && (patchTouchesFonts(patch) || ["compactThreads", "oneRowTitles", "titleLines", "tighter", "inlineIcon", "projectFull", "timeGaps", "workingHeader", "needsYou", "settleStates", "resultGroups", "sectionOrder", "resultGroupOpen", "snoozedHat", "settledDone"].some((k) => Object.prototype.hasOwnProperty.call(patch, k)))) {
+    } else if (patch && (patchTouchesFonts(patch) || ["compactThreads", "oneRowTitles", "titleLines", "tighter", "inlineIcon", "projectFull", "timeGaps", "workingHeader", "needsYou", "settleStates", "resultGroups", "sectionOrder", "resultGroupOpen", "snoozedHat", "settledDone", "showLastMessageTime"].some((k) => Object.prototype.hasOwnProperty.call(patch, k)))) {
       clearFitHeightCache();
     }
     if (patch === null || !shelfRuleEqual(prevSnoozed, settings.snoozedRule)) {
@@ -10740,6 +10996,8 @@
     else needsData = null;
     if (settings.settleStates || settings.resultGroups) fetchSettle();
     else settleData = null;
+    if (settings.showLastMessageTime) fetchThreadTimes();
+    else threadTimesData = null;
     render({ user: true });
     // Rebuilding the panel throws away an open font menu. The pill has already updated that row; the
     // menu's blur applies the rebuild once it has closed.
@@ -11738,6 +11996,7 @@
       if (prevFit !== settings.fitSections || prevRg !== settings.resultGroups) resetFitExpandState();
       clearFitHeightCache();
       if ((settings.settleStates || settings.resultGroups) && !settleData) fetchSettle();
+      if (settings.showLastMessageTime && !threadTimesData) fetchThreadTimes();
       if (!shelfRuleEqual(prevSnoozed, settings.snoozedRule)) {
         shelfExpandedAll.snoozed = false;
         fitExpanded.snoozed = false;
@@ -12182,7 +12441,7 @@
   let checkRouteHash = location.hash;
   const routeTick = () => {
     if (checkRouteHash !== location.hash) { checkRouteHash = location.hash; checkCancel("hash"); checkVersionReady.then(() => checkWake(true)); }
-    if (checkRoute()) { render(); later(800, fetchSettle); }
+    if (checkRoute()) { render(); later(800, () => { fetchSettle(); fetchThreadTimes(); }); }
   };
   every(1000, routeTick); // TanStack's pushState doesn't fire hashchange
   listen(W, "hashchange", routeTick);
@@ -12193,12 +12452,15 @@
     if (D.visibilityState === "visible") fetchBurn();
   });
   every(15e3, () => {
-    if (D.visibilityState === "visible") fetchNeeds();
+    if (D.visibilityState === "visible") {
+      fetchNeeds();
+      fetchThreadTimes();
+    }
   });
   every(10e3, () => {
     if (D.visibilityState === "visible") fetchSettle();
   });
-  listen(W, "focus", () => { fetchBurn(); fetchNeeds(); fetchSettle(); checkCancel("focus"); fetchState().then(() => {checkWake(); checkSeen();}); });
+  listen(W, "focus", () => { fetchBurn(); fetchNeeds(); fetchSettle(); fetchThreadTimes(); checkCancel("focus"); fetchState().then(() => {checkWake(); checkSeen();}); });
   listen(W, "blur", () => checkCancel("focus"));
   listen(D, "visibilitychange", () => { checkCancel("focus"); if (D.visibilityState === "visible") checkWake(); });
   // A pair begun while fonts were loading can never be read; start again once they finish.
@@ -12210,6 +12472,7 @@
       fetchBurn();
       fetchNeeds();
       fetchSettle();
+      fetchThreadTimes();
     }
   });
 
@@ -12339,6 +12602,8 @@
     else needsNodes.clear();
     if (typeof clearSettleRow === "function") for (const [li, entry] of [...settleNodes.entries()]) clearSettleRow(li, entry);
     else settleNodes.clear();
+    if (typeof clearLastMsgRow === "function") for (const [li, entry] of [...lastMsgNodes.entries()]) clearLastMsgRow(li, entry);
+    else lastMsgNodes.clear();
     if (typeof setHeaderPill === "function") for (const btn of D.querySelectorAll("[data-t3x-needs-hdr]")) setHeaderPill(btn, 0, new Set(), {});
     for (const f of Object.values(features)) f.node?.remove();
     D.querySelectorAll(`[${OWN}]`).forEach((n) => n.remove());
@@ -12385,4 +12650,5 @@
   fetchBurn();
   fetchNeeds();
   fetchSettle();
+  fetchThreadTimes();
 })();
