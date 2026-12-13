@@ -1638,8 +1638,11 @@ li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle])::after {
   z-index: 20;
 }
 /* Reserve a 20px pocket on the left side of T3's right-hand timestamp/actions slot so titles truncate cleanly before the glyph */
-li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle]) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle]):not([data-t3x-settle-rail-only]) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
   padding-left: 20px;
+}
+li[data-thread-item][data-t3x-settle-rail-only] > [data-t3x="settle-lane"] {
+  display: none;
 }
 
 [data-t3x="needs"] {

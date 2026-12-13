@@ -8381,10 +8381,20 @@
       }), () => {});
   }
 
+  function hasNativeWorkingIcon(row) {
+    const slot = row?.querySelector?.('[class*="group/sidebar-status-slot"], span.relative.ml-auto');
+    if (!slot) return false;
+    const rest = slot.firstElementChild;
+    if (!rest) return false;
+    if (rest.querySelector("svg")) return true;
+    return /^(?:waiting|working|preparing)\b/i.test((rest.textContent || "").trim());
+  }
+
   function clearSettleRow(li, entry) {
     if (entry?.lane) entry.lane.remove();
     li.removeAttribute("data-t3x-settle");
     li.removeAttribute("data-t3x-settle-card");
+    li.removeAttribute("data-t3x-settle-rail-only");
     li.style.removeProperty("--t3x-settle-base");
     li.style.removeProperty("--t3x-settle-pb");
     li.style.removeProperty("--t3x-settle-x");
@@ -8428,11 +8438,23 @@
 
       const placed = [];
       for (const { li, row, threadId, info } of targets) {
+        const railOnly = info.state === "working" && hasNativeWorkingIcon(row);
         if (li.getAttribute("data-t3x-settle") !== info.state) li.setAttribute("data-t3x-settle", info.state);
+        li.toggleAttribute("data-t3x-settle-rail-only", railOnly);
         li.removeAttribute("data-t3x-settle-card");
+        if (railOnly) {
+          const prev = settleNodes.get(li);
+          if (prev?.lane) {
+            if (settleTipOwner && (settleTipOwner === prev.pill || settleTipOwner === prev.lane)) hideSettleTip();
+            prev.lane.remove();
+          }
+          settleNodes.set(li, { lane: null, pill: null, threadId, sig: "rail-only" });
+          keep.add(li);
+          continue;
+        }
 
         let entry = settleNodes.get(li);
-        if (!entry) {
+        if (!entry || !entry.lane) {
           const pillId = `t3x-st-${++settleSeq}`;
           const pill = h("span", { class: "t3x-st-pill", id: pillId, role: "img" });
           const lane = h("span", { [OWN]: "settle-lane" }, pill);

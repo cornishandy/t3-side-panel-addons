@@ -80,6 +80,18 @@ ul { list-style: none; margin: 0; padding: 0; }
       ${outlineRow("a-read", "active", "group:active:ga1", "Read first member")}
       ${outlineRow("a-needs", "active", "group:active:ga1", "Needs member")}
       ${outlineRow("a-plain", "active", "group:active:ga1", "Unmarked member")}
+      <li data-thread-item="env:a-wait" data-sidebar-section="active" class="list-none ps-5 relative">
+        <div role="button" tabindex="0" data-sidebar-row="env:a-wait" data-sidebar-parent="group:active:ga1" data-testid="sidebar-row-outline" class="outline-row">
+          <div class="flex h-6 min-w-0 items-center gap-2.5">
+            <span class="size-4 shrink-0 picon"></span>
+            <span class="min-w-0 text-start text-sm truncate grow-title">Waiting on helpers</span>
+            <span class="relative ml-auto flex h-6 shrink-0 items-center justify-end">
+              <span class="ts"><svg viewBox="0 0 12 12" width="12" height="12"></svg></span>
+              <span class="hover-acts"><button type="button" aria-label="Settle thread">✓</button></span>
+            </span>
+          </div>
+        </div>
+      </li>
       ${groupHdr("group:active:ga-col", "Collapsed group", false, 'data-t3x-group-members="a-hidden-need"')}
       <li data-testid="sidebar-working-header" class="shelf-hdr"><button type="button" data-sidebar-row="shelf:working" data-testid="sidebar-working-shelf-toggle" aria-expanded="true" class="shelf-toggle">Working</button></li>
       ${groupHdr("group:working:gw1", "Working group")}
@@ -144,6 +156,7 @@ test("Nightly 6145 thread groups work cleanly across Result Groups, D1 indicator
       threads: {
         "a-read": { state: "read", reason: "Read summary first", unread: true, autoSettleAllowed: false, replyId: "r1" },
         "a-needs": { state: "needs", n: 2, topics: ["1. Pick style"], more: 0, reason: "1. Pick style", unread: false, autoSettleAllowed: false, replyId: "r2" },
+        "a-wait": { state: "working", workingKind: "waiting", activeChildCount: 2, reason: "Waiting on 2 running helpers", unread: false, autoSettleAllowed: false, replyId: "r3" },
         "w-1": { state: "settle", reason: "Should be skipped in working group", unread: false, autoSettleAllowed: false },
         "sn-1": { state: "settle", reason: "Should be skipped in snoozed group", unread: false, autoSettleAllowed: false },
         "se-1": { state: "settle", reason: "Should be skipped in settled group", unread: false, autoSettleAllowed: false },
@@ -227,6 +240,9 @@ test("Nightly 6145 thread groups work cleanly across Result Groups, D1 indicator
         readRail: rail("a-read"),
         needsRail: rail("a-needs"),
         plainRail: rail("a-plain"),
+        waitRail: rail("a-wait"),
+        waitRailOnly: document.querySelector('[data-thread-item="env:a-wait"]').hasAttribute("data-t3x-settle-rail-only"),
+        waitDuplicateGlyph: Boolean(document.querySelector('[data-thread-item="env:a-wait"] [data-t3x="settle-lane"]')),
         // 2. Group headers stay immediately before their members across ALL 5 sections (never detached to order 0)
         orders: {
           pinnedHdr: ord('button[data-sidebar-row="group:pinned:gp1"]'),
@@ -262,6 +278,9 @@ test("Nightly 6145 thread groups work cleanly across Result Groups, D1 indicator
     assert.equal(res.readRail.width, 3, "Read first outline row has 3px right rail");
     assert.equal(res.needsRail.width, 3, "Needs outline row has 3px right rail");
     assert.equal(res.plainRail.width, 0, "Unmarked outline row has no rail");
+    assert.equal(res.waitRail.width, 3, "Waiting outline row keeps 3px blue right rail");
+    assert.equal(res.waitRailOnly, true, "Waiting row with native T3 Waiting SVG sets rail-only mode");
+    assert.equal(res.waitDuplicateGlyph, false, "No duplicate blue clock glyph next to T3's native Waiting icon");
 
     assert.equal(res.orders.pinnedMem, res.orders.pinnedHdr + 2, `Pinned group glued: ${JSON.stringify(res.orders)}`);
     assert.equal(res.orders.activeMem, res.orders.activeHdr + 2, `Active group glued: ${JSON.stringify(res.orders)}`);
