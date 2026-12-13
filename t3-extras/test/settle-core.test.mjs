@@ -151,7 +151,32 @@ test("classifyThreadState guarantees zero false positives and enforces unread + 
 
   // 10. Active run with no card -> none (Working shelf owns it)
   const working = classifyThreadState({ ...baseFacts, activeRun: true }, null);
-  assert.equal(working.state, "none");
+  assert.equal(working.state, "working");
+  assert.equal(working.workingKind, "running");
+  assert.equal(working.autoSettleAllowed, false);
+
+  const waitingOnHelpers = classifyThreadState({ ...baseFacts, activeChildRun: true, activeChildCount: 2 }, null);
+  assert.equal(waitingOnHelpers.state, "working");
+  assert.equal(waitingOnHelpers.workingKind, "waiting");
+  assert.equal(waitingOnHelpers.reason, "Waiting on 2 running helpers");
+  assert.equal(waitingOnHelpers.autoSettleAllowed, false);
+
+  // "none yet (...)" and "none for now" are zero asks, never false red "1" Needs you!
+  const noneYetFooter = parseReplyFooter(
+    "Update.\n\n---\n**Status:** 🔴 Don't settle yet — builders running\n**Needs you:** none yet (visual previews arrive after the last 2 finish)\n**Meta:** ok",
+  );
+  assert.equal(noneYetFooter.needsCount, 0);
+  assert.deepEqual(noneYetFooter.needsItems, []);
+  assert.equal(noneYetFooter.verdict, "red");
+  const waitingNotNeeds = classifyThreadState({
+    ...baseFacts,
+    activeChildRun: true,
+    activeChildCount: 2,
+    footer: noneYetFooter,
+  }, null);
+  assert.equal(waitingNotNeeds.state, "working");
+  assert.equal(waitingNotNeeds.workingKind, "waiting");
+  assert.equal(waitingNotNeeds.autoSettleAllowed, false);
   assert.equal(working.autoSettleAllowed, false);
 
   // 11. Red footer / failed run / keep-open -> Don't settle (hold)

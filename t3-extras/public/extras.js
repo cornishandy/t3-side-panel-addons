@@ -202,7 +202,7 @@
     if (needsInfo && Number(needsInfo.n) > 0) return "needs-input";
     const st = settleInfo?.state;
     if (st === "needs") return "needs-input";
-    if (st === "hold") return "dont-settle";
+    if (st === "hold" || st === "working") return "dont-settle";
     if (st === "read") return "read-first";
     if (st === "settle") return "safe-to-settle";
     const dom = String(domStatusText ?? "").trim();
@@ -8246,6 +8246,7 @@
     if (info.state === "needs") return needsPillText(info.n || 1);
     if (info.state === "read") return "Read first";
     if (info.state === "hold") return "Don't settle";
+    if (info.state === "working") return info.workingKind === "waiting" ? "Waiting" : "Working";
     if (info.state === "settle") return "Can settle";
     return "";
   }
@@ -8262,6 +8263,17 @@
       return s("svg", { viewBox: "0 0 12 12", fill: "currentColor", "aria-hidden": "true" }, [
         s("rect", { x: "3", y: "2.5", width: "2.2", height: "7", rx: ".6" }),
         s("rect", { x: "6.8", y: "2.5", width: "2.2", height: "7", rx: ".6" }),
+      ]);
+    }
+    if (info.state === "working") {
+      if (info.workingKind === "waiting") {
+        return s("svg", { viewBox: "0 0 12 12", fill: "none", stroke: "currentColor", "stroke-width": "1.5", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, [
+          s("circle", { cx: "6", cy: "6", r: "4.4" }),
+          s("path", { d: "M6 3.5v2.6l1.7 1.1" }),
+        ]);
+      }
+      return s("svg", { viewBox: "0 0 12 12", fill: "none", stroke: "currentColor", "stroke-width": "1.6", "stroke-linecap": "round", "aria-hidden": "true" }, [
+        s("path", { d: "M6 1.7a4.3 4.3 0 1 1-3.4 1.7" }),
       ]);
     }
     if (info.state === "settle") {
@@ -8465,7 +8477,7 @@
 
         const labelText = settleStateLabel(info);
         const countStr = info.state === "needs" ? String(info.n || 1) : "";
-        const sig = `${info.state}|${countStr}|${labelText}|${info.reason || ""}`;
+        const sig = `${info.state}|${info.workingKind || ""}|${countStr}|${labelText}|${info.reason || ""}`;
         if (entry.sig !== sig) {
           entry.sig = sig;
           entry.pill.className = `t3x-st-pill t3x-st-${info.state}`;

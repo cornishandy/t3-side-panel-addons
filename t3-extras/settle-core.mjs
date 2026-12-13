@@ -36,7 +36,7 @@ function cleanShort(s, max = 76) {
 
 function isNoneValue(raw) {
   const s = stripInlineMarkup(raw).toLowerCase().replace(/[.!]+$/, "").trim();
-  return !s || /^(?:none|nothing|n\/a|na|nil|no(?:\s+(?:open\s+)?(?:items?|asks?|action\s+needed))?|zero|0|-+|—+|–+)(?:$|\s*[—–\-:(,.!])/.test(s);
+  return !s || /^(?:(?:none|nothing|n\/a|na|nil|no(?:\s+(?:open\s+)?(?:items?|asks?|action\s+needed))?|zero|0)(?:\s+(?:yet|for\s+now|right\s+now|so\s+far|currently|at\s+(?:this\s+point|the\s+moment)|pending|needed|required|open))?|not\s+yet|-+|—+|–+)(?:$|\s*[—–\-:(,.!])/.test(s);
 }
 
 function parseFenceOpen(line) {
@@ -447,16 +447,26 @@ export function classifyThreadState(facts, hold = null) {
     };
   }
 
-  // Working shelf (actively running right now, with no pending card): let blue Working shelf own it
-  if (activeRun) return { ...base, reason: "Running" };
+  // Active work (running now OR waiting on running helpers, with no open asks):
+  // T3's native Working shelf rows are skipped on the client; grouped/active rows get a quiet blue Working/Waiting cue.
+  const activeChildCount = Math.max(activeChildRun ? 1 : 0, Number(f.activeChildCount) || 0);
+  if (activeRun) {
+    return { ...base, state: "working", workingKind: "running", reason: "Running right now" };
+  }
+  if (activeChildRun) {
+    return {
+      ...base,
+      state: "working",
+      workingKind: "waiting",
+      activeChildCount,
+      reason: activeChildCount === 1 ? "Waiting on 1 running helper" : `Waiting on ${activeChildCount} running helpers`,
+    };
+  }
 
   // Brand-new or empty thread with no messages yet
   if (!lastMsgRole) return base;
 
   // Priority 2: Work still open / blocked ("Don't settle")
-  if (activeChildRun) {
-    return { ...base, state: "hold", reason: "Helper thread still running" };
-  }
   if (latestRunStatus === "failed" || latestRunStatus === "interrupted") {
     return { ...base, state: "hold", reason: latestRunStatus === "failed" ? "Last run failed" : "Last run interrupted" };
   }

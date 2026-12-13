@@ -1600,6 +1600,7 @@ li[data-thread-item]:has(> [data-t3x="burn"]) { position: relative; }
   --t3x-needs-ink: #fff;
   --t3x-st-needs-rail: #dc2626;
   --t3x-st-hold-rail: var(--warning, #d97706);
+  --t3x-st-work-rail: var(--info, #3b82f6);
   --t3x-st-read-rail: #10b981;
   --t3x-st-safe-rail: color-mix(in oklab, var(--success, #16a34a) 68%, transparent);
 }
@@ -1611,6 +1612,7 @@ li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle]) { position: relativ
 li[data-thread-item][data-t3x-needs] { --t3x-st-rail: var(--t3x-st-needs-rail); }
 li[data-thread-item][data-t3x-settle="needs"] { --t3x-st-rail: var(--t3x-st-needs-rail); }
 li[data-thread-item][data-t3x-settle="hold"] { --t3x-st-rail: var(--t3x-st-hold-rail); }
+li[data-thread-item][data-t3x-settle="working"] { --t3x-st-rail: var(--t3x-st-work-rail); }
 li[data-thread-item][data-t3x-settle="read"] { --t3x-st-rail: var(--t3x-st-read-rail); }
 li[data-thread-item][data-t3x-settle="settle"] { --t3x-st-rail: var(--t3x-st-safe-rail); }
 
@@ -1794,6 +1796,9 @@ li[data-thread-item][data-t3x-settle]:is(:hover, :focus-within) > [data-t3x="set
 .t3x-st-hold {
   color: color-mix(in oklab, var(--warning, #b45309) 46%, var(--sidebar-foreground, var(--foreground)));
 }
+.t3x-st-working {
+  color: color-mix(in oklab, var(--info, #2563eb) 46%, var(--sidebar-foreground, var(--foreground)));
+}
 .t3x-st-settle {
   color: color-mix(in oklab, var(--success, #15803d) 44%, var(--sidebar-foreground, var(--foreground)));
 }
@@ -1819,6 +1824,11 @@ li[data-thread-item][data-t3x-settle]:is(:hover, :focus-within) > [data-t3x="set
   background: color-mix(in oklab, var(--warning, #d97706) 15%, var(--popover, transparent));
   color: color-mix(in oklab, var(--warning, #b45309) 46%, var(--popover-foreground, var(--foreground)));
   border: 1px solid color-mix(in oklab, var(--warning, #d97706) 40%, transparent);
+}
+.t3x-needs-tip .t3x-st-working {
+  background: color-mix(in oklab, var(--info, #3b82f6) 16%, var(--popover, transparent));
+  color: color-mix(in oklab, var(--info, #2563eb) 46%, var(--popover-foreground, var(--foreground)));
+  border: 1px solid color-mix(in oklab, var(--info, #3b82f6) 40%, transparent);
 }
 .t3x-needs-tip .t3x-st-settle {
   background: color-mix(in oklab, var(--success, #16a34a) 14%, var(--popover, transparent));

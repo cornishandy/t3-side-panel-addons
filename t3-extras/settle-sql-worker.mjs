@@ -101,11 +101,16 @@ export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
       WHERE thread_id = ? AND status = 'pending'
     `);
     const stmtChildActive = db.prepare(`
-      SELECT COUNT(*) AS n
+      SELECT COUNT(DISTINCT t.thread_id) AS n
       FROM orchestration_v2_projection_runs r
       JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
-      WHERE json_valid(t.payload_json)
-        AND json_extract(t.payload_json, '$.lineage.rootThreadId') = ?
+      WHERE t.deleted_at IS NULL
+        AND t.archived_at IS NULL
+        AND json_valid(t.payload_json)
+        AND (
+          json_extract(t.payload_json, '$.lineage.rootThreadId') = ?
+          OR json_extract(t.payload_json, '$.lineage.parentThreadId') = ?
+        )
         AND t.thread_id != ?
         AND r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
         AND r.requested_at > ?
@@ -169,7 +174,8 @@ export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
       const activeRun = runs.some((r) => ACTIVE_RUNS.has(r.status));
       const latestRunStatus = runs[0]?.status ?? null;
       const pendingRequestCount = Number(stmtPending.get(tid)?.n) || 0;
-      const activeChildRun = (Number(stmtChildActive.get(tid, tid, childCutoffIso)?.n) || 0) > 0;
+      const activeChildCount = Number(stmtChildActive.get(tid, tid, tid, childCutoffIso)?.n) || 0;
+      const activeChildRun = activeChildCount > 0;
 
       // Real human visit timestamp (from thread.visit-recorded, NEVER polluted by thread.settled!)
       const vis = stmtLastVisit.get(tid);
@@ -198,6 +204,7 @@ export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
         autoSettleDisabled,
         activeRun,
         activeChildRun,
+        activeChildCount,
         pendingRequestCount,
         latestRunStatus,
         lastMsgRole,
