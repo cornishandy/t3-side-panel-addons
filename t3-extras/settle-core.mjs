@@ -404,6 +404,7 @@ export function classifyThreadState(facts, hold = null) {
   const lastReplyAtMs = Number.isFinite(f.lastReplyAtMs) ? f.lastReplyAtMs : null;
   const lastHumanVisitAtMs = Number.isFinite(f.lastHumanVisitAtMs) ? f.lastHumanVisitAtMs : null;
   const keepOpenAsked = Boolean(f.keepOpenAsked);
+  const movieCompanionFinish = Boolean(f.movieCompanionFinish);
   const footer = f.footer || { format: "none", verdict: null, reason: null, needsItems: [], needsCount: 0 };
   const needsOverride = f.needsOverride || null;
 
@@ -417,6 +418,7 @@ export function classifyThreadState(facts, hold = null) {
     lastHumanVisitAt: lastHumanVisitAtMs,
     holdMode: null,
     pinned,
+    groupId: typeof f.groupId === "string" && f.groupId ? f.groupId : null,
     n: 0,
     topics: [],
     more: 0,
@@ -507,8 +509,16 @@ export function classifyThreadState(facts, hold = null) {
     };
   }
 
-  // If Andy explicitly clicked "Done reading" on this exact reply, skip the read-first gates -> Can settle!
-  if (activeHoldMode !== "done") {
+  // Finished movie companions/podcasts deliver to the published site/feed, so they are settle-able
+  // immediately without waiting for Andy to open the thread (still protected on needs, hold, or Keep).
+  const companionSettleReady = Boolean(
+    movieCompanionFinish
+    && settledOverride !== "active"
+    && (footer.verdict === "green" || footer.verdict === "read")
+  );
+
+  // If Andy explicitly clicked "Done reading" on this exact reply, or a movie companion finished, skip read-first gates -> Can settle!
+  if (activeHoldMode !== "done" && !companionSettleReady) {
     if (unread) {
       return {
         ...base,
@@ -537,14 +547,14 @@ export function classifyThreadState(facts, hold = null) {
     }
   }
 
-  // Priority 4: Can settle (done AND opened/cleared, zero blockers!)
+  // Priority 4: Can settle (done AND opened/cleared, or finished movie companion, zero blockers!)
   const autoSettleAllowed = Boolean(
     !pinned
     && !snoozed
     && !settled
     && !autoSettleDisabled
     && (settledOverride !== "active" || activeHoldMode === "done")
-    && (footer.verdict === "green" || activeHoldMode === "done")
+    && (footer.verdict === "green" || activeHoldMode === "done" || companionSettleReady)
   );
   return {
     ...base,
@@ -553,9 +563,63 @@ export function classifyThreadState(facts, hold = null) {
     holdMode: activeHoldMode,
     autoSettleAllowed,
     reason: pinned
-      ? "Done & opened · pinned (won't auto-settle)"
+      ? (companionSettleReady ? "Movie companion finished · pinned (won't auto-settle)" : "Done & opened · pinned (won't auto-settle)")
       : activeHoldMode === "done"
         ? "Marked done reading · ready to settle"
-        : "Opened & ready · safe to auto-settle",
+        : companionSettleReady
+          ? "Movie companion finished · ready to settle"
+          : "Opened & ready · safe to auto-settle",
   };
+}
+
+/**
+ * All-or-nothing auto-settle gate for T3 Code thread groups:
+ * Never auto-settle any thread in a T3 thread group until EVERY unsettled thread in that group
+ * is allowed to auto-settle. Returns a new map of threadId -> classified state.
+ */
+export function applyGroupSettleGate(classifiedById, factsById = {}) {
+  const out = {};
+  const byGroup = new Map();
+  for (const [tid, cls] of Object.entries(classifiedById || {})) {
+    const copy = { ...cls };
+    out[tid] = copy;
+    const f = factsById[tid];
+    const gid = copy.groupId || (typeof f?.groupId === "string" && f.groupId ? f.groupId : null);
+    if (!gid || f?.settled) continue;
+    let list = byGroup.get(gid);
+    if (!list) {
+      list = [];
+      byGroup.set(gid, list);
+    }
+    list.push(tid);
+  }
+  for (const tids of byGroup.values()) {
+    if (tids.length < 2) continue;
+    const allReady = tids.every((tid) => {
+      const f = factsById[tid];
+      if (f?.isSubagent) {
+        // A delegated subagent blocks the group while running, pending, failed/interrupted, or pinned/snoozed,
+        // but once cleanly completed it does not permanently block the finished group.
+        return Boolean(
+          !f.activeRun
+          && !f.activeChildRun
+          && !(Number(f.pendingRequestCount) > 0)
+          && f.latestRunStatus !== "failed"
+          && f.latestRunStatus !== "interrupted"
+          && !f.pinned
+          && !f.snoozed
+        );
+      }
+      return out[tid]?.autoSettleAllowed === true;
+    });
+    if (allReady) continue;
+    for (const tid of tids) {
+      const cls = out[tid];
+      if (!cls || !cls.autoSettleAllowed) continue;
+      cls.autoSettleAllowed = false;
+      cls.groupBlocked = true;
+      cls.reason = "Ready, but another thread in this group isn't settle-able yet";
+    }
+  }
+  return out;
 }

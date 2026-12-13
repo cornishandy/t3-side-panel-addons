@@ -546,7 +546,7 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
       }
     });
 
-    await t.test('Needs you bottom lane keeps folder nightcap & checkmark centered on the title and preserves active marker', async () => {
+    await t.test('Needs you D1 zero-extra-row rail keeps folder nightcap & checkmark centered on the title and preserves active marker', async () => {
       const rows = await ev(`(async () => {
         const needsIds = ['sn-folder-needs', 'sd-folder-needs'];
         for (let i = 0; i < 100 && !needsIds.every(id => document.getElementById(id).parentElement.hasAttribute('data-t3x-needs')); i++) {
@@ -554,26 +554,30 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
         }
         return ['sn-folder', 'sn-folder-needs', 'sd-folder', 'sd-folder-needs'].map(id => {
           const row = document.getElementById(id);
+          const li = row.parentElement;
           const r = row.getBoundingClientRect();
           const title = row.querySelector('span.min-w-0.flex-1').getBoundingClientRect();
           const cue = getComputedStyle(row, '::before');
           const bar = getComputedStyle(row, '::after');
+          const rail = getComputedStyle(li, '::after');
           return {
             id,
-            needs: row.parentElement.getAttribute('data-t3x-needs'),
+            needs: li.getAttribute('data-t3x-needs'),
             rowHeight: Math.round(r.height),
             titleCenter: +(title.y + title.height / 2 - r.y).toFixed(2),
             cueCenter: +parseFloat(cue.top).toFixed(2),
             cueContent: cue.content,
             barContent: bar.content,
             barWidth: parseFloat(bar.width),
+            railWidth: parseFloat(rail.width) || 0,
           };
         });
       })()`);
       for (const row of rows) {
         const isNeeds = row.id.endsWith('-needs');
         assert.equal(row.needs, isNeeds ? '1' : null, `${row.id} needs state`);
-        assert.equal(row.rowHeight, isNeeds ? 58 : 36, `${row.id} expected height`);
+        assert.equal(row.rowHeight, 36, `${row.id} expected zero-extra-row height`);
+        assert.equal(row.railWidth, isNeeds ? 3 : 0, `${row.id} right-edge D1 rail width`);
         assert.equal(row.cueContent, '""', `${row.id} cue must paint`);
         assert.ok(Math.abs(row.cueCenter - row.titleCenter) <= 0.5, `${row.id}: cue center ${row.cueCenter} drifted from title center ${row.titleCenter}`);
         if (row.id.startsWith('sn-folder')) {

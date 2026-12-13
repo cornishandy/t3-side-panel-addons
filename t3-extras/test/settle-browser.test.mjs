@@ -139,15 +139,23 @@ test("4-state settle lane: pills, Keep/Done hover actions, Needs you precedence,
     })()`);
     assert.equal(ready, "ready");
 
-    // 1. Verify exact state mapping, Needs you precedence (no double pills), and shelf exclusion
+    // 1. Verify exact D1 state mapping, zero extra row height (+0px), right-edge rail, Needs you precedence, and shelf + grouped-shelf exclusion
     const snap = await ev(`(() => {
       const get = (id) => {
         const li = document.querySelector('[data-thread-item="env:' + id + '"]');
+        const row = li.querySelector('[data-testid^="sidebar-row-"]');
+        const pill = li.querySelector('[data-t3x="settle-lane"] .t3x-st-pill');
+        const rail = getComputedStyle(li, "::after");
         return {
           needs: li.getAttribute("data-t3x-needs"),
+          needsText: li.querySelector('[data-t3x="needs"]')?.textContent || null,
           settle: li.getAttribute("data-t3x-settle"),
-          laneText: li.querySelector('[data-t3x="settle-lane"] .t3x-st-pill')?.textContent || null,
-          actText: li.querySelector('[data-t3x="settle-lane"] .t3x-st-act:not([hidden])')?.textContent || null,
+          rowHeight: Math.round(row.getBoundingClientRect().height),
+          railWidth: parseFloat(rail.width) || 0,
+          railContent: rail.content,
+          pillAria: pill?.getAttribute("aria-label") || null,
+          hasSvg: Boolean(pill?.querySelector("svg")),
+          svgPathCount: pill?.querySelectorAll("path, rect").length || 0,
         };
       };
       return {
@@ -160,29 +168,48 @@ test("4-state settle lane: pills, Keep/Done hover actions, Needs you precedence,
       };
     })()`);
     assert.equal(snap.needs.needs, "2", "Needs you owns t-needs");
-    assert.equal(snap.needs.settle, null, "No double pill on Needs you row");
+    assert.equal(snap.needs.needsText, "2", "D1 compact Needs badge shows count only");
+    assert.equal(snap.needs.settle, null, "No double indicator on Needs you row");
     assert.equal(snap.read.settle, "read");
-    assert.equal(snap.read.laneText, "Read first");
-    assert.equal(snap.read.actText, "✓ Done reading");
+    assert.equal(snap.read.hasSvg, true, "Read first renders little open-book SVG even when unread");
+    assert.equal(snap.read.svgPathCount, 2, "Open book SVG has 2 paths");
+    assert.ok(snap.read.pillAria?.startsWith("Read first"), `aria-label: ${snap.read.pillAria}`);
     assert.equal(snap.hold.settle, "hold");
-    assert.equal(snap.hold.laneText, "Don't settle");
-    assert.equal(snap.hold.actText, null);
+    assert.equal(snap.hold.hasSvg, true, "Don't settle renders pause SVG");
     assert.equal(snap.settle.settle, "settle");
-    assert.equal(snap.settle.laneText, "Can settle");
-    assert.equal(snap.settle.actText, "Keep to read");
+    assert.equal(snap.settle.hasSvg, true, "Can settle renders checkmark SVG");
     assert.equal(snap.working.settle, null, "Working shelf excluded");
     assert.equal(snap.settled.settle, null, "Settled shelf excluded");
+    // Zero extra height invariant: marked rows match unmarked shelf rows exactly (+0px!)
+    assert.equal(snap.needs.rowHeight, snap.working.rowHeight, "Needs row adds +0px height");
+    assert.equal(snap.read.rowHeight, snap.working.rowHeight, "Read first row adds +0px height");
+    assert.equal(snap.hold.rowHeight, snap.working.rowHeight, "Don't settle row adds +0px height");
+    assert.equal(snap.settle.rowHeight, snap.working.rowHeight, "Can settle row adds +0px height");
+    assert.equal(snap.read.railWidth, 3, "Right-edge 3px color rail drawn on marked row");
+    assert.equal(snap.working.railWidth, 0, "No rail on excluded Working row");
 
-    // 2. Click "Keep to read" on t-settle -> immediately flips to Read first & records /read-hold?action=keep
-    await ev(`document.querySelector('[data-thread-item="env:t-settle"] .t3x-st-act').click(); 1`);
+    // 2. Hover Can settle glyph -> opens interactive tooltip with "Keep to read"; click flips to Read first
+    await ev(`document.querySelector('[data-thread-item="env:t-settle"] .t3x-st-pill').dispatchEvent(new MouseEvent('mouseenter', { bubbles: false })); 1`);
+    await new Promise((r) => setTimeout(r, 40));
+    const keepTip = await ev(`({
+      interactive: Boolean(document.querySelector('.t3x-needs-tip.t3x-tip-interactive')),
+      actText: document.querySelector('.t3x-needs-tip .t3x-st-act')?.textContent || null,
+    })`);
+    assert.equal(keepTip.interactive, true);
+    assert.equal(keepTip.actText, "Keep to read");
+    await ev(`document.querySelector('.t3x-needs-tip .t3x-st-act').click(); 1`);
     await new Promise((r) => setTimeout(r, 150));
     const afterKeep = await ev(`document.querySelector('[data-thread-item="env:t-settle"]').getAttribute("data-t3x-settle")`);
     assert.equal(afterKeep, "read");
     assert.equal(holdRequests[0].tid, "t-settle");
     assert.equal(holdRequests[0].act, "keep");
 
-    // 3. Click "✓ Done reading" on t-read -> records /read-hold?action=done AND clicks native Settle thread button
-    await ev(`document.querySelector('[data-thread-item="env:t-read"] .t3x-st-act').click(); 1`);
+    // 3. Hover Read first glyph -> opens interactive tooltip with "✓ Done & settle"; click records /read-hold?action=done AND clicks native Settle
+    await ev(`document.querySelector('[data-thread-item="env:t-read"] .t3x-st-pill').dispatchEvent(new MouseEvent('mouseenter', { bubbles: false })); 1`);
+    await new Promise((r) => setTimeout(r, 40));
+    const doneActText = await ev(`document.querySelector('.t3x-needs-tip .t3x-st-act')?.textContent || null`);
+    assert.equal(doneActText, "✓ Done & settle");
+    await ev(`document.querySelector('.t3x-needs-tip .t3x-st-act').click(); 1`);
     await new Promise((r) => setTimeout(r, 150));
     const settledClicks = await ev(`window.__SETTLED_CLICKS`);
     assert.deepEqual(settledClicks, ["t-read"]);
@@ -213,7 +240,7 @@ test("4-state settle lane: pills, Keep/Done hover actions, Needs you precedence,
         return ["t-settle", "t-hold", "t-read"].map((id) => {
           const pill = document.querySelector('[data-thread-item="env:' + id + '"] .t3x-st-pill');
           const cs = getComputedStyle(pill);
-          return { id, fg: rgb(cs.color), bg: rgb(cs.backgroundColor) };
+          return { id, fg: rgb(cs.color), bg: rgb("${th.sidebar}") };
         });
       })()`);
       for (const c of colors) {

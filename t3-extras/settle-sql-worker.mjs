@@ -43,16 +43,35 @@ export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
       if (!tables.has(req)) return { ok: false, error: "schema", facts: {} };
     }
 
+    const projectById = new Map();
+    if (tables.has("projection_projects")) {
+      for (const pr of db.prepare("SELECT project_id, title, workspace_root FROM projection_projects").all()) {
+        projectById.set(pr.project_id, {
+          title: typeof pr.title === "string" ? pr.title : "",
+          workspaceRoot: typeof pr.workspace_root === "string" ? pr.workspace_root : "",
+        });
+      }
+    }
+
+    const threadCols = new Set(db.prepare("PRAGMA table_info(orchestration_v2_projection_threads)").all().map((c) => c.name));
+    const projSel = threadCols.has("project_id") ? "project_id" : "NULL AS project_id";
+
     const threadRows = db.prepare(`
-      SELECT thread_id, project_id, updated_at, created_at, payload_json
+      SELECT thread_id, ${projSel}, updated_at, created_at, payload_json
       FROM orchestration_v2_projection_threads
       WHERE deleted_at IS NULL
         AND archived_at IS NULL
         AND (NOT json_valid(payload_json) OR json_extract(payload_json, '$.settledAt') IS NULL)
-        AND (NOT json_valid(payload_json) OR json_extract(payload_json, '$.lineage.parentThreadId') IS NULL)
-        AND (NOT json_valid(payload_json) OR IFNULL(json_extract(payload_json, '$.lineage.relationshipToParent'), '') != 'subagent')
+        AND (
+          NOT json_valid(payload_json)
+          OR json_extract(payload_json, '$.group.id') IS NOT NULL
+          OR (
+            json_extract(payload_json, '$.lineage.parentThreadId') IS NULL
+            AND IFNULL(json_extract(payload_json, '$.lineage.relationshipToParent'), '') != 'subagent'
+          )
+        )
       ORDER BY updated_at DESC
-      LIMIT 300
+      LIMIT 400
     `).all();
 
     const stmtMsgs = db.prepare(`
@@ -113,11 +132,14 @@ export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
       const pinned = isoMs(p.pinnedAt) !== null;
       const autoSettleDisabled = isoMs(p.autoSettleDisabledAt) !== null;
       const settledOverride = typeof p.settledOverride === "string" ? p.settledOverride : null;
+      const groupId = typeof p.group?.id === "string" && p.group.id.trim() ? p.group.id.trim() : null;
+      const isSubagent = Boolean(p.lineage?.parentThreadId) || p.lineage?.relationshipToParent === "subagent";
 
       // Latest non-housekeeping message
       let lastMsgRole = null;
       let lastReplyId = null;
       let lastReplyAtMs = null;
+      let lastReplyText = "";
       let footer = { format: "none", verdict: null, reason: null, needsItems: [], needsCount: 0 };
       for (const m of stmtMsgs.all(tid)) {
         const mp = safeJson(m.payload_json);
@@ -126,10 +148,21 @@ export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
         lastReplyId = m.message_id || null;
         lastReplyAtMs = isoMs(m.created_at);
         if (m.role === "assistant") {
-          footer = parseReplyFooter(mp?.text || "");
+          lastReplyText = typeof mp?.text === "string" ? mp.text : "";
+          footer = parseReplyFooter(lastReplyText);
         }
         break;
       }
+
+      const proj = projectById.get(row.project_id) || null;
+      const projMeta = `${proj?.title || ""} ${proj?.workspaceRoot || ""}`;
+      const isMovieCompanionProject = /(?:^|[\/_-])movie[- ]?companions?(?:$|[\/_-])/i.test(projMeta);
+      const threadTitle = typeof p.title === "string" ? p.title : "";
+      const hasCompanionSignal = (isMovieCompanionProject && /\b(?:companion|podcast)\b/i.test(threadTitle))
+        || /(?:movie-companion-library|movie-companions-podcast|-(?:companion|movie)\.[a-z0-9-]+\.chatgpt\.site)/i.test(lastReplyText);
+      const movieCompanionFinish = Boolean(
+        hasCompanionSignal || (isMovieCompanionProject && footer.verdict === "green"),
+      );
 
       // Runs & pending cards
       const runs = stmtRuns.all(tid);
@@ -156,6 +189,8 @@ export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
       facts[tid] = {
         threadId: tid,
         projectId: row.project_id || null,
+        groupId,
+        isSubagent,
         pinned,
         snoozed,
         settled,
@@ -170,6 +205,7 @@ export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
         lastReplyAtMs,
         lastHumanVisitAtMs,
         keepOpenAsked,
+        movieCompanionFinish,
         footer,
         updatedAtMs: isoMs(p.updatedAt || row.updated_at),
       };

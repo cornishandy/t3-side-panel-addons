@@ -225,10 +225,8 @@ test("Needs you pills render cleanly in headless Chrome across dark/light, 5230 
         describedBy: folderRow.getAttribute('aria-describedby'),
         pillId: folderPill.id,
         darkBg, darkInk, lightBg,
-        narrowX: parseInt(getComputedStyle(narrowLi).getPropertyValue('--t3x-needs-x'), 10),
-        narrowRightOk: narrowPill.getBoundingClientRect().right <= narrowLi.getBoundingClientRect().right,
-        narrowFbX: parseInt(getComputedStyle(narrowFbLi).getPropertyValue('--t3x-needs-x'), 10),
-        narrowFbRightOk: narrowFbPill.getBoundingClientRect().right <= narrowFbLi.getBoundingClientRect().right,
+        narrowRightOk: narrowPill.getBoundingClientRect().right <= narrowLi.getBoundingClientRect().right && narrowPill.getBoundingClientRect().left >= narrowLi.getBoundingClientRect().left,
+        narrowFbRightOk: narrowFbPill.getBoundingClientRect().right <= narrowFbLi.getBoundingClientRect().right && narrowFbPill.getBoundingClientRect().left >= narrowFbLi.getBoundingClientRect().left,
         burnBottom: burn ? getComputedStyle(burn).bottom : null,
         hdrPillText: hdrPill.textContent,
         hdrPillAriaHidden: hdrPill.getAttribute('aria-hidden'),
@@ -243,20 +241,18 @@ test("Needs you pills render cleanly in headless Chrome across dark/light, 5230 
     })()`);
 
     assert.equal(check.plainH, 36, "unmarked h-9 folder row stays 36 px");
-    assert.equal(check.folderH, 58, "marked h-9 folder row grows 36 -> 58 px (+22 px)");
+    assert.equal(check.folderH, 36, "D1 marked h-9 folder row stays 36 px (+0 px extra height)");
     assert.ok(Math.abs(check.folderTitleOffset - check.plainTitleOffset) <= 1, `title must stay in place (${check.folderTitleOffset} vs ${check.plainTitleOffset})`);
-    assert.equal(check.pillText, "Needs you · 2");
+    assert.equal(check.pillText, "2", "D1 compact Needs badge shows tabular count");
     assert.equal(check.pillRole, "img");
     assert.equal(check.pillAria, "Needs you, 2 open items");
     assert.ok(check.describedBy.includes("existing-desc") && check.describedBy.includes(check.pillId), `aria-describedby preserved & appended: ${check.describedBy}`);
     assert.equal(check.darkBg, "rgb(220, 38, 38)", "dark red #dc2626");
     assert.equal(check.darkInk, "rgb(255, 255, 255)", "white text");
     assert.equal(check.lightBg, "rgb(185, 28, 28)", "light red #b91c1c");
-    assert.equal(check.narrowX, 36, "140 px row with Needs you · 1 still fits at title offset 36 px");
-    assert.equal(check.narrowRightOk, true, "narrow pill must not overflow row");
-    assert.equal(check.narrowFbX, 10, "deeply indented narrow row falls back to 10 px inset");
-    assert.equal(check.narrowFbRightOk, true, "fallback pill must not overflow 140 px row");
-    assert.equal(check.burnBottom, "22px", "burn overlay stays above 22 px lane");
+    assert.equal(check.narrowRightOk, true, "narrow badge stays inside 140 px row");
+    assert.equal(check.narrowFbRightOk, true, "indented narrow badge stays inside 140 px row");
+    assert.equal(check.burnBottom, "0px", "burn overlay sits flush at bottom with 0px extra lane");
     assert.equal(check.hdrPillText, "1 needs you");
     assert.equal(check.hdrPillAriaHidden, "true");
     assert.equal(check.hdrBtnAria, "Settled, 1 thread needs you");
@@ -486,9 +482,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       const cardRow = document.getElementById('card-row');
       const burn = cardLi.querySelector('.t3x-burn');
       return {
-        isCard: cardLi.hasAttribute('data-t3x-needs-card'),
         cardH: Math.round(cardRow.getBoundingClientRect().height),
-        cardX: parseInt(getComputedStyle(cardLi).getPropertyValue('--t3x-needs-x'), 10),
         burnBottom: burn ? getComputedStyle(burn).bottom : null,
         burnCy: burn ? burn.style.getPropertyValue('--cy') : null,
         olderHdr: document.querySelector('#older-btn [data-t3x="needs-hdr"]')?.textContent || null,
@@ -497,11 +491,9 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
         folderMoreHdr: document.querySelector('#exp-folder-more [data-t3x="needs-hdr"]')?.textContent || null,
       };
     })()`);
-    assert.equal(geom.isCard, true, "3-line card (>48 px, non-folder) gets data-t3x-needs-card");
-    assert.equal(geom.cardH, 88, "3-line card grows 64 -> 88 px (+24 px)");
-    assert.equal(geom.cardX, 10, "3-line card pill aligns to 10 px content inset");
-    assert.equal(geom.burnBottom, "24px", "burn overlay stays above 24 px card lane");
-    assert.equal(geom.burnCy, "34px", "burn chip centers on 64 px main surface inside 92 px compact li ((92 - 24) / 2 = 34 px, not 35 px)");
+    assert.equal(geom.cardH, 64, "3-line card keeps exact 64 px height (+0 px extra lane)");
+    assert.equal(geom.burnBottom, "0px", "burn overlay sits flush at bottom");
+    assert.equal(geom.burnCy, "34px", "burn chip centers on 64 px card inside 68 px compact li (68 / 2 = 34 px)");
     assert.equal(geom.olderHdr, "1 needs you", "Older header pill counts folded older thread");
     assert.equal(geom.shelfMoreHdr, "2 need you", "Show N more counts both folded and unloaded settled threads");
     assert.equal(geom.folderMoreHdr, "1 needs you", "folder:*:more counts hiddenThreads from folder fiber");
@@ -574,7 +566,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       marker.remove();
       return Math.round(document.getElementById('card-row').getBoundingClientRect().height);
     })()`);
-    assert.equal(afterResize, 88, "card stays 88 px after width change (never double-counted)");
+    assert.equal(afterResize, 64, "card stays 64 px after width change (+0 px extra lane)");
 
     // 6. Settings toggle via the real ✦ panel: toggling sw-needsYou off removes all pills; toggling back on restores them
     const toggleRes = await ev(`(async () => {

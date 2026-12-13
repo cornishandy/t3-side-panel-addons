@@ -473,8 +473,10 @@ test("sidebar result status groups: grouping, zero DOM moves, live reordering, c
     const hdrOrderReset = (await snap()).vis.filter((x) => x.tag.startsWith("HDR:")).map((x) => x.tag.split(":")[1]);
     assert.deepEqual(hdrOrderReset, ["needs-input", "dont-settle", "working", "read-first", "safe-to-settle", "other", "snoozed", "settled"]);
 
-    // 4. 1-click Keep to read on s1 moves s1 live from Safe to settle -> Read first!
-    await ev(`document.querySelector('li[data-thread-item="env:s1"] .t3x-st-act').click(); 1`);
+    // 4. Hover s1 glyph -> click Keep to read inside interactive tooltip -> moves s1 live from Safe to settle -> Read first!
+    await ev(`document.querySelector('li[data-thread-item="env:s1"] .t3x-st-pill').dispatchEvent(new MouseEvent('mouseenter', { bubbles: false })); 1`);
+    await new Promise((r) => setTimeout(r, 40));
+    await ev(`document.querySelector('.t3x-needs-tip .t3x-st-act').click(); 1`);
     await new Promise((r) => setTimeout(r, 150));
     await frames();
     const sAfterKeep = await snap();

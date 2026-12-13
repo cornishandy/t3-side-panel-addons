@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseReplyFooter, classifyThreadState, sanitizeReadHoldInput } from "../settle-core.mjs";
+import { applyGroupSettleGate, parseReplyFooter, classifyThreadState, sanitizeReadHoldInput } from "../settle-core.mjs";
 import { parseNeedsFooter } from "../needs-core.mjs";
 
 test("parseReplyFooter parses lean 3-line footers for all 3 statuses and Needs you items", () => {
@@ -166,6 +166,42 @@ test("classifyThreadState guarantees zero false positives and enforces unread + 
   const failed = classifyThreadState({ ...baseFacts, lastHumanVisitAtMs: tReply + 20_000, latestRunStatus: "failed" }, null);
   assert.equal(failed.state, "hold");
   assert.equal(failed.autoSettleAllowed, false);
+
+  // 12. Finished movie companions/podcasts go straight to Can settle (even unread or flagged read-first),
+  //     while still honoring Needs you, red/failed/running holds, and explicit Keep to read!
+  const finishedMovieUnread = classifyThreadState({ ...baseFacts, movieCompanionFinish: true }, null);
+  assert.equal(finishedMovieUnread.state, "settle");
+  assert.equal(finishedMovieUnread.autoSettleAllowed, true);
+
+  const finishedMovieReadFooter = classifyThreadState({
+    ...baseFacts,
+    movieCompanionFinish: true,
+    footer: { format: "lean", verdict: "read", reason: "Companion & podcast live", needsItems: [], needsCount: 0 },
+  }, null);
+  assert.equal(finishedMovieReadFooter.state, "settle");
+  assert.equal(finishedMovieReadFooter.autoSettleAllowed, true);
+
+  const finishedMovieKept = classifyThreadState(
+    { ...baseFacts, movieCompanionFinish: true },
+    { mode: "keep", replyId: "msg-1", at: tReply + 5_000 },
+  );
+  assert.equal(finishedMovieKept.state, "read");
+  assert.equal(finishedMovieKept.autoSettleAllowed, false);
+
+  const finishedMovieNeeds = classifyThreadState(
+    { ...baseFacts, movieCompanionFinish: true, pendingRequestCount: 1 },
+    null,
+  );
+  assert.equal(finishedMovieNeeds.state, "needs");
+  assert.equal(finishedMovieNeeds.autoSettleAllowed, false);
+
+  const finishedMovieRed = classifyThreadState({
+    ...baseFacts,
+    movieCompanionFinish: true,
+    footer: { format: "lean", verdict: "red", reason: "Publish failed", needsItems: [], needsCount: 0 },
+  }, null);
+  assert.equal(finishedMovieRed.state, "hold");
+  assert.equal(finishedMovieRed.autoSettleAllowed, false);
 });
 
 test("sanitizeReadHoldInput rejects bad thread ids, actions, and reply ids", () => {
@@ -178,4 +214,64 @@ test("sanitizeReadHoldInput rejects bad thread ids, actions, and reply ids", () 
   assert.equal(sanitizeReadHoldInput({ threadId: "prototype", action: "keep" }), null);
   assert.equal(sanitizeReadHoldInput({ threadId: "abc", action: "delete" }), null);
   assert.equal(sanitizeReadHoldInput({ threadId: "abc", action: "keep", replyId: "bad id with space" }), null);
+});
+
+test("applyGroupSettleGate blocks auto-settling any member of a T3 thread group until the whole group is settle-able", () => {
+  const tReply = 1_700_000_000_000;
+  const readyFact = (groupId) => ({
+    groupId,
+    pinned: false,
+    snoozed: false,
+    settled: false,
+    settledOverride: null,
+    autoSettleDisabled: false,
+    activeRun: false,
+    activeChildRun: false,
+    pendingRequestCount: 0,
+    latestRunStatus: "completed",
+    lastMsgRole: "assistant",
+    lastReplyId: "msg-1",
+    lastReplyAtMs: tReply,
+    lastHumanVisitAtMs: tReply + 15_000,
+    keepOpenAsked: false,
+    footer: { format: "lean", verdict: "green", reason: null, needsItems: [], needsCount: 0 },
+  });
+
+  // Group G1: t1 is ready, t2 is still Read first (unread) -> NEITHER may auto-settle!
+  const factsMixed = {
+    t1: readyFact("g1"),
+    t2: { ...readyFact("g1"), lastHumanVisitAtMs: tReply - 5_000 },
+    solo: readyFact(null),
+  };
+  const prelimMixed = Object.fromEntries(Object.entries(factsMixed).map(([k, f]) => [k, classifyThreadState(f, null)]));
+  const gatedMixed = applyGroupSettleGate(prelimMixed, factsMixed);
+  assert.equal(gatedMixed.t1.state, "settle");
+  assert.equal(gatedMixed.t1.autoSettleAllowed, false, "ready sub-thread blocked while sibling isn't settle-able");
+  assert.equal(gatedMixed.t1.groupBlocked, true);
+  assert.equal(gatedMixed.t2.state, "read");
+  assert.equal(gatedMixed.t2.autoSettleAllowed, false);
+  assert.equal(gatedMixed.solo.autoSettleAllowed, true, "ungrouped ready thread stays auto-settleable");
+
+  // Group G2: BOTH members ready + completed grouped subagent -> whole group allowed to auto-settle!
+  const factsAllReady = {
+    t3: readyFact("g2"),
+    t4: readyFact("g2"),
+    t4sub: { ...readyFact("g2"), isSubagent: true, activeRun: false, latestRunStatus: "completed" },
+  };
+  const prelimAllReady = Object.fromEntries(Object.entries(factsAllReady).map(([k, f]) => [k, classifyThreadState(f, null)]));
+  const gatedAllReady = applyGroupSettleGate(prelimAllReady, factsAllReady);
+  assert.equal(gatedAllReady.t3.autoSettleAllowed, true);
+  assert.equal(gatedAllReady.t4.autoSettleAllowed, true);
+
+  // Group G3: BOTH top-level members ready, but a grouped subagent is still running -> ALL blocked!
+  const factsRunningSub = {
+    t5: readyFact("g3"),
+    t6: readyFact("g3"),
+    t6sub: { ...readyFact("g3"), isSubagent: true, activeRun: true, latestRunStatus: "running" },
+  };
+  const prelimRunningSub = Object.fromEntries(Object.entries(factsRunningSub).map(([k, f]) => [k, classifyThreadState(f, null)]));
+  const gatedRunningSub = applyGroupSettleGate(prelimRunningSub, factsRunningSub);
+  assert.equal(gatedRunningSub.t5.autoSettleAllowed, false, "ready member blocked while grouped subagent is running");
+  assert.equal(gatedRunningSub.t5.groupBlocked, true);
+  assert.equal(gatedRunningSub.t6.autoSettleAllowed, false);
 });

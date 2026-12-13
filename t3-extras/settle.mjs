@@ -10,7 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
-import { classifyThreadState, sanitizeReadHoldInput } from "./settle-core.mjs";
+import { applyGroupSettleGate, classifyThreadState, sanitizeReadHoldInput } from "./settle-core.mjs";
 
 const MAX_HOLDS = 1000;
 
@@ -104,13 +104,15 @@ export function createSettle(opts = {}) {
 
   function recomputeAll(asOf = now()) {
     const needsMap = getNeedsThreads() || {};
-    const next = {};
-    const diskThreads = {};
+    const prelim = {};
     for (const [tid, facts] of Object.entries(rawFacts)) {
       const hold = holds[tid] || null;
       const needsOverride = needsMap[tid] || null;
-      const cls = classifyThreadState({ ...facts, needsOverride }, hold);
-      next[tid] = cls;
+      prelim[tid] = classifyThreadState({ ...facts, needsOverride }, hold);
+    }
+    const next = applyGroupSettleGate(prelim, rawFacts);
+    const diskThreads = {};
+    for (const [tid, cls] of Object.entries(next)) {
       // Non-sensitive status receipt for auto-settlers (no titles, topics, or message text)
       diskThreads[tid] = {
         state: cls.state,
@@ -121,6 +123,7 @@ export function createSettle(opts = {}) {
         replyAt: cls.replyAt,
         lastHumanVisitAt: cls.lastHumanVisitAt,
         pinned: cls.pinned,
+        groupId: cls.groupId || null,
       };
     }
     threads = next;

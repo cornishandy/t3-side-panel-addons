@@ -394,9 +394,11 @@ html[data-t3x-tight] :is([data-testid="sidebar-row-card"], [data-testid="sidebar
   min-height: 0;
   padding-block: .375rem;
 }
-html[data-t3x-tight] [data-testid="sidebar-row-slim"] { height: auto; min-height: 2rem; padding-block: .25rem; }
+html[data-t3x-tight] [data-testid="sidebar-row-slim"],
+html[data-t3x-tight] [data-testid="sidebar-row-outline"] { height: auto; min-height: 2rem; padding-block: .25rem; }
 html[data-t3x-tight] [data-thread-item] span.min-w-0.flex-1.text-start,
-html[data-t3x-tight] :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"]) span[aria-hidden].flex-1 { line-height: 1.25; }
+html[data-t3x-tight] [data-thread-item] [data-sidebar-row] span.text-start.text-sm,
+html[data-t3x-tight] :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"], [data-testid="sidebar-row-outline"]) span[aria-hidden].flex-1 { line-height: 1.25; }
 
 /* ---------- sidebar polish: model icon beside the title ----------
  * Only for card rows whose last line holds nothing but T3's spacer and the icon group
@@ -509,7 +511,8 @@ html[data-t3x-working] [data-testid="sidebar-working-shelf-toggle"] {
   }
 }
 
-html[data-t3x-working] :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"])[data-sidebar-parent="shelf:working"] {
+html[data-t3x-working] :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"])[data-sidebar-parent="shelf:working"],
+html[data-t3x-working] li[data-sidebar-section="working"] [data-testid="sidebar-row-outline"] {
   --t3x-wash: color-mix(in oklab, var(--info, currentColor) var(--t3x-work-wash), transparent);
   background-image: linear-gradient(var(--t3x-wash), var(--t3x-wash));
   &:hover { --t3x-wash: color-mix(in oklab, var(--info, currentColor) var(--t3x-work-wash-hover), transparent); }
@@ -647,7 +650,7 @@ html[data-t3x-snoozed-hat] [data-testid="sidebar-row-folder"][data-sidebar-paren
   content: "";
   position: absolute;
   left: 9px;
-  top: calc((100% - var(--t3x-needs-add, 0px)) / 2);
+  top: 50%;
   transform: translateY(-50%);
   width: 20px;
   height: 17px;
@@ -655,6 +658,30 @@ html[data-t3x-snoozed-hat] [data-testid="sidebar-row-folder"][data-sidebar-paren
   pointer-events: none;
   z-index: 2;
   filter: var(--t3x-nightcap-shadow);
+}
+html[data-t3x-snoozed-hat] li[data-sidebar-section="snoozed"] [data-testid="sidebar-row-outline"] > div:first-child > .size-4 {
+  opacity: .86;
+  filter: none;
+  transform: translateY(2.5px) scale(0.95);
+  transition: opacity 120ms ease-out;
+}
+html[data-t3x-snoozed-hat] li[data-sidebar-section="snoozed"] [data-testid="sidebar-row-outline"]:is(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"]) > div:first-child > .size-4 {
+  opacity: 1;
+}
+html[data-t3x-snoozed-hat] li[data-sidebar-section="snoozed"] [data-testid="sidebar-row-outline"]::before {
+  content: "";
+  position: absolute;
+  left: 7.5px;
+  top: 2px;
+  width: 19px;
+  height: 15px;
+  background: var(--t3x-nightcap-svg) center / contain no-repeat;
+  pointer-events: none;
+  z-index: 3;
+  filter: var(--t3x-nightcap-shadow);
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-t3x-snoozed-hat] li[data-sidebar-section="snoozed"] [data-testid="sidebar-row-outline"] > div:first-child > .size-4 { transition: none; }
 }
 
 html[data-t3x-working][data-t3x-settled-done] [data-testid="sidebar-settled-shelf-toggle"]:not(.text-primary) {
@@ -665,14 +692,17 @@ html[data-t3x-working][data-t3x-settled-done] [data-testid="sidebar-settled-shel
     background: color-mix(in oklab, var(--success, #16a34a) 52%, transparent);
   }
 }
-html[data-t3x-settled-done] :is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"])[data-sidebar-parent="shelf:settled"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) {
+html[data-t3x-settled-done] :is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"])[data-sidebar-parent="shelf:settled"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected),
+html[data-t3x-settled-done] li[data-sidebar-section="settled"] [data-testid="sidebar-row-outline"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) {
   background-image: linear-gradient(var(--t3x-done-wash), var(--t3x-done-wash));
 }
-html[data-t3x-settled-done] :is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"])[data-sidebar-parent="shelf:settled"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected, .shadow-lg, .ring-primary\/70) {
+html[data-t3x-settled-done] :is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"])[data-sidebar-parent="shelf:settled"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected, .shadow-lg, .ring-primary\/70),
+html[data-t3x-settled-done] li[data-sidebar-section="settled"] [data-testid="sidebar-row-outline"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected, .shadow-lg, .ring-primary\/70) {
   box-shadow: inset 2px 0 0 var(--t3x-done-rail);
 }
 /* Specificity (0,6,2): beats Nightly's (0,4,0) text-secondary-label at rest; yields on hover/focus/highlight/active/selected */
-html[data-t3x-settled-done] :is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"])[data-sidebar-parent="shelf:settled"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) :is(span.min-w-0.flex-1, span[aria-hidden].flex-1, span.text-start.text-sm, span[data-t3x="sfx"]) {
+html[data-t3x-settled-done] :is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"])[data-sidebar-parent="shelf:settled"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) :is(span.min-w-0.flex-1, span[aria-hidden].flex-1, span.text-start.text-sm, span[data-t3x="sfx"]),
+html[data-t3x-settled-done] li[data-sidebar-section="settled"] [data-testid="sidebar-row-outline"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) :is(span.min-w-0.flex-1, span[aria-hidden].flex-1, span.text-start.text-sm, span[data-t3x="sfx"]) {
   color: color-mix(in oklab, var(--sidebar-muted-foreground, var(--muted-foreground)) 84%, var(--sidebar-foreground, currentColor) 16%);
   font-weight: 400;
 }
@@ -751,8 +781,23 @@ html[data-t3x-settled-done] [data-testid="sidebar-row-folder"][data-sidebar-pare
   content: "";
   position: absolute;
   left: 11px;
-  top: calc((100% - var(--t3x-needs-add, 0px)) / 2);
+  top: 50%;
   transform: translateY(-50%);
+  width: 15px;
+  height: 15px;
+  background: var(--t3x-done-ink);
+  -webkit-mask: var(--t3x-check-circle-mask) center / 15px 15px no-repeat;
+  pointer-events: none;
+  z-index: 2;
+}
+html[data-t3x-settled-done] li[data-sidebar-section="settled"] [data-testid="sidebar-row-outline"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) > div:first-child > .size-4 {
+  opacity: 0;
+}
+html[data-t3x-settled-done] li[data-sidebar-section="settled"] [data-testid="sidebar-row-outline"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected)::before {
+  content: "";
+  position: absolute;
+  left: 12px;
+  top: 10.5px;
   width: 15px;
   height: 15px;
   background: var(--t3x-done-ink);
@@ -771,7 +816,7 @@ html[data-t3x-settled-done] [data-testid="sidebar-row-folder"][data-sidebar-pare
 html[data-t3x-compact] li[data-thread-item] { padding-block: 2px; contain-intrinsic-size: auto 40px; }
 html[data-t3x-title-lines="3"] { --t3x-title-lines: 3; } /* "Lines at most: 3" (one-row titles off) */
 html[data-t3x-title-lines="unlimited"] { --t3x-title-lines: none; } /* Wrap the full title, without a line clamp. */
-html[data-t3x-compact] li[data-thread-item] + li[data-thread-item] {
+html[data-t3x-compact] li[data-thread-item] + li[data-thread-item]:not(:has(> [data-testid="sidebar-row-outline"])) {
   --t3x-thread-rule: color-mix(in oklab, var(--sidebar-foreground, currentColor) 22%, transparent);
   background: linear-gradient(var(--t3x-thread-rule), var(--t3x-thread-rule)) no-repeat;
   background-size: 25% 1px;
@@ -1023,9 +1068,9 @@ html[data-t3x-working] .t3x-fit-more-btn[data-t3x-fit-toggle="snoozed"] {
  * CSS Flexbox order rearranges sections cleanly without moving T3's React-owned DOM nodes. */
 
 :root {
-  --t3x-rg-needs: #8b5cf6;
-  --t3x-rg-dont: var(--destructive, #ef4444);
-  --t3x-rg-read: #0ea5a4;
+  --t3x-rg-needs: #dc2626;
+  --t3x-rg-dont: var(--warning, #d97706);
+  --t3x-rg-read: #10b981;
   --t3x-rg-safe: var(--success, #16a34a);
   --t3x-rg-other: var(--sidebar-foreground, currentColor);
   --t3x-rg-band: 11%;
@@ -1054,9 +1099,9 @@ html[data-t3x-compact]:not([data-t3x-gaps]) ul[data-t3x-rg-list] > li[data-threa
   margin: 0 .125rem;
   padding-top: 6px;
 }
-.t3x-rg-hdr[data-t3x-rg-sec="needs-input"] { --t3x-rg-c: var(--t3x-rg-needs); --t3x-rg-ink: color-mix(in oklab, #7c3aed 38%, var(--sidebar-foreground, var(--foreground))); }
-.t3x-rg-hdr[data-t3x-rg-sec="dont-settle"] { --t3x-rg-c: var(--t3x-rg-dont); --t3x-rg-ink: color-mix(in oklab, var(--destructive, #dc2626) 38%, var(--sidebar-foreground, var(--foreground))); }
-.t3x-rg-hdr[data-t3x-rg-sec="read-first"] { --t3x-rg-c: var(--t3x-rg-read); --t3x-rg-ink: color-mix(in oklab, #0f766e 34%, var(--sidebar-foreground, var(--foreground))); }
+.t3x-rg-hdr[data-t3x-rg-sec="needs-input"] { --t3x-rg-c: var(--t3x-rg-needs); --t3x-rg-ink: color-mix(in oklab, #dc2626 36%, var(--sidebar-foreground, var(--foreground))); }
+.t3x-rg-hdr[data-t3x-rg-sec="dont-settle"] { --t3x-rg-c: var(--t3x-rg-dont); --t3x-rg-ink: color-mix(in oklab, var(--warning, #b45309) 34%, var(--sidebar-foreground, var(--foreground))); }
+.t3x-rg-hdr[data-t3x-rg-sec="read-first"] { --t3x-rg-c: var(--t3x-rg-read); --t3x-rg-ink: color-mix(in oklab, #059669 34%, var(--sidebar-foreground, var(--foreground))); }
 .t3x-rg-hdr[data-t3x-rg-sec="safe-to-settle"] { --t3x-rg-c: var(--t3x-rg-safe); --t3x-rg-ink: color-mix(in oklab, var(--success, #16a34a) 34%, var(--sidebar-foreground, var(--foreground))); }
 .t3x-rg-hdr[data-t3x-rg-sec="other"] { --t3x-rg-c: var(--t3x-rg-other); --t3x-rg-ink: color-mix(in oklab, var(--sidebar-foreground, var(--foreground)) 82%, transparent); --t3x-rg-band: 7.5%; --t3x-rg-band-hover: 11.5%; --t3x-rg-line: 30%; }
 
@@ -1101,19 +1146,19 @@ html[data-t3x-compact]:not([data-t3x-gaps]) ul[data-t3x-rg-list] > li[data-threa
 }
 
 .t3x-fit-more-btn[data-t3x-fit-toggle="needs-input"] {
-  color: color-mix(in oklab, #7c3aed 38%, var(--sidebar-foreground, var(--foreground)));
+  color: color-mix(in oklab, #dc2626 36%, var(--sidebar-foreground, var(--foreground)));
   & > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-needs) 13%, transparent); }
   &:hover > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-needs) 20%, transparent); }
   & > .t3x-fit-rule { background: linear-gradient(90deg, color-mix(in oklab, var(--t3x-rg-needs) 34%, transparent), transparent); }
 }
 .t3x-fit-more-btn[data-t3x-fit-toggle="dont-settle"] {
-  color: color-mix(in oklab, var(--destructive, #dc2626) 38%, var(--sidebar-foreground, var(--foreground)));
+  color: color-mix(in oklab, var(--warning, #b45309) 34%, var(--sidebar-foreground, var(--foreground)));
   & > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-dont) 13%, transparent); }
   &:hover > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-dont) 20%, transparent); }
   & > .t3x-fit-rule { background: linear-gradient(90deg, color-mix(in oklab, var(--t3x-rg-dont) 34%, transparent), transparent); }
 }
 .t3x-fit-more-btn[data-t3x-fit-toggle="read-first"] {
-  color: color-mix(in oklab, #0f766e 34%, var(--sidebar-foreground, var(--foreground)));
+  color: color-mix(in oklab, #059669 34%, var(--sidebar-foreground, var(--foreground)));
   & > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-read) 13%, transparent); }
   &:hover > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-read) 20%, transparent); }
   & > .t3x-fit-rule { background: linear-gradient(90deg, color-mix(in oklab, var(--t3x-rg-read) 34%, transparent), transparent); }
@@ -1543,41 +1588,84 @@ li[data-thread-item]:has(> [data-t3x="burn"]) { position: relative; }
 .t3x-burn-hdr[data-t3x-burn="blazing"] { --t3x-heat: #ef4444; }
 @media (prefers-reduced-motion: reduce) { .t3x-burn-strip { animation: none !important; } }
 
-/* ---------- needs you pill ----------
- * Our own <span data-t3x="needs"> inside T3's row <li> on a reserved lane under the row's text
- * (T3's own nodes untouched). Marked rows keep their base height & title position (--t3x-needs-base
- * and --t3x-needs-pb read from the unmarked layout) and grow by the lane below it. */
-:root { --t3x-needs-bg: #b91c1c; --t3x-needs-ink: #fff; --t3x-needs-lane: 22px; }
-:root.dark { --t3x-needs-bg: #dc2626; --t3x-needs-ink: #fff; }
-li[data-thread-item][data-t3x-needs] { position: relative; --t3x-needs-add: var(--t3x-needs-lane); }
-li[data-thread-item][data-t3x-needs][data-t3x-needs-card] { --t3x-needs-add: calc(var(--t3x-needs-lane) + 2px); }
-li[data-thread-item][data-t3x-needs] > :is([data-sidebar-row], [data-testid^="sidebar-row-"], [data-testid^="thread-row-"]) {
-  box-sizing: border-box !important;
-  height: auto !important;
-  min-height: calc(var(--t3x-needs-base) + var(--t3x-needs-add)) !important;
-  padding-bottom: calc(var(--t3x-needs-pb) + var(--t3x-needs-add)) !important;
+/* ---------- D1 zero-extra-row status indicators (Needs you + 4-state settle rail & quiet glyph) ----------
+ * Adds +0px height to every row (cards, slim, folders, and 6145 thread-group outline rows).
+ * - Right-edge 3px color rail (::after on li[data-thread-item]) keeps [data-sidebar-row]::before
+ *   free for snoozed Santa hats / settled checkmarks and ::after free for the left selected-thread marker.
+ * - 3 semantic color families: Red = Needs you (count), Amber = Don't settle (pause),
+ *   Green family = Settle-able (emerald + little open book = Read first, softer green + check = Can settle).
+ * - Hovering the glyph opens an interactive tooltip card with reason + 1-click Done / Keep button. */
+:root {
+  --t3x-needs-bg: #b91c1c;
+  --t3x-needs-ink: #fff;
+  --t3x-st-needs-rail: #dc2626;
+  --t3x-st-hold-rail: var(--warning, #d97706);
+  --t3x-st-read-rail: #10b981;
+  --t3x-st-safe-rail: color-mix(in oklab, var(--success, #16a34a) 68%, transparent);
 }
+:root.dark {
+  --t3x-needs-bg: #dc2626;
+  --t3x-needs-ink: #fff;
+}
+li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle]) { position: relative; }
+li[data-thread-item][data-t3x-needs] { --t3x-st-rail: var(--t3x-st-needs-rail); }
+li[data-thread-item][data-t3x-settle="needs"] { --t3x-st-rail: var(--t3x-st-needs-rail); }
+li[data-thread-item][data-t3x-settle="hold"] { --t3x-st-rail: var(--t3x-st-hold-rail); }
+li[data-thread-item][data-t3x-settle="read"] { --t3x-st-rail: var(--t3x-st-read-rail); }
+li[data-thread-item][data-t3x-settle="settle"] { --t3x-st-rail: var(--t3x-st-safe-rail); }
+
+li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle]) > :is([data-sidebar-row], [data-testid^="sidebar-row-"], [data-testid^="thread-row-"]) {
+  position: relative;
+}
+li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle]) > :is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"], [data-testid="sidebar-row-outline"], [data-testid^="thread-row-"]) {
+  padding-right: 12px;
+}
+li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle]) > [data-testid="sidebar-row-card"] > div.relative.z-10 {
+  padding-right: calc(var(--sidebar-row-content-inset, 10px) + 3px);
+}
+li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle])::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 5px;
+  bottom: 5px;
+  width: 3px;
+  border-radius: 2px 0 0 2px;
+  background: var(--t3x-st-rail);
+  pointer-events: none;
+  z-index: 20;
+}
+/* Reserve a 20px pocket on the left side of T3's right-hand timestamp/actions slot so titles truncate cleanly before the glyph */
+li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle]) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+  padding-left: 20px;
+}
+
 [data-t3x="needs"] {
   position: absolute;
-  left: var(--t3x-needs-x, 36px);
-  bottom: 5px;
+  right: var(--t3x-needs-r, 12px);
+  top: var(--t3x-needs-top, 50%);
+  transform: translateY(-50%);
   z-index: 26;
-  height: 16px;
-  padding: 0 6px;
-  border-radius: 999px;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 4px;
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   background: var(--t3x-needs-bg);
   color: var(--t3x-needs-ink);
-  font: 600 10.5px/16px var(--font-sans);
+  font: 700 10px/1 var(--font-sans);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   pointer-events: auto;
   cursor: pointer;
+  transition: right 110ms ease-out;
 }
-/* Burn strip and tint stay on the main row surface, above the Needs you lane (Rule 5). */
-li[data-thread-item][data-t3x-needs] > .t3x-burn { bottom: var(--t3x-needs-add); }
+li[data-thread-item][data-t3x-needs]:is(:hover, :focus-within) > [data-t3x="needs"] {
+  right: var(--t3x-needs-hover-r, var(--t3x-needs-r, 12px));
+}
 
 /* Hidden-thread header pill: inline after the label when it fits; 2-line inside the same button when cut. */
 [data-t3x="needs-hdr"] {
@@ -1598,11 +1686,11 @@ li[data-thread-item][data-t3x-needs] > .t3x-burn { bottom: var(--t3x-needs-add);
 [data-t3x-needs-hdr] > :first-child { order: 0; }
 [data-t3x-needs-hdr] > [data-t3x="needs-hdr"] { order: 1; }
 [data-t3x-needs-hdr] > span[aria-hidden="true"].flex-1 { min-width: 0 !important; }
-/* T3 Nightly project folder header: icon (:nth-child(1)) + label (:nth-child(2)) stay before the pill */
-[data-t3x-needs-hdr][data-sidebar-row^="folder:"]:not([data-sidebar-row$=":more"]) > :nth-child(1),
-[data-t3x-needs-hdr][data-sidebar-row^="folder:"]:not([data-sidebar-row$=":more"]) > :nth-child(2) { order: 0; }
-[data-t3x-needs-hdr][data-sidebar-row^="folder:"]:not([data-sidebar-row$=":more"]) > :nth-child(2) { flex: 0 1 auto; }
-[data-t3x-needs-hdr][data-sidebar-row^="folder:"]:not([data-sidebar-row$=":more"]) > [data-t3x="needs-hdr"] { order: 1; margin-right: auto; }
+/* T3 Nightly project folder & thread group headers: icon/chevron (:nth-child(1)) + label (:nth-child(2)) stay before the pill */
+[data-t3x-needs-hdr]:is([data-sidebar-row^="folder:"], [data-sidebar-row^="group:"]):not([data-sidebar-row$=":more"]) > :nth-child(1),
+[data-t3x-needs-hdr]:is([data-sidebar-row^="folder:"], [data-sidebar-row^="group:"]):not([data-sidebar-row$=":more"]) > :nth-child(2) { order: 0; }
+[data-t3x-needs-hdr]:is([data-sidebar-row^="folder:"], [data-sidebar-row^="group:"]):not([data-sidebar-row$=":more"]) > :nth-child(2) { flex: 0 1 auto; }
+[data-t3x-needs-hdr]:is([data-sidebar-row^="folder:"], [data-sidebar-row^="group:"]):not([data-sidebar-row$=":more"]) > [data-t3x="needs-hdr"] { order: 1; margin-right: auto; }
 /* T3 settled:more and folder:*:more: icon + raw text node stay before the pill */
 [data-t3x-needs-hdr]:is([data-sidebar-row="settled:more"], [data-sidebar-row$=":more"]) > * { order: 0; }
 [data-t3x-needs-hdr]:is([data-sidebar-row="settled:more"], [data-sidebar-row$=":more"]) > [data-t3x="needs-hdr"] { order: 1; }
@@ -1618,13 +1706,13 @@ li:has(> [data-t3x-needs-hdr][data-t3x-needs-2line]) { height: auto !important; 
 [data-t3x-needs-hdr][data-t3x-needs-2line]::after { content: ""; order: 9; flex-basis: 100%; height: 0; }
 [data-t3x-needs-hdr][data-t3x-needs-2line] > [data-t3x="needs-hdr"] { order: 10; }
 [data-t3x-needs-hdr][data-t3x-needs-2line] > :first-child { flex: 1000 1 0%; max-width: max-content; }
-[data-t3x-needs-hdr][data-t3x-needs-2line][data-sidebar-row^="folder:"]:not([data-sidebar-row$=":more"]) > :first-child { flex: 0 0 auto; max-width: none; }
-[data-t3x-needs-hdr][data-t3x-needs-2line][data-sidebar-row^="folder:"]:not([data-sidebar-row$=":more"]) > :nth-child(2) { flex: 1 1 0%; max-width: none; }
-[data-t3x-needs-hdr][data-t3x-needs-2line][data-sidebar-row^="folder:"]:not([data-sidebar-row$=":more"]) > [data-t3x="needs-hdr"] { order: 10; margin-left: 26px; margin-right: 0; }
+[data-t3x-needs-hdr][data-t3x-needs-2line]:is([data-sidebar-row^="folder:"], [data-sidebar-row^="group:"]):not([data-sidebar-row$=":more"]) > :first-child { flex: 0 0 auto; max-width: none; }
+[data-t3x-needs-hdr][data-t3x-needs-2line]:is([data-sidebar-row^="folder:"], [data-sidebar-row^="group:"]):not([data-sidebar-row$=":more"]) > :nth-child(2) { flex: 1 1 0%; max-width: none; }
+[data-t3x-needs-hdr][data-t3x-needs-2line]:is([data-sidebar-row^="folder:"], [data-sidebar-row^="group:"]):not([data-sidebar-row$=":more"]) > [data-t3x="needs-hdr"] { order: 10; margin-left: 26px; margin-right: 0; }
 [data-t3x-needs-hdr][data-t3x-needs-2line]:is([data-sidebar-row="settled:more"], [data-sidebar-row$=":more"]) > :first-child { flex: 0 0 auto; max-width: none; }
 [data-t3x-needs-hdr][data-t3x-needs-2line]:is([data-sidebar-row="settled:more"], [data-sidebar-row$=":more"]) > [data-t3x="needs-hdr"] { order: 10; margin-left: 26px; }
 
-/* Hover / :focus-visible tooltip card for Needs you items (Rule 6). */
+/* Hover / :focus-visible tooltip card (interactive for 1-click Done / Keep actions) */
 .t3x-needs-tip {
   position: fixed;
   z-index: 9999;
@@ -1637,6 +1725,9 @@ li:has(> [data-t3x-needs-hdr][data-t3x-needs-2line]) { height: auto !important; 
   box-shadow: 0 6px 20px rgba(0, 0, 0, .35);
   font: 12px/1.45 var(--font-sans);
   pointer-events: none;
+}
+.t3x-needs-tip.t3x-tip-interactive {
+  pointer-events: auto;
 }
 .t3x-needs-tip-ttl {
   display: inline-flex;
@@ -1653,99 +1744,115 @@ li:has(> [data-t3x-needs-hdr][data-t3x-needs-2line]) { height: auto !important; 
 .t3x-needs-tip-row { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .t3x-needs-tip-more { color: var(--muted-foreground, #999); margin-top: 2px; }
 
-/* ---------- 4-state thread settle lane (Placement A: unified 16px bottom lane) ----------
- * Shares the same bottom-lane geometry as Needs you without ever colliding with it.
- * Adaptive color-mix against --sidebar-foreground guarantees WCAG AA across Light, Dark,
- * Ocean, Ember, Iris, and warm Orange Dusk themes. */
-:root { --t3x-settle-lane: 22px; }
-li[data-thread-item][data-t3x-settle] { position: relative; --t3x-settle-add: var(--t3x-settle-lane); }
-li[data-thread-item][data-t3x-settle][data-t3x-settle-card] { --t3x-settle-add: calc(var(--t3x-settle-lane) + 2px); }
-li[data-thread-item][data-t3x-settle] > :is([data-sidebar-row], [data-testid^="sidebar-row-"], [data-testid^="thread-row-"]) {
-  box-sizing: border-box !important;
-  height: auto !important;
-  min-height: calc(var(--t3x-settle-base) + var(--t3x-settle-add)) !important;
-  padding-bottom: calc(var(--t3x-settle-pb) + var(--t3x-settle-add)) !important;
-}
-li[data-thread-item][data-t3x-settle] > .t3x-burn { bottom: var(--t3x-settle-add); }
+/* Quiet right-side status glyph (D1) — zero extra row height */
 [data-t3x="settle-lane"] {
   position: absolute;
-  left: var(--t3x-settle-x, 10px);
-  right: 8px;
-  bottom: 5px;
-  z-index: 25;
-  height: 17px;
-  display: flex;
+  right: var(--t3x-settle-r, 12px);
+  top: var(--t3x-settle-top, 50%);
+  transform: translateY(-50%);
+  z-index: 26;
+  height: 16px;
+  display: inline-flex;
   align-items: center;
-  gap: 5px;
-  pointer-events: none;
+  justify-content: center;
+  pointer-events: auto;
+  transition: right 110ms ease-out;
+}
+li[data-thread-item][data-t3x-settle]:is(:hover, :focus-within) > [data-t3x="settle-lane"] {
+  right: var(--t3x-settle-hover-r, var(--t3x-settle-r, 12px));
 }
 .t3x-st-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
+  width: 16px;
   height: 16px;
-  padding: 0 6px;
-  border-radius: 999px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
   box-sizing: border-box;
-  font: 600 10.5px/1 var(--font-sans);
+  background: transparent;
+  font: 700 10px/1 var(--font-sans);
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.005em;
   white-space: nowrap;
   pointer-events: auto;
   cursor: pointer;
 }
-.t3x-st-pill svg { width: 10px; height: 10px; flex: none; }
-.t3x-st-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; }
+.t3x-st-pill svg { width: 12px; height: 12px; flex: none; }
 .t3x-st-needs {
+  width: auto;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 4px;
   background: var(--t3x-needs-bg);
   color: var(--t3x-needs-ink);
   border: 0;
 }
 .t3x-st-read {
-  background: color-mix(in oklab, #7c3aed 17%, var(--sidebar, transparent));
-  color: color-mix(in oklab, #6d28d9 42%, var(--sidebar-foreground, var(--foreground)));
-  border: 1px solid color-mix(in oklab, #7c3aed 40%, transparent);
+  color: color-mix(in oklab, #059669 46%, var(--sidebar-foreground, var(--foreground)));
 }
 .t3x-st-hold {
-  background: color-mix(in oklab, var(--warning, #d97706) 15%, var(--sidebar, transparent));
   color: color-mix(in oklab, var(--warning, #b45309) 46%, var(--sidebar-foreground, var(--foreground)));
-  border: 1px solid color-mix(in oklab, var(--warning, #d97706) 42%, transparent);
 }
 .t3x-st-settle {
-  background: color-mix(in oklab, var(--success, #16a34a) 13%, var(--sidebar, transparent));
   color: color-mix(in oklab, var(--success, #15803d) 44%, var(--sidebar-foreground, var(--foreground)));
-  border: 1px solid color-mix(in oklab, var(--success, #16a34a) 34%, transparent);
-  font-weight: 500;
+}
+
+/* Soft tinted pill inside the floating tooltip card */
+.t3x-needs-tip .t3x-st-pill {
+  width: auto;
+  height: 18px;
+  padding: 0 7px;
+  gap: 4px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: default;
+}
+.t3x-needs-tip .t3x-st-pill svg { width: 10.5px; height: 10.5px; }
+.t3x-needs-tip .t3x-st-read {
+  background: color-mix(in oklab, #10b981 17%, var(--popover, transparent));
+  color: color-mix(in oklab, #059669 44%, var(--popover-foreground, var(--foreground)));
+  border: 1px solid color-mix(in oklab, #10b981 40%, transparent);
+}
+.t3x-needs-tip .t3x-st-hold {
+  background: color-mix(in oklab, var(--warning, #d97706) 15%, var(--popover, transparent));
+  color: color-mix(in oklab, var(--warning, #b45309) 46%, var(--popover-foreground, var(--foreground)));
+  border: 1px solid color-mix(in oklab, var(--warning, #d97706) 40%, transparent);
+}
+.t3x-needs-tip .t3x-st-settle {
+  background: color-mix(in oklab, var(--success, #16a34a) 14%, var(--popover, transparent));
+  color: color-mix(in oklab, var(--success, #15803d) 44%, var(--popover-foreground, var(--foreground)));
+  border: 1px solid color-mix(in oklab, var(--success, #16a34a) 36%, transparent);
+}
+.t3x-st-tip-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in oklab, var(--popover-foreground, var(--foreground)) 10%, transparent);
 }
 .t3x-st-act {
-  margin-left: auto;
-  height: 17px;
-  padding: 0 6px;
+  height: 20px;
+  padding: 0 8px;
   border-radius: 5px;
-  border: 1px solid color-mix(in oklab, var(--sidebar-foreground, var(--foreground)) 18%, transparent);
-  background: color-mix(in oklab, var(--sidebar-foreground, var(--foreground)) 8%, var(--sidebar, var(--background)));
-  color: var(--sidebar-foreground, var(--foreground));
-  font: 500 10px/1 var(--font-sans);
+  border: 1px solid color-mix(in oklab, var(--popover-foreground, var(--foreground)) 20%, transparent);
+  background: color-mix(in oklab, var(--popover-foreground, var(--foreground)) 9%, transparent);
+  color: var(--popover-foreground, var(--foreground));
+  font: 600 10.5px/1 var(--font-sans);
   white-space: nowrap;
   cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 110ms ease-out, background 110ms ease-out;
-}
-li[data-thread-item][data-t3x-settle]:is(:hover, :focus-within) .t3x-st-act,
-.t3x-st-act:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
+  transition: background 110ms ease-out;
 }
 .t3x-st-act:hover {
-  background: color-mix(in oklab, var(--sidebar-foreground, var(--foreground)) 15%, var(--sidebar, var(--background)));
+  background: color-mix(in oklab, var(--popover-foreground, var(--foreground)) 16%, transparent);
 }
 .t3x-st-act:active { opacity: .82; }
 .t3x-st-act:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 1px; }
-[data-t3x="settle-lane"][data-narrow="1"] .t3x-st-act { font-size: 0; padding: 0 5px; }
-[data-t3x="settle-lane"][data-narrow="1"] .t3x-st-act::after { content: attr(data-short); font-size: 10px; }
 @media (prefers-reduced-motion: reduce) {
-  .t3x-st-act { transition: none; }
+  [data-t3x="needs"], [data-t3x="settle-lane"], .t3x-st-act { transition: none; }
 }
 .t3x-st-tip-guard {
   display: inline-block;
