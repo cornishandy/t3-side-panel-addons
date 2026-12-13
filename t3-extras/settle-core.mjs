@@ -468,19 +468,24 @@ export function classifyThreadState(facts, hold = null) {
 
   // Priority 2: Work still open / blocked ("Don't settle")
   if (latestRunStatus === "failed" || latestRunStatus === "interrupted") {
-    return { ...base, state: "hold", reason: latestRunStatus === "failed" ? "Last run failed" : "Last run interrupted" };
+    return {
+      ...base,
+      state: "hold",
+      holdKind: latestRunStatus,
+      reason: latestRunStatus === "failed" ? "Last run failed" : "Last run interrupted",
+    };
   }
   if (lastMsgRole === "user") {
-    return { ...base, state: "hold", reason: "Waiting for a reply" };
+    return { ...base, state: "hold", holdKind: "awaiting-reply", reason: "Waiting for a reply" };
   }
   if (footer.verdict === "red") {
-    return { ...base, state: "hold", reason: footer.reason || "Work not finished yet" };
+    return { ...base, state: "hold", holdKind: "red-footer", reason: footer.reason || "Work not finished yet" };
   }
   if (keepOpenAsked) {
-    return { ...base, state: "hold", reason: "You asked to keep this open" };
+    return { ...base, state: "hold", holdKind: "keep-open", reason: "You asked to keep this open" };
   }
   if (autoSettleDisabled) {
-    return { ...base, state: "hold", reason: "Auto-settle turned off" };
+    return { ...base, state: "hold", holdKind: "auto-settle-off", reason: "Auto-settle turned off" };
   }
 
   // Real human visit strictly AFTER the latest assistant reply (2s tolerance avoids same-tick race)
@@ -518,7 +523,7 @@ export function classifyThreadState(facts, hold = null) {
     if (unread) {
       return { ...base, state: "read", unread: true, reason: "Not opened since latest reply" };
     }
-    return { ...base, state: "hold", reason: "No settle verdict in reply" };
+    return { ...base, state: "hold", holdKind: "no-verdict", reason: "No settle verdict in reply" };
   }
 
   // Finished movie companions/podcasts deliver to the published site/feed, so they are settle-able

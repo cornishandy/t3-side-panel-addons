@@ -137,7 +137,8 @@
     Object.freeze({ id: "other", label: "Other", short: "Other" }),
   ]);
   const RESULT_GROUP_IDS = Object.freeze(RESULT_GROUPS.map((g) => g.id));
-  const RESULT_GROUP_RANK = Object.freeze({ "needs-input": 0, "dont-settle": 1, "read-first": 2, "safe-to-settle": 3, other: 4 });
+  const RESULT_GROUP_RANK = Object.freeze({ "needs-input": 0, working: 1, "dont-settle": 2, "read-first": 3, "safe-to-settle": 4, other: 5 });
+  const WORKING_GRACE_MS = 4000;
   const SECTION_ORDER_DEFAULT = Object.freeze(["needs-input", "dont-settle", "working", "read-first", "safe-to-settle", "other", "snoozed", "settled"]);
   const SECTION_META = Object.freeze({
     "needs-input": Object.freeze({ id: "needs-input", label: "Needs input", kind: "result" }),
@@ -198,18 +199,46 @@
     }
     return out;
   }
-  /** Map unified /settle + /needs state (with DOM status fallback) into one mutually exclusive result group. */
+  /** Map unified /settle + /needs state (with DOM status fallback) into one mutually exclusive section bucket. */
   function classifyRowResultGroup(settleInfo, needsInfo, domStatusText = "") {
     if (needsInfo && Number(needsInfo.n) > 0) return "needs-input";
     const st = settleInfo?.state;
     if (st === "needs") return "needs-input";
-    if (st === "hold" || st === "working") return "dont-settle";
+    if (st === "working") return "working";
+    if (st === "hold") return "dont-settle";
     if (st === "read") return "read-first";
     if (st === "settle") return "safe-to-settle";
     const dom = String(domStatusText ?? "").trim();
     if (/^(?:input|approval|question|waiting\s+on\s+you)\b/i.test(dom)) return "needs-input";
+    if (/^(?:working|running|preparing|starting|waiting)\b/i.test(dom)) return "working";
     if (/^(?:failed|interrupted|error)\b/i.test(dom)) return "dont-settle";
     return "other";
+  }
+  function isFailureHold(settleInfo, domStatusText = "") {
+    if (settleInfo?.state === "hold") {
+      if (settleInfo.holdKind === "failed" || settleInfo.holdKind === "interrupted") return true;
+      if (/^last run (?:failed|interrupted)\b/i.test(String(settleInfo.reason ?? ""))) return true;
+    }
+    return /^(?:failed|interrupted|error)\b/i.test(String(domStatusText ?? "").trim());
+  }
+  const workFailHeaderPillText = (n) => `${n} failed`;
+  const workFailHeaderAriaSuffix = (n) => `, ${n} failed thread${n === 1 ? "" : "s"}`;
+  /** Hold an entry briefly in Working after a run/helper finishes so quick handoffs don't flicker sections.
+   *  Never delays transitions into Needs input, and never fires on an entry's first render. */
+  function resolveWorkingHysteresis(key, rawBucket, now, holdMap, graceMs = WORKING_GRACE_MS) {
+    if (!key || !holdMap || !(graceMs > 0)) return { bucket: rawBucket, wakeAt: null };
+    if (rawBucket === "working") {
+      holdMap.set(key, now + graceMs);
+      return { bucket: "working", wakeAt: null };
+    }
+    if (rawBucket === "needs-input") {
+      holdMap.delete(key);
+      return { bucket: "needs-input", wakeAt: null };
+    }
+    const until = holdMap.get(key);
+    if (Number.isFinite(until) && now < until) return { bucket: "working", wakeAt: until };
+    holdMap.delete(key);
+    return { bucket: rawBucket, wakeAt: null };
   }
   const MARKERS = ["bar", "outline", "off"];
   const DETAILS_MODES = ["locked", "auto"];
@@ -3998,7 +4027,7 @@
     claudeVerdictParts,
     rowAgeHours, olderCutoff, olderRows, olderTitle, OLDER_AFTER, TITLE_LINES, titleSuffix, gapsBefore,
     SHELF_UNITS, SHELF_UNIT_MS, SHELF_LIMITS, defaultShelfRule, normalizeShelfRule, shelfRuleEqual, isShelfTimeRule, shelfRuleSummary, parseShelfInput, parseSettledBadgeInterval, shelfSnapshotOrderValid, evaluateShelfRowTime, shelfFoldPlan, shelfScopeChanged, FIT_SECTIONS, fitSectionsPlan,
-    RESULT_GROUPS, RESULT_GROUP_IDS, RESULT_GROUP_RANK, SECTION_ORDER_DEFAULT, SECTION_META, normalizeSectionOrder, sectionOrderIsDefault, moveSectionOrder, reorderSectionOrder, normalizeResultGroupOpen, classifyRowResultGroup,
+    RESULT_GROUPS, RESULT_GROUP_IDS, RESULT_GROUP_RANK, WORKING_GRACE_MS, SECTION_ORDER_DEFAULT, SECTION_META, normalizeSectionOrder, sectionOrderIsDefault, moveSectionOrder, reorderSectionOrder, normalizeResultGroupOpen, classifyRowResultGroup, isFailureHold, workFailHeaderPillText, workFailHeaderAriaSuffix, resolveWorkingHysteresis,
     DEFAULTS, POP_KINDS, readSpots, spotFrom, clearSpot, LEGACY_PRESETS, INTERFACE_TARGETS, FONT_ROLES, HIST, bLegend, readSettings, fontVisible, fontUserHidden, fontListed, fontOptions, fontNeighbor, fontTags, T3_FONTS, parseRoute, widthPct, widthLines, screenBlock, storyBlock, fontMenuMark, fontMenuMarkAfterPill, hideFootCopy, fitSwapKeep,
     FONT_GROUPS, normalizeCatalog, FONT_TEXT, BOLD_SAME_CHECKED, firstFamily, usageSentence, fontAbout, creditText, besideSpot, normId, fmtPct, fmtAge, fmtReset, fmtWhen,
     HUB_STALE_MS, fmtClockCompact, collectScoped, figureStale, hubCarrierStale, mergeHubClaude, withProjections, passed, future, exhausted, hubRead, hubAccountEval, hubChipCandidate, hubSummaryLine, hubTierLine, hubAccountTags, hubSourceText, effectiveClaudeRoute, windowForecast, fableForecastSuppressed, multiForecast,
@@ -5815,12 +5844,153 @@
 
   // ---------- sidebar sections: result status groups & reorderable section order ----------
   // Splits open (active) threads into collapsible semantic sections matching T3's Working/Snoozed
-  // shelves (Needs input, Don't settle, Read first, Safe to settle, and Other when non-empty),
+  // shelves (Needs input, Don't settle, Working, Read first, Safe to settle, and Other when non-empty),
   // driven by the live /settle + /needs single source of truth. Uses CSS Flexbox `order` on the
   // sidebar <ul> so every section (result groups + Working/Snoozed/Settled) rearranges live in
   // Andy's chosen order WITHOUT ever moving or removing a React-owned DOM node.
-  const rgState = Object.fromEntries(RESULT_GROUP_IDS.map((id) => [id, { headerNode: null, rows: [] }]));
+  const WORKING_FALLBACK_OPEN_KEY = "t3x:working-fallback-open:v1";
+  const rgState = Object.fromEntries([...RESULT_GROUP_IDS, "working"].map((id) => [id, { headerNode: null, rows: [] }]));
   let rgDragId = null;
+  let rgWorkingOpen = (() => {
+    try { return localStorage.getItem(WORKING_FALLBACK_OPEN_KEY) !== "false"; } catch { return true; }
+  })();
+  const workingHoldUntil = new Map();
+  let workingHoldTimer = 0;
+
+  function workingGraceMs() {
+    const v = Number(W.__T3X_WORKING_GRACE_MS__);
+    return Number.isFinite(v) && v >= 0 ? v : WORKING_GRACE_MS;
+  }
+  function clearWorkingHoldTimer() {
+    if (workingHoldTimer) {
+      clearTimeout(workingHoldTimer);
+      timers.delete(workingHoldTimer);
+      workingHoldTimer = 0;
+    }
+  }
+  cleanups.push(() => {
+    clearWorkingHoldTimer();
+    workingHoldUntil.clear();
+  });
+  function setWorkingFallbackOpen(nextOpen) {
+    rgWorkingOpen = Boolean(nextOpen);
+    try { localStorage.setItem(WORKING_FALLBACK_OPEN_KEY, rgWorkingOpen ? "true" : "false"); } catch {}
+    if (!rgWorkingOpen) {
+      fitExpanded.working = false;
+      fitState.working.expandAnchorEl = null;
+    }
+    render({ user: true });
+  }
+  function findNativeWorkingCountSpan(toggleBtn) {
+    if (!toggleBtn) return null;
+    const explicit = [...toggleBtn.querySelectorAll("span.tabular-nums:not([data-t3x])")]
+      .find((el) => /^\d+$/.test((el.textContent || "").trim()));
+    if (explicit) return explicit;
+    const kids = [...toggleBtn.children];
+    const ruleIdx = kids.findIndex((el) => el.matches?.("span[aria-hidden].flex-1"));
+    const start = ruleIdx >= 0 ? ruleIdx + 1 : 1;
+    for (let i = start; i < kids.length; i++) {
+      const el = kids[i];
+      if (el.tagName === "SPAN" && !el.hasAttribute(OWN) && /^\d+$/.test((el.textContent || "").trim())) return el;
+    }
+    return null;
+  }
+  function clearNativeWorkingCount(scope) {
+    const root = scope || D;
+    for (const el of root.querySelectorAll('[data-t3x="work-count"]')) el.remove();
+    for (const el of root.querySelectorAll("[data-t3x-work-orig-count]")) el.removeAttribute("data-t3x-work-orig-count");
+  }
+  function syncNativeWorkingCount(workingHeader, extraCount, nativeFallbackCount = 0) {
+    if (!workingHeader) return;
+    const toggle = workingHeader.querySelector('[data-testid="sidebar-working-shelf-toggle"]');
+    if (!toggle || !(extraCount > 0)) {
+      clearNativeWorkingCount(workingHeader);
+      return;
+    }
+    const orig = findNativeWorkingCountSpan(toggle);
+    if (!orig) {
+      clearNativeWorkingCount(workingHeader);
+      return;
+    }
+    const parsed = parseInt((orig.textContent || "").trim(), 10);
+    const total = (Number.isFinite(parsed) ? parsed : nativeFallbackCount) + extraCount;
+    if (!orig.hasAttribute("data-t3x-work-orig-count")) orig.setAttribute("data-t3x-work-orig-count", "");
+    let badge = toggle.querySelector('[data-t3x="work-count"]');
+    if (!badge) {
+      badge = h("span", { [OWN]: "work-count", class: "t3x-work-count font-normal tabular-nums" });
+      orig.after(badge);
+    } else if (badge.previousElementSibling !== orig) {
+      orig.after(badge);
+    }
+    const text = String(total);
+    if (badge.textContent !== text) badge.textContent = text;
+  }
+  function setWorkFailHeaderPill(btn, failedCount) {
+    if (!btn) return;
+    let pill = btn.querySelector(':scope > [data-t3x="work-fail-hdr"]');
+    if (!(failedCount > 0)) {
+      if (pill) pill.remove();
+      btn.removeAttribute("data-t3x-work-fail-hdr");
+      btn.removeAttribute("data-t3x-work-fail-2line");
+      if (btn.dataset.t3xWorkFailHadAria !== undefined) {
+        if (btn.dataset.t3xWorkFailHadAria === "1") btn.setAttribute("aria-label", btn.dataset.t3xWorkFailOrigAria || "");
+        else btn.removeAttribute("aria-label");
+        delete btn.dataset.t3xWorkFailHadAria;
+        delete btn.dataset.t3xWorkFailOrigAria;
+        delete btn.dataset.t3xWorkFailSetAria;
+      }
+      if (btn.dataset.t3xWorkFailHadTitle !== undefined) {
+        if (btn.dataset.t3xWorkFailHadTitle === "1") btn.setAttribute("title", btn.dataset.t3xWorkFailOrigTitle || "");
+        else btn.removeAttribute("title");
+        delete btn.dataset.t3xWorkFailHadTitle;
+        delete btn.dataset.t3xWorkFailOrigTitle;
+      }
+      return;
+    }
+    if (!pill) {
+      pill = h("span", { [OWN]: "work-fail-hdr", "aria-hidden": "true" });
+      btn.append(pill); // appended last so [chevron, label, count] children stay intact
+    }
+    const text = workFailHeaderPillText(failedCount);
+    if (pill.textContent !== text) pill.textContent = text;
+    btn.setAttribute("data-t3x-work-fail-hdr", "");
+    const suffix = workFailHeaderAriaSuffix(failedCount);
+    const curAria = btn.getAttribute("aria-label");
+    if (btn.dataset.t3xWorkFailHadAria === undefined || curAria !== btn.dataset.t3xWorkFailSetAria) {
+      btn.dataset.t3xWorkFailHadAria = btn.hasAttribute("aria-label") ? "1" : "0";
+      btn.dataset.t3xWorkFailOrigAria = (curAria || "").replace(/,\s*\d+\s+failed\s+threads?$/i, "");
+    }
+    const labelText = btn.textContent.replace(text, "").replace(/\s+/g, " ").trim();
+    const baseAria = btn.dataset.t3xWorkFailHadAria === "1" && btn.dataset.t3xWorkFailOrigAria ? btn.dataset.t3xWorkFailOrigAria : labelText;
+    const wantAria = `${baseAria}${suffix}`;
+    if (curAria !== wantAria) btn.setAttribute("aria-label", wantAria);
+    btn.dataset.t3xWorkFailSetAria = wantAria;
+    if (btn.dataset.t3xWorkFailHadTitle === undefined) {
+      btn.dataset.t3xWorkFailHadTitle = btn.hasAttribute("title") ? "1" : "0";
+      btn.dataset.t3xWorkFailOrigTitle = btn.getAttribute("title") || "";
+    }
+    const tipText = `${failedCount} failed or interrupted ${failedCount === 1 ? "thread" : "threads"} in this working group`;
+    if (btn.getAttribute("title") !== tipText) btn.setAttribute("title", tipText);
+    btn.removeAttribute("data-t3x-work-fail-2line");
+    const lab = btn.querySelector("span.truncate, span.min-w-0") || btn.firstElementChild;
+    if ((lab && lab.scrollWidth > lab.clientWidth + 0.5) || btn.scrollWidth > btn.clientWidth + 0.5) {
+      btn.setAttribute("data-t3x-work-fail-2line", "");
+    }
+  }
+  function buildFallbackWorkingHeader() {
+    const label = h("span", { class: "t3x-rg-label", text: "Working" });
+    const rule = h("span", { class: "t3x-rg-rule", "aria-hidden": "true" });
+    const count = h("span", { class: "t3x-rg-count", "aria-hidden": "true" });
+    const chev = h("span", { class: "t3x-rg-chev", "aria-hidden": "true" });
+    const btn = h("button", {
+      type: "button",
+      class: "t3x-rg-btn",
+      "data-t3x-rg-toggle": "working",
+      "aria-expanded": "true",
+      onclick: () => setWorkingFallbackOpen(!rgWorkingOpen),
+    }, label, rule, count, chev);
+    return h("li", { [OWN]: "rg-hdr-working", class: "t3x-rg-hdr list-none", "data-t3x-rg-sec": "working", hidden: true }, btn);
+  }
 
   function setListOrder(el, ord) {
     if (!el) return;
@@ -5940,17 +6110,22 @@
     for (const u of D.querySelectorAll("ul[data-t3x-rg-active]")) {
       if (!list || u === list) u.removeAttribute("data-t3x-rg-active");
     }
-    for (const id of RESULT_GROUP_IDS) {
+    for (const id of [...RESULT_GROUP_IDS, "working"]) {
       const st = rgState[id];
       st.rows = [];
       if (st.headerNode) {
         const hadFocus = st.headerNode.contains(D.activeElement);
         st.headerNode.hidden = true;
         if (st.headerNode.isConnected) st.headerNode.remove();
-        if (hadFocus) focusFitFallback("active", []);
+        if (hadFocus) focusFitFallback(id === "working" ? "working" : "active", []);
       }
     }
+    clearNativeWorkingCount(scope);
+    clearWorkingHoldTimer();
+    workingHoldUntil.clear();
+    for (const btn of scope.querySelectorAll("[data-t3x-work-fail-hdr]")) setWorkFailHeaderPill(btn, 0);
     for (const el of scope.querySelectorAll("[data-t3x-rg]")) el.removeAttribute("data-t3x-rg");
+    for (const el of scope.querySelectorAll("[data-t3x-rg-work-row]")) el.removeAttribute("data-t3x-rg-work-row");
     for (const el of scope.querySelectorAll("[data-t3x-rg-collapsed]")) el.removeAttribute("data-t3x-rg-collapsed");
     for (const el of scope.querySelectorAll("[data-t3x-rg-first]")) el.removeAttribute("data-t3x-rg-first");
     for (const el of scope.querySelectorAll("[data-t3x-rg-mid]")) el.removeAttribute("data-t3x-rg-mid");
@@ -6038,23 +6213,40 @@
 
     // Classify every active entry; keep native T3 thread groups unified under their highest-urgency member
     // (checking both visible DOM members and hidden members in React fiber when collapsed).
-    const buckets = Object.fromEntries(RESULT_GROUP_IDS.map((id) => [id, []]));
+    // Precedence: Needs input > Working > Don't settle > Read first > Safe to settle > Other.
+    const buckets = Object.fromEntries([...RESULT_GROUP_IDS, "working"].map((id) => [id, []]));
     let hasNamedResult = false;
+    const nowMs = Date.now();
+    const graceMs = workingGraceMs();
+    const seenHoldKeys = new Set();
+    let nextHoldWakeAt = Infinity;
     if (settings.resultGroups && hasStatusData) {
       for (const entry of activeEntries) {
-        let gid = "other";
+        let rawGid = "other";
+        let holdKey = null;
         if (entry.kind === "row") {
-          gid = classifyActiveLi(entry.li, localEnv, settleThreads, needsThreads);
+          const tid = extractRowThreadId(entry.li, localEnv);
+          holdKey = tid ? `row:${tid}` : null;
+          rawGid = classifyActiveLi(entry.li, localEnv, settleThreads, needsThreads);
+          entry.isOwnWorking = rawGid === "working";
         } else {
+          holdKey = entry.groupKey || null;
           let bestRank = RESULT_GROUP_RANK.other;
           const seenMemberIds = new Set();
+          const failedMemberKeys = new Set();
+          const workingMemberLis = new Set();
           for (const m of entry.memberLis) {
             const mtid = extractRowThreadId(m, localEnv);
             if (mtid) seenMemberIds.add(mtid);
-            const mg = classifyActiveLi(m, localEnv, settleThreads, needsThreads);
+            const sInfo = mtid && settleThreads ? settleThreads[mtid] : null;
+            const nInfo = mtid && needsThreads ? needsThreads[mtid] : null;
+            const domSt = readRowDomStatus(m);
+            const mg = classifyRowResultGroup(sInfo, nInfo, domSt);
+            if (mg === "working") workingMemberLis.add(m);
+            if (isFailureHold(sInfo, domSt)) failedMemberKeys.add(mtid || m);
             if (RESULT_GROUP_RANK[mg] < bestRank) {
               bestRank = RESULT_GROUP_RANK[mg];
-              gid = mg;
+              rawGid = mg;
             }
           }
           const hdrBtn = entry.headerLi.querySelector('button[data-sidebar-row^="group:"]') || entry.headerLi.firstElementChild;
@@ -6078,17 +6270,40 @@
             }
           }
           entry.memberCount = Math.max(1, entry.memberLis.length, outline?.members?.length || 0);
+          entry.hdrBtn = hdrBtn;
+          entry.workingMemberLis = workingMemberLis;
           for (const hid of hiddenIds) {
-            const mg = classifyRowResultGroup(settleThreads?.[hid] ?? null, needsThreads?.[hid] ?? null, "");
+            const sInfo = settleThreads?.[hid] ?? null;
+            const nInfo = needsThreads?.[hid] ?? null;
+            const mg = classifyRowResultGroup(sInfo, nInfo, "");
+            if (isFailureHold(sInfo, "")) failedMemberKeys.add(hid);
             if (RESULT_GROUP_RANK[mg] < bestRank) {
               bestRank = RESULT_GROUP_RANK[mg];
-              gid = mg;
+              rawGid = mg;
             }
           }
+          entry.failedCount = failedMemberKeys.size;
         }
+        if (holdKey) seenHoldKeys.add(holdKey);
+        const resolved = resolveWorkingHysteresis(holdKey, rawGid, nowMs, workingHoldUntil, graceMs);
+        const gid = resolved.bucket;
+        if (resolved.wakeAt !== null && resolved.wakeAt < nextHoldWakeAt) nextHoldWakeAt = resolved.wakeAt;
         if (gid !== "other") hasNamedResult = true;
         buckets[gid].push(entry);
       }
+      for (const k of [...workingHoldUntil.keys()]) {
+        if (!seenHoldKeys.has(k)) workingHoldUntil.delete(k);
+      }
+      clearWorkingHoldTimer();
+      if (Number.isFinite(nextHoldWakeAt)) {
+        workingHoldTimer = later(Math.max(40, nextHoldWakeAt - nowMs + 20), () => {
+          workingHoldTimer = 0;
+          if (!disposed && !paused) render();
+        });
+      }
+    } else {
+      clearWorkingHoldTimer();
+      workingHoldUntil.clear();
     }
 
     const rgGroupingOn = Boolean(settings.resultGroups && hasNamedResult);
@@ -6110,6 +6325,8 @@
     const assignedOrd = new Set();
     const assignedRg = new Set();
     const collapsedSet = new Set();
+    const workRowLis = new Set();
+    const workFailButtons = new Map();
     const assign = (el, ord) => {
       if (!el) return;
       assignedOrd.add(el);
@@ -6245,8 +6462,84 @@
         return;
       }
       if (secId === "working") {
-        if (workingHeader) assign(workingHeader, base);
-        assignZoneEntries(zoneEntries.working, base + 10);
+        const st = rgState.working;
+        const routed = rgGroupingOn ? buckets.working : [];
+        const routedCount = routed.reduce((acc, e) => acc + (e.kind === "row" ? 1 : Math.max(1, e.memberCount || e.memberLis.length)), 0);
+        const placeRoutedWorking = (startOrd, open) => {
+          const rows = [];
+          let ordCursor = startOrd;
+          for (const entry of routed) {
+            if (entry.kind === "row") {
+              const li = entry.li;
+              rows.push(li);
+              assignedRg.add(li);
+              if (li.getAttribute("data-t3x-rg") !== "working") li.setAttribute("data-t3x-rg", "working");
+              if (entry.isOwnWorking) workRowLis.add(li);
+              if (!open) collapsedSet.add(li);
+              assign(li, ordCursor);
+              ordCursor += 2;
+            } else {
+              assignedRg.add(entry.headerLi);
+              if (entry.headerLi.getAttribute("data-t3x-rg") !== "working") entry.headerLi.setAttribute("data-t3x-rg", "working");
+              if (!open) collapsedSet.add(entry.headerLi);
+              assign(entry.headerLi, ordCursor);
+              ordCursor += 2;
+              if (entry.failedCount > 0 && entry.hdrBtn) workFailButtons.set(entry.hdrBtn, entry.failedCount);
+              for (const m of entry.memberLis) {
+                rows.push(m);
+                assignedRg.add(m);
+                if (m.getAttribute("data-t3x-rg") !== "working") m.setAttribute("data-t3x-rg", "working");
+                if (entry.workingMemberLis?.has(m)) workRowLis.add(m);
+                if (!open) collapsedSet.add(m);
+                assign(m, ordCursor);
+                ordCursor += 2;
+              }
+            }
+          }
+          st.rows = rows;
+        };
+
+        if (workingHeader) {
+          if (st.headerNode) {
+            const hadFocus = st.headerNode.contains(D.activeElement);
+            st.headerNode.hidden = true;
+            if (st.headerNode.isConnected) st.headerNode.remove();
+            if (hadFocus) focusFitFallback("working", []);
+          }
+          assign(workingHeader, base);
+          const nativeFlat = assignZoneEntries(zoneEntries.working, base + 10);
+          const nativeToggle = workingHeader.querySelector('[data-testid="sidebar-working-shelf-toggle"]');
+          const workOpen = nativeToggle?.getAttribute("aria-expanded") !== "false";
+          const nativeCountFallback = zoneEntries.working.reduce((acc, e) => acc + (e.kind === "row" ? 1 : Math.max(1, e.memberLis.length)), 0);
+          syncNativeWorkingCount(workingHeader, routedCount, nativeCountFallback);
+          placeRoutedWorking(base + 10 + nativeFlat.length * 2, workOpen);
+        } else if (routed.length > 0) {
+          clearNativeWorkingCount(list);
+          st.headerNode ??= buildFallbackWorkingHeader();
+          const hdr = st.headerNode;
+          if (hdr.parentElement !== list) list.append(hdr);
+          hdr.hidden = false;
+          assign(hdr, base);
+          const workOpen = rgWorkingOpen;
+          placeRoutedWorking(base + 10, workOpen);
+          const btn = hdr.firstElementChild;
+          const countEl = btn.querySelector(".t3x-rg-count");
+          const countText = String(routedCount);
+          if (countEl && countEl.textContent !== countText) countEl.textContent = countText;
+          btn.setAttribute("aria-expanded", workOpen ? "true" : "false");
+          const nText = routedCount === 1 ? "1 thread" : `${routedCount} threads`;
+          btn.setAttribute("aria-label", `Working: ${nText}`);
+          btn.title = `Working: ${nText}. Click to ${workOpen ? "collapse" : "expand"}.`;
+        } else {
+          clearNativeWorkingCount(list);
+          st.rows = [];
+          if (st.headerNode) {
+            const hadFocus = st.headerNode.contains(D.activeElement);
+            st.headerNode.hidden = true;
+            if (st.headerNode.isConnected) st.headerNode.remove();
+            if (hadFocus) focusFitFallback("working", []);
+          }
+        }
         return;
       }
       if (secId === "snoozed") {
@@ -6282,6 +6575,16 @@
     // Clean stale attributes/orders on any rows no longer assigned.
     for (const el of list.querySelectorAll(":scope > [data-t3x-rg]")) {
       if (!assignedRg.has(el)) el.removeAttribute("data-t3x-rg");
+    }
+    for (const el of list.querySelectorAll(":scope > [data-t3x-rg-work-row]")) {
+      if (!workRowLis.has(el)) el.removeAttribute("data-t3x-rg-work-row");
+    }
+    for (const el of workRowLis) {
+      if (el.getAttribute("data-t3x-rg-work-row") !== "1") el.setAttribute("data-t3x-rg-work-row", "1");
+    }
+    for (const [btn, n] of workFailButtons) setWorkFailHeaderPill(btn, n);
+    for (const btn of list.querySelectorAll("[data-t3x-work-fail-hdr]")) {
+      if (!workFailButtons.has(btn)) setWorkFailHeaderPill(btn, 0);
     }
     for (const el of list.querySelectorAll(":scope > [data-t3x-rg-collapsed]")) {
       if (!collapsedSet.has(el)) el.removeAttribute("data-t3x-rg-collapsed");
@@ -6374,6 +6677,10 @@
     if (secId === "working" || secId === "snoozed" || secId === "settled") {
       const hdr = findShelfToggle(secId);
       if (hdr?.isConnected) { hdr.focus({ preventScroll: true }); return; }
+      if (secId === "working") {
+        const fb = rgState.working?.headerNode?.querySelector?.(".t3x-rg-btn");
+        if (fb?.isConnected && !rgState.working.headerNode.hidden) { fb.focus({ preventScroll: true }); return; }
+      }
     }
     if (RESULT_GROUP_IDS.includes(secId)) {
       const rgBtn = rgState[secId]?.headerNode?.querySelector?.(".t3x-rg-btn");
@@ -6578,7 +6885,13 @@
       }
     }
 
-    const workExpanded = findShelfToggle("working")?.getAttribute("aria-expanded") !== "false";
+    const nativeWorkToggle = findShelfToggle("working");
+    const fallbackWorkBtn = rgState.working?.headerNode && !rgState.working.headerNode.hidden
+      ? rgState.working.headerNode.querySelector(".t3x-rg-btn")
+      : null;
+    const workExpanded = nativeWorkToggle
+      ? nativeWorkToggle.getAttribute("aria-expanded") !== "false"
+      : (fallbackWorkBtn ? fallbackWorkBtn.getAttribute("aria-expanded") !== "false" : true);
     const snoozeExpanded = findShelfToggle("snoozed")?.getAttribute("aria-expanded") === "true";
     const settleExpanded = findShelfToggle("settled")?.getAttribute("aria-expanded") === "true";
     if (!workExpanded) { fitExpanded.working = false; fitState.working.expandAnchorEl = null; }
@@ -6753,6 +7066,15 @@
         continue;
       }
       chromeH += fitElementHeight(li, rowGap, li.classList.contains("mt-auto"));
+    }
+
+    // Keep Working Auto-Fit units in exact CSS Flexbox visual order (native Working rows first, then routed Working groups/rows).
+    if (list.hasAttribute("data-t3x-rg-list") && rawUnits.working.length > 1) {
+      const unitOrd = (u) => {
+        const n = Number(u.lis[0]?.getAttribute?.("data-t3x-rg-ord"));
+        return Number.isFinite(n) ? n : Infinity;
+      };
+      rawUnits.working.sort((a, b) => unitOrd(a) - unitOrd(b));
     }
 
     const rawRows = Object.fromEntries(FIT_SECTIONS.map((id) => [id, rawUnits[id].flatMap((u) => u.rows)]));
@@ -7938,7 +8260,9 @@
       btn.removeAttribute("data-t3x-needs-hdr");
       btn.removeAttribute("data-t3x-needs-2line");
       if (btn.dataset.t3xHadAria !== undefined) {
-        if (btn.dataset.t3xHadAria === "1") btn.setAttribute("aria-label", btn.dataset.t3xOrigAria || "");
+        if (btn.hasAttribute("data-t3x-work-fail-hdr") && btn.dataset.t3xWorkFailSetAria) {
+          btn.setAttribute("aria-label", btn.dataset.t3xWorkFailSetAria);
+        } else if (btn.dataset.t3xHadAria === "1") btn.setAttribute("aria-label", btn.dataset.t3xOrigAria || "");
         else btn.removeAttribute("aria-label");
         delete btn.dataset.t3xHadAria;
         delete btn.dataset.t3xOrigAria;
@@ -11541,6 +11865,10 @@
     if (patch === null || prevFit !== settings.fitSections || prevRg !== settings.resultGroups) {
       resetFitExpandState();
       clearFitHeightCache();
+      if (patch === null) {
+        rgWorkingOpen = true;
+        try { localStorage.removeItem(WORKING_FALLBACK_OPEN_KEY); } catch {}
+      }
     } else if (patch && (patchTouchesFonts(patch) || ["compactThreads", "oneRowTitles", "titleLines", "tighter", "inlineIcon", "projectFull", "timeGaps", "workingHeader", "needsYou", "settleStates", "resultGroups", "sectionOrder", "resultGroupOpen", "snoozedHat", "settledDone", "showLastMessageTime"].some((k) => Object.prototype.hasOwnProperty.call(patch, k)))) {
       clearFitHeightCache();
     }
@@ -13003,6 +13331,9 @@
       const t = r.target;
       if (!t || t.nodeType !== 1 || isOwned(t)) continue;
       if (r.attributeName === "aria-expanded" && t.matches?.('[data-testid="sidebar-working-shelf-toggle"], [data-testid="sidebar-snoozed-shelf-toggle"], [data-testid="sidebar-settled-shelf-toggle"]')) {
+        if (t.getAttribute("data-testid") === "sidebar-working-shelf-toggle") {
+          try { syncResultGroups(); } catch (e) { noteError("resultGroups", e); }
+        }
         scheduleShelfSync({ user: true });
         scheduleFitSync({ user: true });
         return;

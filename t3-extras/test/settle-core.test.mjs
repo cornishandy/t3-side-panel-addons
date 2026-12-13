@@ -362,3 +362,31 @@ test("footer-less replies honor exact-replyId Done & Keep holds and reject stale
   assert.equal(keptOpened.holdMode, "keep");
   assert.equal(keptOpened.autoSettleAllowed, false);
 });
+
+test("classifyThreadState sets structured holdKind for every Don't settle reason", () => {
+  const tReply = 1_700_000_000_000;
+  const base = {
+    pinned: false,
+    snoozed: false,
+    settled: false,
+    settledOverride: null,
+    autoSettleDisabled: false,
+    activeRun: false,
+    activeChildRun: false,
+    pendingRequestCount: 0,
+    latestRunStatus: "completed",
+    lastMsgRole: "assistant",
+    lastReplyId: "r-1",
+    lastReplyAtMs: tReply,
+    lastHumanVisitAtMs: tReply + 10_000,
+    keepOpenAsked: false,
+    footer: { format: "lean", verdict: "green", reason: null, needsItems: [], needsCount: 0 },
+  };
+  assert.equal(classifyThreadState({ ...base, latestRunStatus: "failed" }).holdKind, "failed");
+  assert.equal(classifyThreadState({ ...base, latestRunStatus: "interrupted" }).holdKind, "interrupted");
+  assert.equal(classifyThreadState({ ...base, lastMsgRole: "user" }).holdKind, "awaiting-reply");
+  assert.equal(classifyThreadState({ ...base, footer: { format: "lean", verdict: "red", reason: "CI running", needsItems: [], needsCount: 0 } }).holdKind, "red-footer");
+  assert.equal(classifyThreadState({ ...base, keepOpenAsked: true }).holdKind, "keep-open");
+  assert.equal(classifyThreadState({ ...base, autoSettleDisabled: true }).holdKind, "auto-settle-off");
+  assert.equal(classifyThreadState({ ...base, footer: { format: "none", verdict: null, reason: null, needsItems: [], needsCount: 0 } }).holdKind, "no-verdict");
+});

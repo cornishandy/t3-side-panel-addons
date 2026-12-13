@@ -116,6 +116,8 @@ export function createSettle(opts = {}) {
       // Non-sensitive status receipt for auto-settlers (no titles, topics, or message text)
       diskThreads[tid] = {
         state: cls.state,
+        workingKind: cls.workingKind || null,
+        holdKind: cls.holdKind || null,
         autoSettleAllowed: cls.autoSettleAllowed,
         unread: cls.unread,
         holdMode: cls.holdMode,

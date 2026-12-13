@@ -1835,4 +1835,33 @@ test("sidebar result status groups & section order: defaults, normalization, mov
   assert.equal(rgFit.sections["read-first"].folded[0], false);
   assert.equal(rgFit.sections["safe-to-settle"].folded[0], false);
   assert.equal(rgFit.sections["needs-input"].showToggle, true);
+
+  // Working group placement precedence: Needs input > Working > Don't settle > Read first > Safe to settle > Other.
+  assert.equal(C.classifyRowResultGroup({ state: "working", workingKind: "running" }, null), "working");
+  assert.equal(C.classifyRowResultGroup({ state: "working", workingKind: "waiting" }, null), "working");
+  assert.equal(C.classifyRowResultGroup(null, null, "Working"), "working");
+  assert.equal(C.classifyRowResultGroup(null, null, "Waiting"), "working");
+  assert.ok(C.RESULT_GROUP_RANK["needs-input"] < C.RESULT_GROUP_RANK.working);
+  assert.ok(C.RESULT_GROUP_RANK.working < C.RESULT_GROUP_RANK["dont-settle"]);
+  assert.ok(C.RESULT_GROUP_RANK["dont-settle"] < C.RESULT_GROUP_RANK["read-first"]);
+  assert.ok(C.RESULT_GROUP_RANK["read-first"] < C.RESULT_GROUP_RANK["safe-to-settle"]);
+
+  // Structured failure-hold detection (never confuses red-footer or keep-open with failed/interrupted).
+  assert.equal(C.isFailureHold({ state: "hold", holdKind: "failed", reason: "Last run failed" }), true);
+  assert.equal(C.isFailureHold({ state: "hold", holdKind: "interrupted", reason: "Last run interrupted" }), true);
+  assert.equal(C.isFailureHold({ state: "hold", holdKind: "red-footer", reason: "CI still running" }), false);
+  assert.equal(C.isFailureHold({ state: "hold", holdKind: "keep-open", reason: "You asked to keep this open" }), false);
+  assert.equal(C.isFailureHold({ state: "hold", reason: "Last run failed" }), true, "legacy cached hold without holdKind");
+  assert.equal(C.isFailureHold(null, "Failed"), true);
+  assert.equal(C.workFailHeaderPillText(1), "1 failed");
+  assert.equal(C.workFailHeaderAriaSuffix(2), ", 2 failed threads");
+
+  // Leave-Working hysteresis holds briefly during subagent handoffs, NEVER delays Needs input, and never fires on first seen.
+  const holdMap = new Map();
+  assert.deepEqual(plain(C.resolveWorkingHysteresis("g1", "read-first", 1000, holdMap, 4000)), { bucket: "read-first", wakeAt: null });
+  assert.deepEqual(plain(C.resolveWorkingHysteresis("g1", "working", 1000, holdMap, 4000)), { bucket: "working", wakeAt: null });
+  assert.deepEqual(plain(C.resolveWorkingHysteresis("g1", "read-first", 2500, holdMap, 4000)), { bucket: "working", wakeAt: 5000 });
+  assert.deepEqual(plain(C.resolveWorkingHysteresis("g1", "read-first", 5000, holdMap, 4000)), { bucket: "read-first", wakeAt: null });
+  C.resolveWorkingHysteresis("g2", "working", 1000, holdMap, 4000);
+  assert.deepEqual(plain(C.resolveWorkingHysteresis("g2", "needs-input", 1500, holdMap, 4000)), { bucket: "needs-input", wakeAt: null }, "Needs input bypasses grace immediately");
 });
