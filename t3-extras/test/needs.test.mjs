@@ -278,7 +278,7 @@ test("End-to-end SQLite worker + createNeeds persistence survives event pruning 
     db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
       .run("t2:u2", "t2", "t2:r2", "n2", "user", "2026-11-30T10:02:00Z", "2026-11-30T10:02:00Z", JSON.stringify({ createdBy: "user", creationSource: "web", text: "1A" }));
 
-    // T3: settled BEFORE Needs you finished (countsOnHidden=true); T4: settled AFTER (countsOnHidden=false)
+    // T3: settled before Needs you finished; T4: settled after the reply finished.
     db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)")
       .run("t3", "proj1", "Settled Before", "2026-11-30T10:00:00Z", "2026-11-30T10:05:00Z", null, null, JSON.stringify({ settledOverride: "settled", settledAt: "2026-11-30T10:00:30Z" }));
     db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)")
@@ -326,8 +326,8 @@ test("End-to-end SQLite worker + createNeeds persistence survives event pruning 
     assert.equal(s1.threads.t2, undefined, "running Andy run turns pill off");
     assert.equal(s1.threads.t3?.n, 1);
     assert.equal(s1.threads.t3?.countsOnHidden, true, "settled BEFORE finish counts on header");
-    assert.equal(s1.threads.t4?.n, 1);
-    assert.equal(s1.threads.t4?.countsOnHidden, false, "settled AFTER finish does not count on header");
+    assert.equal(s1.threads.t4, undefined, "settled after reply is omitted");
+    assert.equal(Object.hasOwn(svc1._persisted().cleanFps, "t4"), false, "the hidden mark stays out of the clean cache");
     assert.equal(s1.threads.t5?.n, 3, "/compact and limit-resume leave pill on");
     svc1.dispose();
     svc1 = null;
@@ -349,6 +349,7 @@ test("End-to-end SQLite worker + createNeeds persistence survives event pruning 
     svc2 = createNeeds({ statev2: dbPath, persistFile });
     const s2 = await svc2.tick();
     assert.equal(s2.threads.t1?.n, 2, "persisted liveCardMap keeps t1 ON even after event pruning");
+    assert.equal(s2.threads.t4, undefined, "settled-after-reply stays hidden after restart");
     svc2.dispose();
     svc2 = null;
 
@@ -387,6 +388,8 @@ test("End-to-end SQLite worker + createNeeds persistence survives event pruning 
       assert.equal(j.ok, true);
       assert.equal(j.threads.t1?.n, 2);
       assert.equal(j.threads.t2, undefined);
+      assert.equal(j.threads.t3?.n, 1, "a reply after settlement surfaces over HTTP");
+      assert.equal(j.threads.t4, undefined, "a reply settled after finishing is omitted over HTTP");
     } finally {
       child.kill();
     }
@@ -1276,6 +1279,65 @@ test("Astra R2-R4 gate regressions (2001 tool_call events, cold/incremental fore
       } finally {
         svc.dispose();
         db.close();
+      }
+    }
+
+    // Reopening beyond the event cursor must not expose a stale pill.
+    {
+      const cDbPath = path.join(tmp, "catchup-reverse-tail.sqlite");
+      const cDb = new DatabaseSync(cDbPath);
+      let cSvc;
+      try {
+        cDb.exec(BASE_SCHEMA);
+        const t0 = "2026-11-30T10:00:00Z";
+        const t1 = "2026-11-30T10:01:00Z";
+        const t2 = "2026-11-30T10:02:00Z";
+        const t3 = "2026-11-30T10:03:00Z";
+        const t4 = "2026-11-30T10:04:00Z";
+        cDb.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)")
+          .run("a", "p", "ReverseTail", t0, t1, null, null, "{}");
+        cDb.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)")
+          .run("r", "a", 1, "completed", t0, t1, JSON.stringify({ startedAt: t0 }));
+        cDb.prepare("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?,?,?,?,?)")
+          .run("r:attempt:1", "a", "r", 1, JSON.stringify({ startedAt: t0 }));
+        cDb.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+          .run("m", "a", "r", "n", "assistant", t0, t1, JSON.stringify({ text: FOOTER_ITEMS(2) }));
+        const ev = cDb.prepare("INSERT INTO orchestration_events VALUES (?, 'thread', ?, ?, ?, ?, NULL, ?)");
+        ev.run(1, "a", 1, "thread.metadata-updated", t1, "{}");
+        const shelfUpd = cDb.prepare("UPDATE orchestration_v2_projection_threads SET payload_json = ?, updated_at = ? WHERE thread_id = 'a'");
+
+        cSvc = createNeeds({ statev2: cDbPath, persistFile: null, deadlineMs: 120 });
+        assert.equal((await cSvc.tick()).threads.a?.n, 2);
+        shelfUpd.run(JSON.stringify({ settledOverride: "settled", settledAt: t2 }), t2);
+        ev.run(2, "a", 2, "thread.settled", t2, "{}");
+        assert.equal((await cSvc.tick()).threads.a, undefined);
+
+        // 200,000 unrelated events BEFORE both thread.unsettled AND user reply (both beyond first partial scan cutoff)
+        cDb.exec("BEGIN");
+        for (let i = 0; i < 200000; i++) ev.run(3 + i, "other", i + 1, "thread.metadata-updated", t3, "{}");
+        shelfUpd.run("{}", t4);
+        cDb.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)")
+          .run("next", "a", 2, "queued", t4, null, "{}");
+        const uPayload = JSON.stringify({ id: "u", role: "user", createdBy: "user", text: "Answered." });
+        cDb.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?)")
+          .run("u", "a", "next", "u", "user", t4, t4, uPayload);
+        ev.run(200003, "a", 3, "thread.unsettled", t3, "{}");
+        ev.run(200004, "a", 4, "message.updated", t4, uPayload);
+        cDb.exec("COMMIT");
+
+        const first = await cSvc.tick();
+        const cursor = cSvc._persisted().lastSeq;
+        let last = first;
+        for (let i = 0; i < 30 && last.stats?.partial; i++) last = await cSvc.tick();
+        assert.equal(first.ok, true);
+        assert.equal(first.stats.partial, true, "first poll is partial");
+        assert.ok(cursor < 200003, "first poll stops before thread.unsettled and reply");
+        assert.equal(first.threads.a, undefined, "must fail-safely defer when projection row changed past cutoff");
+        assert.equal(last.stats.partial, false, "converges to complete poll");
+        assert.equal(last.threads.a, undefined, "stays OFF after catch-up");
+      } finally {
+        cSvc?.dispose();
+        cDb.close();
       }
     }
 

@@ -307,8 +307,11 @@ function scanIncrementalEvents(db, sinceSeq, prevThreadSv = null, prevLiveCardMa
   return { nextSeq, dbMinSeq, dbMaxSeq, hadGap, incomplete, svGaps, threadSvUpdates, liveCardLinks, quarantinedCards, msgObs, actionObs, allReqEvents, foreignReqEvents, touchedThreads: [...touched] };
 }
 
-export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = {}, sinceSeq = null, deadlineMs = 1700 }) {
+export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = {}, sinceSeq = null, deadlineMs = 1700, nowMs = null }) {
   const started = Date.now();
+  // One evaluation clock for the SQL shelf order, snooze-active fingerprints and Rule 7 (deterministic in tests)
+  const evalNowMs = Number.isFinite(nowMs) ? nowMs : started;
+  const nowIso = new Date(evalNowMs).toISOString();
   const limit = Math.max(1, Math.min(3000, Number(cap) || 2000));
   const url = pathToFileURL(file);
   url.search = "?mode=ro";
@@ -345,7 +348,8 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
     }
     foldObservationsInto(workingPersisted, inc);
 
-    // Open & snoozed threads come first so they always evaluate immediately on cold start
+    // Open & actively snoozed threads come first (same precedence as Rule 7: active snooze > settled > open) so they
+    // always evaluate immediately on cold start; julianday() compares Z and ±HH:MM offsets correctly
     const eligible = db.prepare(`
       SELECT thread_id, project_id, updated_at,
              json_extract(payload_json, '$.settledAt') AS settled_at,
@@ -355,11 +359,16 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       FROM orchestration_v2_projection_threads
       WHERE ${ELIGIBLE}
       ORDER BY
-        CASE WHEN COALESCE(json_extract(payload_json, '$.settledAt'), '') = ''
-              AND COALESCE(json_extract(payload_json, '$.settledOverride'), '') <> 'settled' THEN 0 ELSE 1 END ASC,
+        CASE
+          WHEN julianday(json_extract(payload_json, '$.snoozedUntil')) > julianday(?) THEN 0
+          WHEN json_extract(payload_json, '$.settledOverride') IN ('settled', 1)
+            OR (json_extract(payload_json, '$.settledOverride') IS NULL
+                AND COALESCE(json_extract(payload_json, '$.settledAt'), '') <> '') THEN 1
+          ELSE 0
+        END ASC,
         updated_at DESC, thread_id ASC
       LIMIT ?
-    `).all(limit);
+    `).all(nowIso, limit);
 
     // Build lightweight shelf metadata (settled/snoozed fields) so needs.mjs can recompute snooze expiry live even on partial polls (R10 B3).
     const shelfMeta = {};
@@ -432,10 +441,14 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
           deferEarly.push(tid);
         } else if (Object.hasOwn(fingerprints, tid)) {
           const suMs = typeof r.snoozed_until === "string" && r.snoozed_until ? Date.parse(r.snoozed_until) : NaN;
-          const sAct = Number.isFinite(suMs) && suMs > started ? 1 : 0;
-          const prefix = `${r.updated_at || ""}|${r.project_id || ""}|${r.settled_at || ""}|${r.settled_override ?? ""}|${r.snoozed_at || ""}|${r.snoozed_until || ""}|${sAct}|`;
-          if (typeof fingerprints[tid] === "string" && fingerprints[tid].startsWith(prefix)) {
+          const sAct = Number.isFinite(suMs) && suMs > evalNowMs ? 1 : 0;
+          const rowPrefix = `${r.updated_at || ""}|${r.project_id || ""}|${r.settled_at || ""}|${r.settled_override ?? ""}|${r.snoozed_at || ""}|${r.snoozed_until || ""}|`;
+          if (typeof fingerprints[tid] === "string" && fingerprints[tid].startsWith(`${rowPrefix}${sAct}|`)) {
             keepFps[tid] = fingerprints[tid];
+          } else if (typeof fingerprints[tid] === "string" && !fingerprints[tid].startsWith(rowPrefix)) {
+            // Projection row changed beyond the incremental scan cutoff (e.g., un-settle + reply past cursor):
+            // fail-safely defer so an unverified raw mark never exposes a stale pill during catch-up (R3 B3).
+            deferEarly.push(tid);
           }
         }
       }
@@ -784,7 +797,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       const tid = thread.thread_id;
       const isSettled = thread.settled_override === "settled" || thread.settled_override === 1 || (thread.settled_override == null && Boolean(thread.settled_at));
       const snoozedUntilMs = typeof thread.snoozed_until === "string" && thread.snoozed_until ? Date.parse(thread.snoozed_until) : NaN;
-      const snoozedActive = Number.isFinite(snoozedUntilMs) && snoozedUntilMs > started ? 1 : 0;
+      const snoozedActive = Number.isFinite(snoozedUntilMs) && snoozedUntilMs > evalNowMs ? 1 : 0;
       const liveFlag = liveRunSet.has(tid) ? 1 : 0;
       const pendFlag = pendingReqSet.has(tid) ? 1 : 0;
       let fp = `${thread.updated_at || ""}|${thread.project_id || ""}|${thread.settled_at || ""}|${thread.settled_override ?? ""}|${thread.snoozed_at || ""}|${thread.snoozed_until || ""}|${snoozedActive}|${liveFlag}|${pendFlag}`;
@@ -1092,7 +1105,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
           persisted: workingPersisted,
           svContiguous,
           deadlineAt: threadDeadlineAt,
-          nowMs: started,
+          nowMs: evalNowMs,
         });
       } catch (err) {
         asstResumeCache.delete(resumeKey);
@@ -1186,12 +1199,12 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
 
 if (parentPort) {
   parentPort.on("message", (msg) => {
-    const { id, file, cap, fingerprints, persisted, sinceSeq, deadlineMs } = msg ?? {};
+    const { id, file, cap, fingerprints, persisted, sinceSeq, deadlineMs, nowMs } = msg ?? {};
     if (typeof file !== "string" || !file || file.includes("\0")) {
       parentPort.postMessage({ id, ok: false, error: "read" });
       return;
     }
-    const res = scanDatabase({ file, cap, fingerprints, persisted, sinceSeq, deadlineMs });
+    const res = scanDatabase({ file, cap, fingerprints, persisted, sinceSeq, deadlineMs, nowMs });
     parentPort.postMessage({ id, ...res });
   });
 }

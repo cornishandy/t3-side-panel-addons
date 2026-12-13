@@ -2706,3 +2706,22 @@ export function evaluateThread({
     hasAmbiguousUbPass3,
   };
 }
+
+/** Build the live /needs view while retaining raw marks for reopened threads. */
+export function projectDisplayThreads(rawThreads, threadShelfMeta, nowMs) {
+  const threads = {};
+  for (const [tid, mark] of Object.entries(rawThreads)) {
+    const meta = threadShelfMeta.get(tid);
+    const settledAt = isoMs(meta?.settledAt);
+    const snoozedAt = isoMs(meta?.snoozedAt);
+    const snoozedUntil = isoMs(meta?.snoozedUntil);
+    const completedAt = isoMs(mark.completedAt);
+    const isSettled = meta?.settledOverride === "settled" || meta?.settledOverride === true || meta?.settledOverride === 1
+      || (meta?.settledOverride == null && Boolean(meta?.settledAt));
+    const shelf = snoozedUntil !== null && snoozedUntil > nowMs ? "snoozed" : isSettled ? "settled" : "main";
+    if (shelf === "settled" && settledAt !== null && completedAt !== null && settledAt >= completedAt) continue;
+    const countsOnHidden = shelf !== "snoozed" || snoozedAt === null || completedAt === null || snoozedAt < completedAt;
+    threads[tid] = mark.shelf === shelf && mark.countsOnHidden === countsOnHidden ? mark : { ...mark, shelf, countsOnHidden };
+  }
+  return threads;
+}

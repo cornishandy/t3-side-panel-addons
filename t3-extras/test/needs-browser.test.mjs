@@ -17,6 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { projectDisplayThreads } from "../needs-core.mjs";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 const JS = fs.readFileSync(path.join(SRC, "public/extras.js"), "utf8");
@@ -34,7 +35,7 @@ test("Needs you pills render cleanly in headless Chrome across dark/light, 5230 
   assert.ok(fs.existsSync(chromePath), `headless Chrome missing: ${chromePath}`);
 
   const envId = "env-local";
-  let needsPayload = {
+  const needsPayload = {
     ok: true,
     asOf: Date.now(),
     threads: {
@@ -46,6 +47,11 @@ test("Needs you pills render cleanly in headless Chrome across dark/light, 5230 
       "thr-hidden-folder": { n: 3, topics: ["1. In collapsed folder"], more: 0, replyId: "m6", completedAt: "2026-11-30T10:06:00Z", shelf: "main", countsOnHidden: true, projectId: "proj-collapsed" },
     },
   };
+
+  const shelfMeta = new Map([
+    ["thr-hidden-settled", { settledAt: "2026-11-30T10:04:00Z" }],
+    ["thr-settled-after", { settledAt: "2026-11-30T10:05:00Z" }],
+  ]);
 
   const server = http.createServer((req, res) => {
     const p = new URL(req.url, "http://127.0.0.1").pathname;
@@ -63,7 +69,9 @@ test("Needs you pills render cleanly in headless Chrome across dark/light, 5230 
     }
     if (p === "/needs") {
       res.writeHead(200, { ...cors, "Content-Type": "application/json" });
-      return res.end(JSON.stringify(needsPayload));
+      const now = Date.now();
+      const threads = projectDisplayThreads(needsPayload.threads, shelfMeta, now);
+      return res.end(JSON.stringify({ ...needsPayload, threads, asOf: now }));
     }
     if (p === "/burn") {
       res.writeHead(200, { ...cors, "Content-Type": "application/json" });
@@ -106,6 +114,11 @@ test("Needs you pills render cleanly in headless Chrome across dark/light, 5230 
               <span>3</span>
               <span>›</span>
             </button>
+          </li>
+          <li data-thread-item="${envId}:thr-settled-after" class="list-none">
+            <div role="button" tabindex="0" data-sidebar-row="${envId}:thr-settled-after" data-testid="sidebar-row-folder" class="relative flex h-9 w-full items-center gap-2.5 overflow-hidden px-2.5 ps-9">
+              <span class="min-w-0 flex-1 text-start truncate">Settled after reply</span>
+            </div>
           </li>
           <li id="settled-hdr-li" class="h-8 list-none">
             <button id="settled-hdr" type="button" data-sidebar-row="shelf:settled" aria-expanded="false" aria-label="Settled">
@@ -228,6 +241,7 @@ test("Needs you pills render cleanly in headless Chrome across dark/light, 5230 
         narrowRightOk: narrowPill.getBoundingClientRect().right <= narrowLi.getBoundingClientRect().right && narrowPill.getBoundingClientRect().left >= narrowLi.getBoundingClientRect().left,
         narrowFbRightOk: narrowFbPill.getBoundingClientRect().right <= narrowFbLi.getBoundingClientRect().right && narrowFbPill.getBoundingClientRect().left >= narrowFbLi.getBoundingClientRect().left,
         burnBottom: burn ? getComputedStyle(burn).bottom : null,
+        settledPill: Boolean(document.querySelector('li[data-thread-item="${envId}:thr-settled-after"] [data-t3x="needs"]')),
         hdrPillText: hdrPill.textContent,
         hdrPillAriaHidden: hdrPill.getAttribute('aria-hidden'),
         hdrBtnAria: hdrBtn.getAttribute('aria-label'),
@@ -253,6 +267,7 @@ test("Needs you pills render cleanly in headless Chrome across dark/light, 5230 
     assert.equal(check.narrowRightOk, true, "narrow badge stays inside 140 px row");
     assert.equal(check.narrowFbRightOk, true, "indented narrow badge stays inside 140 px row");
     assert.equal(check.burnBottom, "0px", "burn overlay sits flush at bottom with 0px extra lane");
+    assert.equal(check.settledPill, false, "equal completion and settlement timestamps suppress the settled row pill");
     assert.equal(check.hdrPillText, "1 needs you");
     assert.equal(check.hdrPillAriaHidden, "true");
     assert.equal(check.hdrBtnAria, "Settled, 1 thread needs you");
@@ -262,6 +277,23 @@ test("Needs you pills render cleanly in headless Chrome across dark/light, 5230 
     assert.equal(check.folderHdrPillAfterLabel, true, "project folder header pill sits after icon and label");
     assert.ok(check.tipText.includes("Needs you · 2") && check.tipText.includes("1. Pick colour") && check.tipText.includes("2. Confirm build"), `tooltip text: ${check.tipText}`);
     assert.equal(check.tipAfterEsc, false, "Escape hides tooltip");
+
+    const refreshFolderPill = (expected) => ev(`(async () => {
+      const row = document.querySelector('[data-sidebar-row="${envId}:thr-folder"]');
+      window.dispatchEvent(new Event('focus'));
+      for (let i = 0; i < 80; i++) {
+        const pill = row.closest('li').querySelector('[data-t3x="needs"]');
+        if ((pill?.textContent ?? null) === ${JSON.stringify(expected)}) return row.getAttribute('aria-describedby');
+        await new Promise(r => setTimeout(r, 50));
+      }
+      return null;
+    })()`);
+    shelfMeta.set("thr-folder", { settledAt: "2026-11-30T10:01:00Z" });
+    assert.equal(await refreshFolderPill(null), "existing-desc", "settling removes the live badge and its description");
+    needsPayload.threads["thr-folder"] = {
+      ...needsPayload.threads["thr-folder"], completedAt: "2026-11-30T10:02:00Z", n: 1, topics: ["1. New ask"],
+    };
+    assert.match(await refreshFolderPill("1"), /^existing-desc /, "a reply after settlement brings back the badge");
 
     // Verify clean teardown
     const afterTd = await ev(`(() => {

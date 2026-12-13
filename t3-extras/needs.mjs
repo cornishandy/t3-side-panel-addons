@@ -14,7 +14,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
-import { foldObservationsInto } from "./needs-core.mjs";
+import { foldObservationsInto, projectDisplayThreads } from "./needs-core.mjs";
 
 function trimMapObj(obj, maxEntries) {
   const keys = Object.keys(obj);
@@ -51,7 +51,7 @@ export function createNeeds(opts = {}) {
   let inflight = null;
 
   // In-memory snapshot & incremental cache
-  let threads = {}; // threadId -> { n, topics, more, replyId, completedAt, shelf, countsOnHidden, projectId }
+  let rawThreads = {}; // threadId -> { n, topics, more, replyId, completedAt, shelf, countsOnHidden, projectId }
   const threadShelfMeta = new Map(); // tid -> { settledAt, settledOverride, snoozedAt, snoozedUntil }
   let fingerprints = {};
   const budgetAttempts = new Map(); // tid -> { fp, count } (allows 3 retries before in-memory cooldown; never persisted)
@@ -236,6 +236,7 @@ export function createNeeds(opts = {}) {
           persisted,
           sinceSeq: persisted.lastSeq,
           deadlineMs,
+          nowMs: now(),
         });
       } catch {
         finish({ ok: false, error: "worker" });
@@ -275,7 +276,7 @@ export function createNeeds(opts = {}) {
 
         const deferredSet = new Set(res.deferredTouched || []);
         const nextThreads = {};
-        for (const [tid, val] of Object.entries(threads)) {
+        for (const [tid, val] of Object.entries(rawThreads)) {
           // R3 B3 fix: fail safe (clear stale mark immediately) for any touched/changed thread deferred past tick deadline
           if (eligibleSet.has(tid) && !deferredSet.has(tid)) nextThreads[tid] = val;
         }
@@ -283,28 +284,7 @@ export function createNeeds(opts = {}) {
           if (val) nextThreads[tid] = val;
           else delete nextThreads[tid];
         }
-        // R10 B3 fix: recompute snooze/settled shelf & countsOnHidden against live clock even on partial/incremental polls
-        const curMs = now();
-        for (const [tid, val] of Object.entries(nextThreads)) {
-          const meta = threadShelfMeta.get(tid);
-          const settledAtMs = typeof meta?.settledAt === "string" && meta.settledAt ? Date.parse(meta.settledAt) : NaN;
-          const snoozedAtMs = typeof meta?.snoozedAt === "string" && meta.snoozedAt ? Date.parse(meta.snoozedAt) : NaN;
-          const snoozedUntilMs = typeof meta?.snoozedUntil === "string" && meta.snoozedUntil ? Date.parse(meta.snoozedUntil) : NaN;
-          const isSettled = meta ? (meta.settledOverride === "settled" || meta.settledOverride === true || meta.settledOverride === 1 || (meta.settledOverride == null && Boolean(meta.settledAt))) : false;
-          const isSnoozed = Number.isFinite(snoozedUntilMs) && snoozedUntilMs > curMs;
-          const shelf = isSnoozed ? "snoozed" : isSettled ? "settled" : "main";
-          const compMs = typeof val.completedAt === "string" && val.completedAt ? Date.parse(val.completedAt) : NaN;
-          let countsOnHidden = true;
-          if (shelf === "settled") {
-            countsOnHidden = !Number.isFinite(settledAtMs) || !Number.isFinite(compMs) ? true : settledAtMs < compMs;
-          } else if (shelf === "snoozed") {
-            countsOnHidden = !Number.isFinite(snoozedAtMs) || !Number.isFinite(compMs) ? true : snoozedAtMs < compMs;
-          }
-          if (val.shelf !== shelf || val.countsOnHidden !== countsOnHidden) {
-            nextThreads[tid] = { ...val, shelf, countsOnHidden };
-          }
-        }
-        threads = nextThreads;
+        rawThreads = nextThreads;
 
         // S-A & Blocker 5 fix: allow up to 3 retries on budget skips before cooling down in memory;
         // NEVER clear cooldown on a cached cooldown skip and NEVER persist cooled threads into cleanFps.
@@ -356,7 +336,7 @@ export function createNeeds(opts = {}) {
             : (Object.hasOwn(fingerprints, tid) ? fingerprints[tid] : null);
           if (fp !== null) {
             nextFps[tid] = fp;
-            if (!Object.hasOwn(threads, tid) && !budgetCooled.has(tid)) nextClean[tid] = fp;
+            if (!Object.hasOwn(rawThreads, tid) && !budgetCooled.has(tid)) nextClean[tid] = fp;
           }
         }
         fingerprints = nextFps;
@@ -397,7 +377,7 @@ export function createNeeds(opts = {}) {
       ok: lastOkAt > 0 && !lastError,
       asOf: lastOkAt || null,
       error: lastError,
-      threads,
+      threads: projectDisplayThreads(rawThreads, threadShelfMeta, now()),
       stats: lastStats,
     };
   }

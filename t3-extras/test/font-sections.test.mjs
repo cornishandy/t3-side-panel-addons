@@ -21,7 +21,19 @@ test('Actual complete addon teardown removes all role attributes and owned faces
  // The real helper that removes an area's letter face.
  const dropStart=source.indexOf('  function dropRoleFaces(role) {'),dropEnd=source.indexOf('\n  }\n',dropStart)+'\n  }\n'.length;
  assert.ok(roleStart>0&&roleEnd>roleStart&&start>0&&end>start&&dropStart>0&&dropEnd>dropStart);
- const attrs=new Set(),faces=new Set(),ctx={W:{},disposed:false,routeToken:0,inflight:null,requests:new Set(),t3Pending:new Set(),rafId:0,cleanups:[],timers:new Set(),features:{},OWN:'data-t3x',ROOT_ATTRS:[],needsTipEl:null,needsTipOwner:null,needsNodes:new Map(),madeDayCache:new WeakMap(),teardownVisualization(){},closePopover(){},endInspector(){},closeFontWorkspace(){},closeFontPreviews(){},D:{querySelectorAll:()=>[],documentElement:{removeAttribute:a=>attrs.delete(a)},fonts:{delete:f=>faces.delete(f)}}};vm.createContext(ctx);vm.runInContext(source.slice(dropStart,dropEnd)+source.slice(roleStart,roleEnd)+'\nthis.roles=ROLE;',ctx);
+ const attrs = new Set(), faces = new Set();
+ const ctx = {
+  W: {}, disposed: false, routeToken: 0, inflight: null, rafId: 0,
+  requests: new Set(), t3Pending: new Set(), cleanups: [], timers: new Set(),
+  features: {}, OWN: 'data-t3x', ROOT_ATTRS: [], madeDayCache: new WeakMap(),
+  needsTipEl: null, needsTipOwner: null, needsNodes: new Map(),
+  settleTipEl: null, settleTipOwner: null, settleNodes: new Map(),
+  teardownVisualization() {}, closePopover() {}, endInspector() {}, closeFontWorkspace() {}, closeFontPreviews() {},
+  clearResultGroupsDom() {},
+  D: { querySelectorAll: () => [], documentElement: { removeAttribute: a => attrs.delete(a) }, fonts: { delete: f => faces.delete(f) } },
+ };
+ vm.createContext(ctx);
+ vm.runInContext(source.slice(dropStart, dropEnd) + source.slice(roleStart, roleEnd) + '\nthis.roles=ROLE;', ctx);
  ctx.roleFaces={};for(const [key,r]of Object.entries(ctx.roles)){attrs.add(r.attr);const face={key};faces.add(face);ctx.roleFaces[key]={face};}
  vm.runInContext(source.slice(start,end)+'\nW.t3xTeardown();',ctx);assert.equal(attrs.size,0);assert.equal(faces.size,0);assert.equal(ctx.disposed,true);assert.equal(ctx.W.t3xTeardown,undefined);
 });
