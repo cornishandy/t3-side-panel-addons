@@ -72,6 +72,42 @@
 .t3x-glyph-hub + .t3x-glyph-hub { margin-left: -4px; }
 .t3x-meridiem { text-transform: lowercase; }
 .t3x-chain { color: var(--foreground); }
+.t3x-read-hdr {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  border-color: transparent;
+  cursor: pointer;
+}
+.t3x-read-hdr svg { width: 13px; height: 13px; flex: none; }
+.t3x-read-hdr[data-t3x-hdr-mode="read"] {
+  background: color-mix(in oklab, var(--info, #0369a1) 76%, #031f3f);
+  color: #eff8ff;
+}
+.t3x-read-hdr[data-t3x-hdr-mode="read"]:hover {
+  background: color-mix(in oklab, var(--success, #15803d) 65%, #042814);
+  color: #f0fff6;
+}
+.t3x-read-hdr[data-t3x-hdr-mode="settle"] {
+  background: color-mix(in oklab, var(--success, #15803d) 65%, #042814);
+  color: #f0fff6;
+}
+.t3x-read-hdr[data-t3x-hdr-mode="settle"]:hover {
+  background: color-mix(in oklab, var(--success, #15803d) 78%, #021c0e);
+}
+.t3x-read-hdr[data-t3x-hdr-mode^="undo"] {
+  background: color-mix(in oklab, var(--warning, #92400e) 76%, #2c1000);
+  color: #fff4e6;
+}
+.t3x-read-hdr:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 1px; }
+@media (max-width: 900px) {
+  .t3x-read-hdr { padding: 0 7px; }
+  .t3x-read-hdr .t3x-read-hdr-lbl { display: none; }
+}
 /* Keep the thread title clear of the add-ons (T3 reserves 6rem for its own controls). */
 header[data-chat-header]:has([data-t3x="hdr"]) > div:not([data-workspace-titlebar-controls]) {
   padding-right: calc(6rem + var(--t3x-hdr-w, 0px));
@@ -433,13 +469,16 @@ html[data-t3x-inline-icon]:not([data-t3x-compact]) [data-testid="sidebar-row-car
   height: calc(.875rem * 1.3);
 }
 
-/* Nightly 6145 thread groups (sidebar-row-outline): when the second row holds only the
- * lab/model icon(s) (no branch, PR, diff or environment), pull the lab icon onto the title
- * row beside the project icon and drop the empty second row. Pure CSS; T3's DOM stays untouched. */
-html[data-t3x-inline-icon] [data-testid="sidebar-row-outline"]:has(
-  > div:nth-child(2):last-child > span[aria-hidden="true"].inline-flex:only-child,
-  > div:nth-child(2):last-child > span:first-child:empty + span[aria-hidden="true"].inline-flex:last-child
-) {
+/* Collapse any thread row whose last line holds ONLY the lab/model icon(s) (plus optional
+ * empty spacers) onto the previous row, across EVERY section and state (active, pinned,
+ * working, snoozed, settled, renaming). Ungated from legacy inlineIcon so users with custom
+ * 2-row cards (inlineIcon: false) still get clean single-row thread groups & folders without
+ * altering their cards. Pure CSS; T3's React DOM stays untouched. */
+:is([data-testid="sidebar-row-outline"], [data-testid="sidebar-row-folder"]):has(
+  > div:nth-child(2):last-child > span[aria-hidden="true"].inline-flex
+):not(:has(
+  > div:nth-child(2):last-child > :not(span:empty, span[aria-hidden="true"].inline-flex)
+)) {
   flex-direction: row;
   align-items: center;
   gap: .4375rem;
@@ -452,6 +491,7 @@ html[data-t3x-inline-icon] [data-testid="sidebar-row-outline"]:has(
   & > div:nth-child(2):last-child > span:empty { display: none; }
   & > div:nth-child(2):last-child > span[aria-hidden="true"].inline-flex {
     order: -2;
+    flex: none;
     height: 1.5rem;
     align-items: center;
   }
@@ -464,6 +504,58 @@ html[data-t3x-inline-icon] [data-testid="sidebar-row-outline"]:has(
   & > div:nth-child(1) > span[class*="max-w-[40%]"]:empty { display: none; }
   & > div:nth-child(1) > :not(.size-4):not([data-testid^="sidebar-draft-indicator-"]):not(span.text-start):not(input):not(span[class*="max-w-[40%]"]):not(span.relative.ml-auto):not(.sr-only) { order: 2; }
   & > div:nth-child(1) > span.relative.ml-auto { order: 4; margin-left: auto; }
+}
+
+/* Kept-line 3-row cards in Nightly (when bottom row holds only the lab icon + optional spacers):
+ * pull the lab icon beside the row-2 title (Option L) and drop the wasted 3rd row.
+ * Never matches 2-row cards whose bottom row is empty (e.g. layout.bottom = []). */
+html:not([data-t3x-compact]) [data-testid="sidebar-row-card"] > div.relative:has(
+  > div:nth-child(3):last-child.min-h-4 > span[aria-hidden="true"].inline-flex
+):not(:has(
+  > div:nth-child(3):last-child.min-h-4 > :not(span:empty, span[aria-hidden="true"].inline-flex)
+)) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 6px;
+  align-content: start;
+  height: auto;
+  min-height: 0;
+  & > div:nth-child(1) { grid-column: 1 / -1; }
+  & > div:nth-child(2) { grid-column: 2; grid-row: 2; }
+  & > div:nth-child(3) { display: contents; }
+  & > div:nth-child(3) > span:empty { display: none; }
+  & > div:nth-child(3) > span[aria-hidden="true"].inline-flex {
+    grid-column: 1;
+    grid-row: 2;
+    align-self: start;
+    height: calc(.875rem * 1.3);
+    margin: .25rem 0 0;
+  }
+}
+
+/* Folded 2-row cards whose bottom row (div:nth-child(2).min-h-4) holds only the lab icon:
+ * pull the lab icon onto row 1 beside the header (Option L) and drop the wasted 2nd row. */
+html:not([data-t3x-compact]) [data-testid="sidebar-row-card"] > div.relative:has(
+  > div:nth-child(2):last-child.min-h-4 > span[aria-hidden="true"].inline-flex
+):not(:has(
+  > div:nth-child(2):last-child.min-h-4 > :not(span:empty, span[aria-hidden="true"].inline-flex)
+)) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 6px;
+  align-items: center;
+  height: auto;
+  min-height: 0;
+  & > div:nth-child(1) { grid-column: 2; grid-row: 1; }
+  & > div:nth-child(2) { display: contents; }
+  & > div:nth-child(2) > span:empty { display: none; }
+  & > div:nth-child(2) > span[aria-hidden="true"].inline-flex {
+    grid-column: 1;
+    grid-row: 1;
+    align-self: center;
+    height: 1.25rem;
+    align-items: center;
+  }
 }
 
 /* ---------- sidebar polish: project name in full ----------
@@ -854,6 +946,9 @@ html[data-t3x-settled-done] li[data-sidebar-section="settled"] [data-testid="sid
   pointer-events: none;
   z-index: 2;
 }
+html[data-t3x-tight][data-t3x-settled-done] li[data-sidebar-section="settled"] [data-testid="sidebar-row-outline"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected)::before {
+  top: 8.5px;
+}
 
 /* ---------- sidebar polish: compact threads ----------
  * One line per thread: the project icon, the title (2 or 3 lines at most, picked in the panel), then the status.
@@ -890,7 +985,7 @@ html[data-t3x-compact] [data-testid="sidebar-row-card"] {
   & > div.relative.z-10 > div:first-child > .size-4 { grid-column: 1; margin-top: .125rem; }
   & > div.relative.z-10 > div:first-child > span.flex-1 { display: none; } /* the project name */
   & > div.relative.z-10 > div:nth-child(2) { grid-column: 2; grid-row: 1; margin-top: 0; }
-  & > div.relative.z-10 > div:nth-child(2) > span:is([aria-hidden], .min-w-0.flex-1.text-start) {
+  & > div.relative.z-10 > div:nth-child(2) > span:is([aria-hidden]:not(.inline-flex), .min-w-0.flex-1.text-start) {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: var(--t3x-title-lines, 2);
@@ -1119,7 +1214,7 @@ html[data-t3x-working] .t3x-fit-more-btn[data-t3x-fit-toggle="snoozed"] {
 :root {
   --t3x-rg-needs: #dc2626;
   --t3x-rg-dont: var(--warning, #d97706);
-  --t3x-rg-read: #10b981;
+  --t3x-rg-read: color-mix(in oklab, var(--info, #059669) 70%, var(--sidebar-foreground, #042f5e));
   --t3x-rg-safe: var(--success, #16a34a);
   --t3x-rg-other: var(--sidebar-foreground, currentColor);
   --t3x-rg-band: 11%;
@@ -1150,8 +1245,41 @@ html[data-t3x-compact]:not([data-t3x-gaps]) ul[data-t3x-rg-list] > li[data-threa
 }
 .t3x-rg-hdr[data-t3x-rg-sec="needs-input"] { --t3x-rg-c: var(--t3x-rg-needs); --t3x-rg-ink: color-mix(in oklab, #dc2626 36%, var(--sidebar-foreground, var(--foreground))); }
 .t3x-rg-hdr[data-t3x-rg-sec="dont-settle"] { --t3x-rg-c: var(--t3x-rg-dont); --t3x-rg-ink: color-mix(in oklab, var(--warning, #b45309) 34%, var(--sidebar-foreground, var(--foreground))); }
-.t3x-rg-hdr[data-t3x-rg-sec="read-first"] { --t3x-rg-c: var(--t3x-rg-read); --t3x-rg-ink: color-mix(in oklab, #059669 34%, var(--sidebar-foreground, var(--foreground))); }
-.t3x-rg-hdr[data-t3x-rg-sec="safe-to-settle"] { --t3x-rg-c: var(--t3x-rg-safe); --t3x-rg-ink: color-mix(in oklab, var(--success, #16a34a) 34%, var(--sidebar-foreground, var(--foreground))); }
+.t3x-rg-hdr[data-t3x-rg-sec="read-first"] { --t3x-rg-c: var(--t3x-rg-read); --t3x-rg-ink: color-mix(in oklab, var(--info, #059669) 46%, var(--sidebar-foreground, var(--foreground))); }
+.t3x-rg-hdr[data-t3x-rg-sec="safe-to-settle"] {
+  --t3x-rg-c: var(--t3x-rg-safe);
+  --t3x-rg-ink: color-mix(in oklab, var(--success, #16a34a) 34%, var(--sidebar-foreground, var(--foreground)));
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.t3x-rg-hdr[data-t3x-rg-sec="safe-to-settle"] > .t3x-rg-btn { flex: 1 1 0; min-width: 0; }
+.t3x-rg-bulk {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 1.5rem;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--success, #15803d) 65%, #042814);
+  color: #f0fff6;
+  font: 700 10.5px/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: opacity 110ms ease-out, background 110ms ease-out;
+}
+.t3x-rg-bulk svg { width: 11px; height: 11px; flex: none; }
+.t3x-rg-bulk:hover { background: color-mix(in oklab, var(--success, #15803d) 78%, #021c0e); }
+.t3x-rg-bulk:active { opacity: .85; }
+.t3x-rg-bulk:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 1px; }
+.t3x-rg-bulk[data-t3x-bulk-pending="1"] {
+  background: color-mix(in oklab, var(--warning, #92400e) 76%, #2c1000);
+  color: #fff4e6;
+}
+.t3x-rg-bulk[hidden] { display: none; }
 .t3x-rg-hdr[data-t3x-rg-sec="other"] { --t3x-rg-c: var(--t3x-rg-other); --t3x-rg-ink: color-mix(in oklab, var(--sidebar-foreground, var(--foreground)) 82%, transparent); --t3x-rg-band: 7.5%; --t3x-rg-band-hover: 11.5%; --t3x-rg-line: 30%; }
 
 .t3x-rg-btn {
@@ -1650,8 +1778,8 @@ li[data-thread-item]:has(> [data-t3x="burn"]) { position: relative; }
   --t3x-st-needs-rail: #dc2626;
   --t3x-st-hold-rail: var(--warning, #d97706);
   --t3x-st-work-rail: var(--info, #3b82f6);
-  --t3x-st-read-rail: #10b981;
-  --t3x-st-safe-rail: color-mix(in oklab, var(--success, #16a34a) 68%, transparent);
+  --t3x-st-read-rail: color-mix(in oklab, var(--info, #059669) 72%, var(--sidebar-foreground, #042f5e));
+  --t3x-st-safe-rail: color-mix(in oklab, var(--success, #16a34a) 74%, var(--sidebar-foreground, #043a1c));
 }
 :root.dark {
   --t3x-needs-bg: #dc2626;
@@ -1686,9 +1814,14 @@ li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle])::after {
   pointer-events: none;
   z-index: 20;
 }
-/* Reserve a 20px pocket on the left side of T3's right-hand timestamp/actions slot so titles truncate cleanly before the glyph */
+/* Reserve a pocket on the left side of T3's right-hand timestamp/actions slot so titles truncate cleanly before the glyph */
 li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle]):not([data-t3x-settle-rail-only]) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
   padding-left: 20px;
+}
+/* Stationary 22px action button on Read first and Safe to settle rows: fixed right pocket so titles never collide and the button never slides on hover */
+li[data-thread-item]:is([data-t3x-settle="read"], [data-t3x-settle="settle"]):not([data-t3x-settle-rail-only]) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+  padding-left: 28px;
+  min-width: var(--t3x-st-slot-min, 0px);
 }
 li[data-thread-item][data-t3x-settle-rail-only] > [data-t3x="settle-lane"] {
   display: none;
@@ -1815,6 +1948,10 @@ li:has(> [data-t3x-needs-hdr][data-t3x-needs-2line]) { height: auto !important; 
 li[data-thread-item][data-t3x-settle]:is(:hover, :focus-within) > [data-t3x="settle-lane"] {
   right: var(--t3x-settle-hover-r, var(--t3x-settle-r, 12px));
 }
+li[data-thread-item]:is([data-t3x-settle="read"], [data-t3x-settle="settle"]) > [data-t3x="settle-lane"] {
+  height: 22px;
+  transition: none;
+}
 .t3x-st-pill {
   display: inline-flex;
   align-items: center;
@@ -1833,6 +1970,45 @@ li[data-thread-item][data-t3x-settle]:is(:hover, :focus-within) > [data-t3x="set
   cursor: pointer;
 }
 .t3x-st-pill svg { width: 12px; height: 12px; flex: none; }
+.t3x-st-pill:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 1px; }
+button.t3x-st-pill.t3x-st-read,
+button.t3x-st-pill.t3x-st-settle {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in oklab, currentColor 26%, transparent);
+  background: color-mix(in oklab, currentColor 9%, transparent);
+}
+button.t3x-st-pill.t3x-st-read svg,
+button.t3x-st-pill.t3x-st-settle svg { width: 13px; height: 13px; }
+button.t3x-st-pill.t3x-st-read .t3x-ic-check,
+button.t3x-st-pill.t3x-st-read .t3x-ic-undo,
+button.t3x-st-pill.t3x-st-settle .t3x-ic-undo { display: none; }
+button.t3x-st-pill.t3x-st-read:is(:hover, :focus-visible),
+button.t3x-st-pill.t3x-st-settle:not([aria-disabled="true"]):is(:hover, :focus-visible) {
+  background: color-mix(in oklab, var(--success, #15803d) 65%, #042814);
+  color: #f0fff6;
+  border-color: transparent;
+}
+button.t3x-st-pill.t3x-st-read:is(:hover, :focus-visible) .t3x-ic-book { display: none; }
+button.t3x-st-pill.t3x-st-read:is(:hover, :focus-visible) .t3x-ic-check { display: block; }
+button.t3x-st-pill.t3x-st-settle[aria-disabled="true"] {
+  border-style: dashed;
+  opacity: .8;
+  cursor: default;
+}
+li[data-thread-item]:is([data-t3x-read-pending="1"], [data-t3x-settle-pending="1"]) [data-sidebar-row] :is(span.text-start.text-sm, span.min-w-0.flex-1.text-start, span.truncate) {
+  opacity: .52;
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in oklab, currentColor 55%, transparent);
+}
+li[data-thread-item]:is([data-t3x-read-pending="1"], [data-t3x-settle-pending="1"]) button.t3x-st-pill {
+  background: color-mix(in oklab, var(--warning, #92400e) 76%, #2c1000);
+  color: #fff4e6;
+  border-color: transparent;
+}
+li[data-thread-item]:is([data-t3x-read-pending="1"], [data-t3x-settle-pending="1"]) button.t3x-st-pill :is(.t3x-ic-book, .t3x-ic-check) { display: none; }
+li[data-thread-item]:is([data-t3x-read-pending="1"], [data-t3x-settle-pending="1"]) button.t3x-st-pill .t3x-ic-undo { display: block; }
 .t3x-st-needs {
   width: auto;
   min-width: 16px;
@@ -1843,7 +2019,7 @@ li[data-thread-item][data-t3x-settle]:is(:hover, :focus-within) > [data-t3x="set
   border: 0;
 }
 .t3x-st-read {
-  color: color-mix(in oklab, #059669 46%, var(--sidebar-foreground, var(--foreground)));
+  color: color-mix(in oklab, var(--info, #047857) 46%, var(--sidebar-foreground, var(--foreground)));
 }
 .t3x-st-hold {
   color: color-mix(in oklab, var(--warning, #b45309) 46%, var(--sidebar-foreground, var(--foreground)));
@@ -1854,6 +2030,42 @@ li[data-thread-item][data-t3x-settle]:is(:hover, :focus-within) > [data-t3x="set
 .t3x-st-settle {
   color: color-mix(in oklab, var(--success, #15803d) 44%, var(--sidebar-foreground, var(--foreground)));
 }
+.t3x-read-toast {
+  position: fixed;
+  z-index: 9998;
+  bottom: 10px;
+  left: 8px;
+  width: 264px;
+  max-width: calc(100vw - 16px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--sidebar-foreground, #1f1308);
+  color: var(--sidebar, #fff2e2);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .32);
+  font: 600 11.5px/1.3 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+.t3x-read-toast[data-t3x-toast-err="1"] {
+  background: var(--destructive, #991b1b);
+  color: var(--destructive-foreground, #fff4f4);
+}
+.t3x-read-toast-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t3x-read-toast-undo {
+  flex: none;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--sidebar, #dca66f);
+  color: var(--sidebar-foreground, #1f1308);
+  font: 700 11px/1.2 var(--font-sans);
+  cursor: pointer;
+}
+.t3x-read-toast-undo:hover { opacity: .9; }
+.t3x-read-toast-undo:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 1px; }
 
 /* Soft tinted pill inside the floating tooltip card */
 .t3x-needs-tip .t3x-st-pill {

@@ -491,16 +491,8 @@ export function classifyThreadState(facts, hold = null) {
   );
   const unread = !visitedAfterReply;
 
-  // Missing/unparseable footer: fail-closed!
-  // If Andy hasn't even opened it yet -> Read first (unread); if he opened it -> Don't settle (no verdict)
-  if (!footer.verdict) {
-    if (unread) {
-      return { ...base, state: "read", unread: true, reason: "Not opened since latest reply" };
-    }
-    return { ...base, state: "hold", reason: "No settle verdict in reply" };
-  }
-
   // Does Andy's explicit Keep/Done override apply to THIS exact reply?
+  const exactReplyMatch = Boolean(hold?.replyId && lastReplyId && hold.replyId === lastReplyId);
   const holdMatches = Boolean(
     hold
     && (hold.mode === "keep" || hold.mode === "done")
@@ -508,7 +500,7 @@ export function classifyThreadState(facts, hold = null) {
   );
   const activeHoldMode = holdMatches ? hold.mode : null;
 
-  // Priority 3: Read first (done, protected from auto-settling!)
+  // Priority 3 (explicit Keep always wins, even on footer-less replies):
   if (activeHoldMode === "keep") {
     return {
       ...base,
@@ -517,6 +509,16 @@ export function classifyThreadState(facts, hold = null) {
       holdMode: "keep",
       reason: "Protected by you — stays until done",
     };
+  }
+
+  // Missing/unparseable footer: fail-closed unless Andy explicitly marked THIS exact reply Done reading!
+  // Require a non-empty exact replyId match so a stale or replyId-less hold can never dismiss future replies.
+  const footerlessDone = Boolean(activeHoldMode === "done" && exactReplyMatch);
+  if (!footer.verdict && !footerlessDone) {
+    if (unread) {
+      return { ...base, state: "read", unread: true, reason: "Not opened since latest reply" };
+    }
+    return { ...base, state: "hold", reason: "No settle verdict in reply" };
   }
 
   // Finished movie companions/podcasts deliver to the published site/feed, so they are settle-able
@@ -605,7 +607,7 @@ export function applyGroupSettleGate(classifiedById, factsById = {}) {
   }
   for (const tids of byGroup.values()) {
     if (tids.length < 2) continue;
-    const allReady = tids.every((tid) => {
+    const memberReady = (tid) => {
       const f = factsById[tid];
       if (f?.isSubagent) {
         // A delegated subagent blocks the group while running, pending, failed/interrupted, or pinned/snoozed,
@@ -621,14 +623,18 @@ export function applyGroupSettleGate(classifiedById, factsById = {}) {
         );
       }
       return out[tid]?.autoSettleAllowed === true;
-    });
-    if (allReady) continue;
+    };
+    const blockingCount = tids.reduce((n, tid) => n + (memberReady(tid) ? 0 : 1), 0);
+    if (blockingCount === 0) continue;
     for (const tid of tids) {
       const cls = out[tid];
       if (!cls || !cls.autoSettleAllowed) continue;
       cls.autoSettleAllowed = false;
       cls.groupBlocked = true;
-      cls.reason = "Ready, but another thread in this group isn't settle-able yet";
+      cls.groupBlockingCount = blockingCount;
+      cls.reason = blockingCount === 1
+        ? "Ready, waiting on 1 other thread in this group"
+        : `Ready, waiting on ${blockingCount} other threads in this group`;
     }
   }
   return out;

@@ -2432,7 +2432,15 @@
   const needsNodes = new Map(); // li -> { pill, threadId }
   let settleTipEl = null;
   let settleTipOwner = null;
+  let settleTipShowTimer = 0;
   const settleNodes = new Map(); // li -> { lane, pill, act, threadId, state }
+  const pendingReadDone = new Map(); // threadId -> { threadId, replyId, queuedAt }
+  const pendingBulkSettle = new Map(); // threadId -> { threadId, replyId, queuedAt }
+  let pendingBatchTimer = 0;
+  let pendingBatchTick = 0;
+  let pendingBatchDeadline = 0;
+  let pendingBatchToast = null;
+  let pendingErrTimer = 0;
   const lastMsgNodes = new Map(); // li -> { el, threadId, sig, mode, pad, hasPos }
   // Capture before T3's delegated handlers: preventing activation keeps the panel mounted
   // and its summary focused. A closed list must still accept our restoration click.
@@ -5088,17 +5096,18 @@
     older: (list, ages = activeRows(list).map(rowAge)) => !rgActiveForList(list) && settings.foldOlder && olderRows(ages, settings.olderAfter).some(Boolean),
   };
 
-  // Header: the chain pill, and one compact B glyph per lab with data (no labels; tooltips).
+  // Header: the chain pill, one compact B glyph per lab, and the evolving Done & read / Settle pill.
   const HEADER_ANCHOR = "[data-workspace-titlebar-controls]";
   features.header = {
-    on: () => settings.usageHeader || settings.chainPill || settings.burnTells,
+    on: () => settings.usageHeader || settings.chainPill || settings.burnTells || settings.settleStates,
     node: null,
     find: () => single(`${HEADER_ANCHOR} > div:not([aria-hidden])`),
     build() {
       const chain = h("button", { type: "button", class: "t3x-pill t3x-chain", [OWN]: "chain", "aria-haspopup": "dialog", "aria-expanded": "false", onclick: (e) => openChain(e.currentTarget) });
       const heat = h("span", { class: "t3x-pill t3x-burn-hdr", [OWN]: "burn-hdr", role: "img" });
       const usage = h("button", { type: "button", class: "t3x-pill t3x-hdr-usage", [OWN]: "hdr-usage", "aria-haspopup": "dialog", "aria-expanded": "false", onclick: (e) => openUsage(e.currentTarget) });
-      const box = h("div", { [OWN]: "hdr", class: "t3x-hdr" }, heat, chain, usage);
+      const readHdr = h("button", { type: "button", class: "t3x-pill t3x-read-hdr", [OWN]: "read-hdr", hidden: true, onclick: guarded("read-hdr-click", () => handleHeaderReadClick()) });
+      const box = h("div", { [OWN]: "hdr", class: "t3x-hdr" }, heat, chain, usage, readHdr);
       if (W.ResizeObserver) {
         const ro = new ResizeObserver(guarded("resize", () => {
           if (disposed) return;
@@ -5142,6 +5151,7 @@
       const spoken = (v) => spokenUsage(v) ?? compactLabel(v, now);
       usage.setAttribute("aria-label", labs.length ? `Usage on this Mac: ${labs.map((v) => `${v.name} ${spoken(v)}${v.stale ? " (stale)" : ""}`).join("; ")}. Click for details.` : "Usage on this Mac: no readings yet. Click for details.");
       usage.title = labs.length ? "" : "Usage on this Mac: no readings yet. Click for details.";
+      updateHeaderReadPill(node.querySelector(".t3x-read-hdr"));
     },
   };
 
@@ -5888,7 +5898,20 @@
         change({ resultGroupOpen: { ...settings.resultGroupOpen, [gid]: nextOpen } });
       },
     }, label, rule, count, chev);
-    return h("li", { [OWN]: `rg-hdr-${gid}`, class: "t3x-rg-hdr list-none", "data-t3x-rg-sec": gid, hidden: true }, btn);
+    const bulk = gid === "safe-to-settle"
+      ? h("button", {
+        type: "button",
+        class: "t3x-rg-bulk",
+        [OWN]: "rg-bulk-settle",
+        hidden: true,
+        onclick: guarded("rg-bulk-settle", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          handleBulkSettleClick();
+        }),
+      })
+      : null;
+    return h("li", { [OWN]: `rg-hdr-${gid}`, class: "t3x-rg-hdr list-none", "data-t3x-rg-sec": gid, hidden: true }, btn, ...(bulk ? [bulk] : []));
   }
   function syncResultGroupRowEdges(list) {
     if (!list) return;
@@ -6186,6 +6209,7 @@
           const nText = countNum === 1 ? "1 thread" : `${countNum} threads`;
           btn.setAttribute("aria-label", `${meta.label}: ${nText}`);
           btn.title = `${meta.label}: ${nText}. Click to ${open ? "collapse" : "expand"}.`;
+          if (secId === "safe-to-settle") updateSafeBulkButton(hdr);
         } else {
           // Result groups turned off (or no status data), but user customized section order:
           // place ungrouped Active (+ Older) rows at the first result-group slot.
@@ -7671,7 +7695,7 @@
     return parent.startsWith("group:") ? parent : "";
   }
 
-  function measureRightGlyphPos(li, row) {
+  function measureRightGlyphPos(li, row, stationary = false) {
     const L = li.getBoundingClientRect();
     if (L.width <= 0 || L.height <= 0) return null;
     const R = row.getBoundingClientRect();
@@ -7679,14 +7703,27 @@
     if (slot) {
       const sr = slot.getBoundingClientRect();
       if (sr.width > 0 && sr.height > 0) {
-        const restRight = Math.max(10, Math.min(Math.round(L.width - 36), Math.round(L.right - (sr.left + 18))));
         const top = Math.max(10, Math.round((sr.top + sr.height / 2) - L.top));
         const hoverBox = slot.children.length >= 2 ? slot.children[1] : null;
         const hr = hoverBox ? hoverBox.getBoundingClientRect() : null;
+        if (stationary) {
+          const tailRight = Math.max(8, Math.round(L.right - sr.right));
+          const isCard = row.matches('[data-testid="sidebar-row-card"]');
+          const hoverW = hr && hr.width > 0 ? Math.ceil(hr.width) : (isCard ? 44 : 26);
+          const lm = li.querySelector('[data-t3x="last-msg"]');
+          const lmW = lm ? Math.ceil(lm.getBoundingClientRect().width) : 0;
+          const restEl = slot.firstElementChild;
+          const restW = restEl ? Math.ceil(restEl.getBoundingClientRect().width) : 0;
+          const rawTail = Math.max(hoverW, lmW, restW, 24);
+          const tailW = Math.min(rawTail, Math.max(28, Math.round(L.width * 0.34)));
+          const fixedRight = Math.max(12, Math.min(Math.round(L.width - 42), Math.round(tailRight + tailW + 4)));
+          return { restRight: fixedRight, hoverRight: fixedRight, top, slotMin: Math.ceil(tailW + 28) };
+        }
+        const restRight = Math.max(10, Math.min(Math.round(L.width - 36), Math.round(L.right - (sr.left + 18))));
         const hoverRight = hr && hr.width > 0
           ? Math.max(restRight, Math.min(Math.round(L.width - 36), Math.round(L.right - hr.left + 4)))
           : restRight;
-        return { restRight, hoverRight, top };
+        return { restRight, hoverRight, top, slotMin: 0 };
       }
     }
     const nativeSettle = row.querySelector('button[aria-label="Settle thread"]');
@@ -7697,7 +7734,7 @@
     const top = R.height > 44
       ? Math.max(12, Math.round((R.top - L.top) + 16))
       : Math.max(10, Math.round((R.top + R.height / 2) - L.top));
-    return { restRight, hoverRight: restRight, top };
+    return { restRight, hoverRight: restRight, top, slotMin: 0 };
   }
 
   function clearNeedsRow(li, entry) {
@@ -8479,7 +8516,15 @@
       hideSettleTip();
     });
   }
+  function cancelSettleTipShow() {
+    if (settleTipShowTimer) {
+      clearTimeout(settleTipShowTimer);
+      timers.delete(settleTipShowTimer);
+      settleTipShowTimer = 0;
+    }
+  }
   function hideSettleTip() {
+    cancelSettleTipShow();
     cancelSettleTipHide();
     if (settleTipEl) {
       settleTipEl.remove();
@@ -8498,14 +8543,39 @@
     return "";
   }
 
+  function makeBookSvg(cls = "") {
+    return s("svg", { class: cls || undefined, viewBox: "0 0 14 14", fill: "none", stroke: "currentColor", "stroke-width": "1.6", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, [
+      s("path", { d: "M2 3.2c1.8-.6 3.5-.4 5 .6 1.5-1 3.2-1.2 5-.6v7.6c-1.8-.6-3.5-.4-5 .6-1.5-1-3.2-1.2-5-.6V3.2Z" }),
+      s("path", { d: "M7 3.8v7.6" }),
+    ]);
+  }
+  function makeCheckSvg(cls = "") {
+    return s("svg", { class: cls || undefined, viewBox: "0 0 12 12", fill: "none", stroke: "currentColor", "stroke-width": "1.9", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, [
+      s("path", { d: "M2.5 6.3 5 8.8 9.5 3.6" }),
+    ]);
+  }
+  function makeUndoSvg(cls = "") {
+    return s("svg", { class: cls || undefined, viewBox: "0 0 14 14", fill: "none", stroke: "currentColor", "stroke-width": "1.8", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, [
+      s("path", { d: "M4.2 5.2H2.2V3.2" }),
+      s("path", { d: "M2.6 5.2a4.6 4.6 0 1 1 .8 4.9" }),
+    ]);
+  }
+  function makeSettleCircleSvg(cls = "") {
+    return s("svg", { class: cls || undefined, viewBox: "0 0 14 14", fill: "none", stroke: "currentColor", "stroke-width": "1.7", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, [
+      s("circle", { cx: "7", cy: "7", r: "5.2" }),
+      s("path", { d: "M4.7 7.1 6.3 8.7 9.4 5.3" }),
+    ]);
+  }
+  function makeLockSvg(cls = "") {
+    return s("svg", { class: cls || undefined, viewBox: "0 0 12 12", fill: "none", stroke: "currentColor", "stroke-width": "1.5", "stroke-linecap": "round", "aria-hidden": "true" }, [
+      s("rect", { x: "2.5", y: "5.5", width: "7", height: "5", rx: "1" }),
+      s("path", { d: "M4 5.5V4a2 2 0 1 1 4 0v1.5" }),
+    ]);
+  }
+
   function makeSettleGlyph(info) {
     if (info.state === "needs") return null;
-    if (info.state === "read") {
-      return s("svg", { viewBox: "0 0 14 14", fill: "none", stroke: "currentColor", "stroke-width": "1.6", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, [
-        s("path", { d: "M2 3.2c1.8-.6 3.5-.4 5 .6 1.5-1 3.2-1.2 5-.6v7.6c-1.8-.6-3.5-.4-5 .6-1.5-1-3.2-1.2-5-.6V3.2Z" }),
-        s("path", { d: "M7 3.8v7.6" }),
-      ]);
-    }
+    if (info.state === "read") return makeBookSvg();
     if (info.state === "hold") {
       return s("svg", { viewBox: "0 0 12 12", fill: "currentColor", "aria-hidden": "true" }, [
         s("rect", { x: "3", y: "2.5", width: "2.2", height: "7", rx: ".6" }),
@@ -8523,13 +8593,453 @@
         s("path", { d: "M6 1.7a4.3 4.3 0 1 1-3.4 1.7" }),
       ]);
     }
-    if (info.state === "settle") {
-      return s("svg", { viewBox: "0 0 12 12", fill: "none", stroke: "currentColor", "stroke-width": "1.9", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, [
-        s("path", { d: "M2.5 6.3 5 8.8 9.5 3.6" }),
-      ]);
+    if (info.state === "settle") return info.groupBlocked ? makeLockSvg() : makeCheckSvg();
+    return null;
+  }
+
+  function isThreadSettleEligible(tid, info = settleData?.threads?.[tid]) {
+    if (!tid || !info || info.state !== "settle") return false;
+    if (info.autoSettleAllowed !== true || info.pinned || info.groupBlocked) return false;
+    if (info.groupId && settleData?.threads) {
+      for (const [otherId, other] of Object.entries(settleData.threads)) {
+        if (otherId === tid || !other || other.groupId !== info.groupId) continue;
+        if (other.autoSettleAllowed !== true) return false;
+      }
+    }
+    return true;
+  }
+
+  function findLiveLiByThreadId(tid) {
+    const localEnv = lastState?.localEnvironmentId || null;
+    if (!tid) return null;
+    for (const li of D.querySelectorAll("li[data-thread-item]")) {
+      const item = parseThreadItem(li.getAttribute("data-thread-item"));
+      if (item) {
+        if (localEnv && normId(item.env) !== normId(localEnv)) continue;
+        if (item.threadId === tid) return li;
+      } else {
+        const cr = li.querySelector('[data-testid^="thread-row-"]');
+        if (cr?.getAttribute("data-testid")?.slice("thread-row-".length) === tid) return li;
+      }
     }
     return null;
   }
+
+  function eligibleSafeToSettleIds() {
+    const localEnv = lastState?.localEnvironmentId || null;
+    const threads = settleData?.threads || null;
+    if (!localEnv || !threads) return [];
+    const seen = new Set();
+    const out = [];
+    for (const li of (rgState["safe-to-settle"]?.rows || [])) {
+      if (!li?.isConnected) continue;
+      const item = parseThreadItem(li.getAttribute("data-thread-item"));
+      const tid = item && normId(item.env) === normId(localEnv) ? item.threadId : null;
+      if (!tid || seen.has(tid)) continue;
+      const info = threads[tid];
+      if (!isThreadSettleEligible(tid, info)) continue;
+      const nativeSettle = li.querySelector('button[aria-label="Settle thread"]');
+      if (!nativeSettle || nativeSettle.disabled) continue;
+      seen.add(tid);
+      out.push(tid);
+    }
+    return out;
+  }
+
+  function batchDelayMs() {
+    return Number.isFinite(W.__T3X_BATCH_MS__) && W.__T3X_BATCH_MS__ >= 50 ? W.__T3X_BATCH_MS__ : 5000;
+  }
+
+  function clearPendingBatchTimers() {
+    if (pendingBatchTimer) {
+      clearTimeout(pendingBatchTimer);
+      timers.delete(pendingBatchTimer);
+      pendingBatchTimer = 0;
+    }
+    if (pendingBatchTick) {
+      clearInterval(pendingBatchTick);
+      timers.delete(pendingBatchTick);
+      pendingBatchTick = 0;
+    }
+    pendingBatchDeadline = 0;
+  }
+
+  function hidePendingBatchToast() {
+    if (pendingErrTimer) {
+      clearTimeout(pendingErrTimer);
+      timers.delete(pendingErrTimer);
+      pendingErrTimer = 0;
+    }
+    if (pendingBatchToast) {
+      pendingBatchToast.remove();
+      pendingBatchToast = null;
+    }
+  }
+
+  function positionBatchToast(el) {
+    const side = D.querySelector('[data-slot="sidebar-content"], [data-slot="sidebar-inner"]');
+    const sr = side?.getBoundingClientRect?.();
+    if (sr && sr.width >= 160) {
+      el.style.left = `${Math.max(6, Math.round(sr.left + 8))}px`;
+      el.style.width = `${Math.max(160, Math.round(sr.width - 16))}px`;
+    } else {
+      el.style.left = "8px";
+      el.style.width = "264px";
+    }
+  }
+
+  function showPendingBatchError(msg) {
+    hidePendingBatchToast();
+    const el = h("div", { [OWN]: "read-toast", class: "t3x-read-toast", role: "status", "data-t3x-toast-err": "1" },
+      h("span", { class: "t3x-read-toast-txt", text: msg }),
+    );
+    D.body.append(el);
+    positionBatchToast(el);
+    pendingBatchToast = el;
+    pendingErrTimer = later(3200, () => {
+      pendingErrTimer = 0;
+      if (pendingBatchToast === el) hidePendingBatchToast();
+    });
+  }
+
+  function updatePendingBatchToast() {
+    const nRead = pendingReadDone.size;
+    const nSettle = pendingBulkSettle.size;
+    if (nRead === 0 && nSettle === 0) {
+      clearPendingBatchTimers();
+      hidePendingBatchToast();
+      updateHeaderReadPill(features.header.node?.querySelector?.(".t3x-read-hdr"));
+      return;
+    }
+    const secLeft = pendingBatchDeadline ? Math.max(1, Math.ceil((pendingBatchDeadline - Date.now()) / 1000)) : Math.ceil(batchDelayMs() / 1000);
+    const parts = [];
+    if (nRead > 0) parts.push(`${nRead} marked done & read`);
+    if (nSettle > 0) parts.push(`Settling ${nSettle}`);
+    const label = `${parts.join(" · ")} · ${secLeft}s`;
+    const undoLabel = (nRead + nSettle) > 1 ? "Undo all" : "Undo";
+
+    if (!pendingBatchToast || pendingBatchToast.getAttribute("data-t3x-toast-err") === "1") {
+      hidePendingBatchToast();
+      const txtEl = h("span", { class: "t3x-read-toast-txt", text: label });
+      const undoBtn = h("button", {
+        type: "button",
+        class: "t3x-read-toast-undo",
+        text: undoLabel,
+        onclick: guarded("read-batch-undo-all", () => {
+          pendingReadDone.clear();
+          pendingBulkSettle.clear();
+          clearPendingBatchTimers();
+          hidePendingBatchToast();
+          render();
+        }),
+      });
+      pendingBatchToast = h("div", { [OWN]: "read-toast", class: "t3x-read-toast", role: "status" }, txtEl, undoBtn);
+      D.body.append(pendingBatchToast);
+    } else {
+      const txtEl = pendingBatchToast.querySelector(".t3x-read-toast-txt");
+      const undoBtn = pendingBatchToast.querySelector(".t3x-read-toast-undo");
+      if (txtEl && txtEl.textContent !== label) txtEl.textContent = label;
+      if (undoBtn && undoBtn.textContent !== undoLabel) undoBtn.textContent = undoLabel;
+    }
+    positionBatchToast(pendingBatchToast);
+    updateHeaderReadPill(features.header.node?.querySelector?.(".t3x-read-hdr"));
+  }
+
+  function schedulePendingBatchCommit() {
+    clearPendingBatchTimers();
+    const delay = batchDelayMs();
+    pendingBatchDeadline = Date.now() + delay;
+    updatePendingBatchToast();
+    pendingBatchTimer = later(delay, () => {
+      pendingBatchTimer = 0;
+      commitPendingBatches();
+    });
+    const tickId = setInterval(guarded("read-batch-tick", () => {
+      if (disposed || (pendingReadDone.size === 0 && pendingBulkSettle.size === 0)) {
+        clearPendingBatchTimers();
+        return;
+      }
+      updatePendingBatchToast();
+    }), 500);
+    timers.add(tickId);
+    pendingBatchTick = tickId;
+  }
+
+  function togglePendingReadDone(threadId, info) {
+    if (disposed || !threadId) return;
+    hideSettleTip();
+    if (pendingReadDone.has(threadId)) {
+      pendingReadDone.delete(threadId);
+      if (pendingReadDone.size === 0 && pendingBulkSettle.size === 0) {
+        clearPendingBatchTimers();
+        hidePendingBatchToast();
+      } else {
+        schedulePendingBatchCommit();
+      }
+      render();
+      return;
+    }
+    pendingReadDone.set(threadId, {
+      threadId,
+      replyId: info?.replyId || null,
+      queuedAt: Date.now(),
+    });
+    schedulePendingBatchCommit();
+    render();
+  }
+
+  function togglePendingSettle(threadId, info) {
+    if (disposed || !threadId) return;
+    hideSettleTip();
+    if (pendingBulkSettle.has(threadId)) {
+      pendingBulkSettle.delete(threadId);
+      if (pendingReadDone.size === 0 && pendingBulkSettle.size === 0) {
+        clearPendingBatchTimers();
+        hidePendingBatchToast();
+      } else {
+        schedulePendingBatchCommit();
+      }
+      render();
+      return;
+    }
+    if (!isThreadSettleEligible(threadId, info)) return;
+    pendingBulkSettle.set(threadId, {
+      threadId,
+      replyId: info?.replyId || null,
+      queuedAt: Date.now(),
+    });
+    schedulePendingBatchCommit();
+    render();
+  }
+
+  function handleBulkSettleClick() {
+    if (disposed) return;
+    const eligible = eligibleSafeToSettleIds();
+    if (!eligible.length) {
+      if (pendingBulkSettle.size > 0) {
+        pendingBulkSettle.clear();
+        updatePendingBatchToast();
+        render();
+      }
+      return;
+    }
+    const allQueued = eligible.every((id) => pendingBulkSettle.has(id));
+    if (allQueued) {
+      for (const id of eligible) pendingBulkSettle.delete(id);
+      if (pendingReadDone.size === 0 && pendingBulkSettle.size === 0) {
+        clearPendingBatchTimers();
+        hidePendingBatchToast();
+      } else {
+        schedulePendingBatchCommit();
+      }
+      render();
+      return;
+    }
+    for (const tid of eligible) {
+      const info = settleData?.threads?.[tid];
+      if (isThreadSettleEligible(tid, info)) {
+        pendingBulkSettle.set(tid, { threadId: tid, replyId: info?.replyId || null, queuedAt: Date.now() });
+      }
+    }
+    schedulePendingBatchCommit();
+    render();
+  }
+
+  function updateSafeBulkButton(hdr) {
+    const bulk = hdr?.querySelector?.(".t3x-rg-bulk");
+    if (!bulk) return;
+    const eligible = eligibleSafeToSettleIds();
+    if (!eligible.length && pendingBulkSettle.size === 0) {
+      bulk.hidden = true;
+      return;
+    }
+    const allQueued = eligible.length > 0 && eligible.every((id) => pendingBulkSettle.has(id));
+    const sigKey = allQueued ? "undo" : `settle:${eligible.length}`;
+    bulk.hidden = false;
+    if (allQueued) bulk.setAttribute("data-t3x-bulk-pending", "1");
+    else bulk.removeAttribute("data-t3x-bulk-pending");
+    if (sig(bulk, sigKey)) {
+      if (allQueued) {
+        bulk.replaceChildren(makeUndoSvg(), D.createTextNode("Undo"));
+        bulk.setAttribute("aria-label", "Cancel settling safe threads");
+        bulk.title = "Cancel settling safe threads";
+      } else {
+        bulk.replaceChildren(makeSettleCircleSvg(), D.createTextNode(`Settle ${eligible.length}`));
+        const nLabel = eligible.length === 1 ? "1 eligible thread" : `${eligible.length} eligible threads`;
+        bulk.setAttribute("aria-label", `Settle ${nLabel} (5-second Undo)`);
+        bulk.title = `Settle ${nLabel} (5-second Undo; skips pinned and blocked groups)`;
+      }
+    }
+  }
+
+  function handleHeaderReadClick() {
+    if (disposed || !settings.settleStates || !isLocalThread() || !route.threadId) return;
+    const tid = route.threadId;
+    const info = settleData?.threads?.[tid] || null;
+    if (pendingReadDone.has(tid)) return togglePendingReadDone(tid, info);
+    if (pendingBulkSettle.has(tid)) return togglePendingSettle(tid, info);
+    if (info?.state === "read") return togglePendingReadDone(tid, info);
+    if (isThreadSettleEligible(tid, info)) return togglePendingSettle(tid, info);
+  }
+
+  function updateHeaderReadPill(btn) {
+    if (!btn) return;
+    const tid = settings.settleStates && isLocalThread() ? route.threadId : null;
+    const info = tid ? settleData?.threads?.[tid] : null;
+    const secLeft = pendingBatchDeadline ? Math.max(1, Math.ceil((pendingBatchDeadline - Date.now()) / 1000)) : Math.ceil(batchDelayMs() / 1000);
+    let mode = "";
+    let label = "";
+    let title = "";
+    let icon = null;
+    if (tid && pendingReadDone.has(tid)) {
+      mode = "undo-read";
+      label = `Undo · ${secLeft}s`;
+      title = "Cancel marking this thread done & read";
+      icon = () => makeUndoSvg();
+    } else if (tid && pendingBulkSettle.has(tid)) {
+      mode = "undo-settle";
+      label = `Undo · ${secLeft}s`;
+      title = "Cancel settling this thread";
+      icon = () => makeUndoSvg();
+    } else if (tid && info?.state === "read") {
+      mode = "read";
+      label = "Done & read";
+      title = "Mark done & read (moves to Safe to settle after 5s)";
+      icon = () => makeBookSvg();
+    } else if (tid && isThreadSettleEligible(tid, info)) {
+      mode = "settle";
+      label = "Settle";
+      title = "Settle this thread (5-second Undo)";
+      icon = () => makeSettleCircleSvg();
+    }
+    if (!mode) {
+      btn.hidden = true;
+      btn.removeAttribute("data-t3x-hdr-mode");
+      return;
+    }
+    btn.hidden = false;
+    btn.setAttribute("data-t3x-hdr-mode", mode);
+    btn.setAttribute("aria-label", `${label}: ${title}`);
+    btn.title = title;
+    if (sig(btn, `${mode}|${label}`)) {
+      btn.replaceChildren(icon(), h("span", { class: "t3x-read-hdr-lbl", text: label }));
+    }
+  }
+
+  function captureSidebarScrollAnchor(excludeTids) {
+    const scroller = D.querySelector('[data-slot="scroll-area-viewport"]') || D.querySelector('[data-slot="sidebar-content"]');
+    if (!scroller) return null;
+    const sr = scroller.getBoundingClientRect();
+    const localEnv = lastState?.localEnvironmentId || null;
+    for (const li of scroller.querySelectorAll("li[data-thread-item]")) {
+      const item = parseThreadItem(li.getAttribute("data-thread-item"));
+      const tid = item && (!localEnv || normId(item.env) === normId(localEnv)) ? item.threadId : null;
+      if (tid && excludeTids.has(tid)) continue;
+      const r = li.getBoundingClientRect();
+      if (r.height > 0 && r.bottom > sr.top + 2 && r.top < sr.bottom) {
+        return { scroller, li, topBefore: r.top };
+      }
+    }
+    return null;
+  }
+
+  function restoreSidebarScrollAnchor(anchor) {
+    if (!anchor || !anchor.li?.isConnected || !anchor.scroller?.isConnected) return;
+    const r = anchor.li.getBoundingClientRect();
+    if (r.height <= 0) return;
+    const delta = r.top - anchor.topBefore;
+    if (Math.abs(delta) >= 1) anchor.scroller.scrollTop += delta;
+  }
+
+  function flushPendingReadDone({ keepalive = false } = {}) {
+    if (pendingReadDone.size === 0) return [];
+    const items = [...pendingReadDone.values()];
+    pendingReadDone.clear();
+    const valid = [];
+    for (const item of items) {
+      const live = settleData?.threads?.[item.threadId];
+      // Re-validate click-time replyId: skip if a newer reply arrived while pending
+      if (live?.replyId && item.replyId && live.replyId !== item.replyId) continue;
+      const replyId = item.replyId || live?.replyId || null;
+      valid.push({ threadId: item.threadId, replyId });
+      if (keepalive) {
+        const qs = new URLSearchParams({ thread: item.threadId, action: "done" });
+        if (replyId) qs.set("reply", replyId);
+        try { fetch(`${BASE}read-hold?${qs}`, { cache: "no-store", keepalive: true }).catch(() => {}); } catch {}
+      }
+    }
+    return valid;
+  }
+
+  async function commitPendingBatches() {
+    clearPendingBatchTimers();
+    hidePendingBatchToast();
+    const readItems = flushPendingReadDone({ keepalive: false });
+    const settleItems = [...pendingBulkSettle.values()];
+    pendingBulkSettle.clear();
+    if (!readItems.length && !settleItems.length) {
+      render();
+      return;
+    }
+
+    // 1. Commit queued Done & read items -> moves to Safe to settle (NEVER auto-clicks native Settle)
+    if (readItems.length) {
+      const committedIds = new Set(readItems.map((x) => x.threadId));
+      const anchor = captureSidebarScrollAnchor(committedIds);
+      let anyFailed = false;
+      const results = await Promise.all(readItems.map(async ({ threadId, replyId }) => {
+        const qs = new URLSearchParams({ thread: threadId, action: "done" });
+        if (replyId) qs.set("reply", replyId);
+        try {
+          const r = await fetch(`${BASE}read-hold?${qs}`, { cache: "no-store", keepalive: true });
+          if (!r.ok) return { threadId, ok: false };
+          const j = await r.json();
+          return { threadId, ok: Boolean(j?.ok && j.thread), thread: j?.thread || null };
+        } catch {
+          return { threadId, ok: false };
+        }
+      }));
+      if (disposed) return;
+      for (const res of results) {
+        if (res.ok && res.thread && settleData?.threads) {
+          settleData.threads[res.threadId] = res.thread;
+        } else {
+          anyFailed = true;
+        }
+      }
+      render();
+      restoreSidebarScrollAnchor(anchor);
+      if (anyFailed) {
+        showPendingBatchError("Couldn't save done & read — retrying status");
+        fetchSettle();
+      }
+    }
+
+    // 2. Commit queued Safe-to-settle items -> re-validate eligibility & group gate, re-find DOM row, click native Settle
+    if (settleItems.length) {
+      let skipped = 0;
+      for (const item of settleItems) {
+        const live = settleData?.threads?.[item.threadId];
+        if (!isThreadSettleEligible(item.threadId, live)) { skipped++; continue; }
+        if (live?.replyId && item.replyId && live.replyId !== item.replyId) { skipped++; continue; }
+        const li = findLiveLiByThreadId(item.threadId);
+        const nativeSettle = li?.querySelector?.('button[aria-label="Settle thread"]');
+        if (nativeSettle && !nativeSettle.disabled) {
+          nativeSettle.click();
+        } else {
+          skipped++;
+        }
+      }
+      render();
+      if (skipped === settleItems.length) {
+        showPendingBatchError("Couldn't settle — row unavailable or protected");
+      }
+    }
+  }
+
+  listen(W, "pagehide", guarded("read-batch-pagehide", () => {
+    if (pendingReadDone.size > 0) flushPendingReadDone({ keepalive: true });
+  }));
 
   function showSettleTip(anchorEl, info, threadId = null, li = null) {
     if (!anchorEl || !info || !info.state || info.state === "none") return hideSettleTip();
@@ -8540,18 +9050,17 @@
     const topics = info.state === "needs" && Array.isArray(info.topics) ? info.topics.slice(0, 5) : [];
     const tipGlyph = makeSettleGlyph(info);
     let actBtn = null;
-    if (threadId && (info.state === "read" || info.state === "settle")) {
-      const mode = info.state === "read" ? "done" : "keep";
+    if (threadId && info.state === "settle") {
       actBtn = h("button", {
         type: "button",
         class: "t3x-st-act",
-        "data-act": mode,
-        text: mode === "done" ? "✓ Done & settle" : "Keep to read",
-        title: mode === "done" ? "Mark finished reading and settle thread" : "Protect from auto-settling until you finish reading",
+        "data-act": "keep",
+        text: "Keep to read",
+        title: "Protect from auto-settling until you finish reading",
         onclick: guarded("settle-tip-act", (e) => {
           e.preventDefault();
           e.stopPropagation();
-          applyReadHold(threadId, mode, info.replyId || null, li);
+          applyReadHold(threadId, "keep", info.replyId || null, li);
         }),
       });
     }
@@ -8588,47 +9097,38 @@
   function applyReadHold(threadId, action, replyId, li) {
     if (disposed || !threadId || !action) return;
     hideSettleTip();
-    // Optimistic update so the row reacts instantaneously
-    if (settleData?.threads?.[threadId]) {
-      const cur = settleData.threads[threadId];
-      if (action === "keep") {
-        settleData.threads[threadId] = {
-          ...cur,
-          state: "read",
-          holdMode: "keep",
-          autoSettleAllowed: false,
-          reason: "Protected by you — stays until done",
-        };
-      } else if (action === "done") {
-        settleData.threads[threadId] = {
-          ...cur,
-          state: "settle",
-          unread: false,
-          holdMode: "done",
-          autoSettleAllowed: !cur.pinned,
-          reason: cur.pinned ? "Done & opened · pinned (won't auto-settle)" : "Marked done reading · ready to settle",
-        };
-      }
+    const prev = settleData?.threads?.[threadId] ? { ...settleData.threads[threadId] } : null;
+    if (action === "keep" && prev) {
+      settleData.threads[threadId] = {
+        ...prev,
+        state: "read",
+        holdMode: "keep",
+        autoSettleAllowed: false,
+        reason: "Protected by you — stays until done",
+      };
       render();
     }
     const qs = new URLSearchParams({ thread: threadId, action });
     if (replyId) qs.set("reply", replyId);
-    fetch(`${BASE}read-hold?${qs}`, { cache: "no-store" })
+    fetch(`${BASE}read-hold?${qs}`, { cache: "no-store", keepalive: true })
       .then((r) => (r.ok ? r.json() : null))
       .then(guarded("read-hold", (j) => {
         if (disposed) return;
         if (j?.ok && j.thread && settleData?.threads) {
           settleData.threads[threadId] = j.thread;
           render();
+        } else if (prev && settleData?.threads) {
+          settleData.threads[threadId] = prev;
+          render();
+          showPendingBatchError("Couldn't save reading status");
         }
-        // When Andy clicks "Done reading", also click T3's own native Settle button on that row so it settles cleanly in 1 click
-        if (action === "done" && li?.isConnected) {
-          const nativeSettle = li.querySelector('button[aria-label="Settle thread"]');
-          if (nativeSettle && !nativeSettle.disabled) {
-            nativeSettle.click();
-          }
+      }), () => {
+        if (!disposed && prev && settleData?.threads) {
+          settleData.threads[threadId] = prev;
+          render();
+          showPendingBatchError("Couldn't save reading status");
         }
-      }), () => {});
+      });
   }
 
   function hasNativeWorkingIcon(row) {
@@ -8645,12 +9145,15 @@
     li.removeAttribute("data-t3x-settle");
     li.removeAttribute("data-t3x-settle-card");
     li.removeAttribute("data-t3x-settle-rail-only");
+    li.removeAttribute("data-t3x-read-pending");
+    li.removeAttribute("data-t3x-settle-pending");
     li.style.removeProperty("--t3x-settle-base");
     li.style.removeProperty("--t3x-settle-pb");
     li.style.removeProperty("--t3x-settle-x");
     li.style.removeProperty("--t3x-settle-r");
     li.style.removeProperty("--t3x-settle-hover-r");
     li.style.removeProperty("--t3x-settle-top");
+    li.style.removeProperty("--t3x-st-slot-min");
     if (settleTipOwner && (settleTipOwner === entry?.pill || settleTipOwner === entry?.lane)) hideSettleTip();
     settleNodes.delete(li);
   }
@@ -8703,19 +9206,38 @@
           continue;
         }
 
+        const wantsButton = info.state === "read" || info.state === "settle";
         let entry = settleNodes.get(li);
-        if (!entry || !entry.lane) {
+        if (!entry || !entry.lane || entry.isButton !== wantsButton) {
+          if (entry?.lane) {
+            if (settleTipOwner && (settleTipOwner === entry.pill || settleTipOwner === entry.lane)) hideSettleTip();
+            entry.lane.remove();
+          }
           const pillId = `t3x-st-${++settleSeq}`;
-          const pill = h("span", { class: "t3x-st-pill", id: pillId, role: "img" });
+          const pill = wantsButton
+            ? h("button", { type: "button", class: "t3x-st-pill", id: pillId })
+            : h("span", { class: "t3x-st-pill", id: pillId, role: "img" });
           const lane = h("span", { [OWN]: "settle-lane" }, pill);
 
           pill.addEventListener("mouseenter", guarded("settle-hover", () => {
             cancelSettleTipHide();
+            cancelSettleTipShow();
             const cur = settleNodes.get(li);
             const curInfo = cur && settleData?.threads?.[cur.threadId];
-            if (curInfo) showSettleTip(pill, curInfo, cur.threadId, li);
+            if (!curInfo) return;
+            if (curInfo.state === "read") {
+              settleTipShowTimer = later(500, () => {
+                settleTipShowTimer = 0;
+                const live = settleNodes.get(li);
+                const liveInfo = live && settleData?.threads?.[live.threadId];
+                if (liveInfo && pill.isConnected) showSettleTip(pill, liveInfo, live.threadId, li);
+              });
+            } else {
+              showSettleTip(pill, curInfo, cur.threadId, li);
+            }
           }));
           pill.addEventListener("mouseleave", guarded("settle-leave", () => {
+            cancelSettleTipShow();
             if (settleTipOwner === pill) scheduleSettleTipHide();
           }));
           pill.addEventListener("click", guarded("settle-pill-click", (e) => {
@@ -8724,6 +9246,18 @@
             hideSettleTip();
             const cur = settleNodes.get(li);
             const curInfo = cur && settleData?.threads?.[cur.threadId];
+            if (cur && curInfo?.state === "read") {
+              togglePendingReadDone(cur.threadId, curInfo);
+              return;
+            }
+            if (cur && curInfo?.state === "settle") {
+              if (isThreadSettleEligible(cur.threadId, curInfo) || pendingBulkSettle.has(cur.threadId)) {
+                togglePendingSettle(cur.threadId, curInfo);
+              } else {
+                showSettleTip(pill, curInfo, cur.threadId, li);
+              }
+              return;
+            }
             if (cur && curInfo?.state === "needs") {
               pendingNeedsScroll = {
                 env: lastState?.localEnvironmentId || null,
@@ -8741,42 +9275,79 @@
             }
             if (curInfo?.state === "needs") later(120, tryScrollToNeedsRow);
           }));
-          entry = { lane, pill, threadId, sig: "" };
+          entry = { lane, pill, threadId, sig: "", isButton: wantsButton };
           settleNodes.set(li, entry);
         }
         entry.threadId = threadId;
         if (entry.lane.parentElement !== li) li.append(entry.lane);
 
+        const isReadPending = info.state === "read" && pendingReadDone.has(threadId);
+        const isSettlePending = info.state === "settle" && pendingBulkSettle.has(threadId);
+        const settleEligible = info.state === "settle" && isThreadSettleEligible(threadId, info);
+        li.toggleAttribute("data-t3x-read-pending", isReadPending);
+        if (isReadPending) li.setAttribute("data-t3x-read-pending", "1");
+        li.toggleAttribute("data-t3x-settle-pending", isSettlePending);
+        if (isSettlePending) li.setAttribute("data-t3x-settle-pending", "1");
+
         const labelText = settleStateLabel(info);
         const countStr = info.state === "needs" ? String(info.n || 1) : "";
-        const sig = `${info.state}|${info.workingKind || ""}|${countStr}|${labelText}|${info.reason || ""}`;
-        if (entry.sig !== sig) {
-          entry.sig = sig;
+        const sigKey = `${info.state}|${info.workingKind || ""}|${countStr}|${labelText}|${info.reason || ""}|${isReadPending ? 1 : 0}|${isSettlePending ? 1 : 0}|${settleEligible ? 1 : 0}|${info.groupBlocked ? 1 : 0}`;
+        if (entry.sig !== sigKey) {
+          entry.sig = sigKey;
           entry.pill.className = `t3x-st-pill t3x-st-${info.state}`;
           if (info.state === "needs") {
             entry.pill.replaceChildren(D.createTextNode(countStr));
+            entry.pill.setAttribute("aria-label", `${labelText}${info.reason ? `: ${info.reason}` : ""}`);
+          } else if (info.state === "read") {
+            entry.pill.replaceChildren(makeBookSvg("t3x-ic-book"), makeCheckSvg("t3x-ic-check"), makeUndoSvg("t3x-ic-undo"));
+            entry.pill.setAttribute("aria-pressed", isReadPending ? "true" : "false");
+            entry.pill.removeAttribute("aria-disabled");
+            entry.pill.setAttribute("aria-label", isReadPending
+              ? "Read first: pending done & read (click to undo)"
+              : `Read first: click to mark done & read${info.reason ? ` (${info.reason})` : ""}`);
+          } else if (info.state === "settle") {
+            if (settleEligible) {
+              entry.pill.replaceChildren(makeCheckSvg("t3x-ic-check"), makeUndoSvg("t3x-ic-undo"));
+              entry.pill.setAttribute("aria-pressed", isSettlePending ? "true" : "false");
+              entry.pill.removeAttribute("aria-disabled");
+              entry.pill.setAttribute("aria-label", isSettlePending
+                ? "Safe to settle: settling in 5s (click to undo)"
+                : "Safe to settle: click to settle (5s Undo)");
+            } else {
+              const glyph = makeSettleGlyph(info);
+              entry.pill.replaceChildren(...(glyph ? [glyph] : []));
+              entry.pill.removeAttribute("aria-pressed");
+              entry.pill.setAttribute("aria-disabled", "true");
+              entry.pill.setAttribute("aria-label", `${labelText}${info.reason ? `: ${info.reason}` : ""}`);
+            }
           } else {
             const glyph = makeSettleGlyph(info);
             entry.pill.replaceChildren(...(glyph ? [glyph] : []));
+            entry.pill.setAttribute("aria-label", `${labelText}${info.reason ? `: ${info.reason}` : ""}`);
           }
-          entry.pill.setAttribute("aria-label", `${labelText}${info.reason ? `: ${info.reason}` : ""}`);
         }
-        placed.push({ li, row });
+        placed.push({ li, row, stationary: wantsButton });
         keep.add(li);
       }
 
       const posWrites = [];
-      for (const { li, row } of placed) {
-        const pos = measureRightGlyphPos(li, row);
-        if (pos) posWrites.push([li, pos]);
+      for (const { li, row, stationary } of placed) {
+        const pos = measureRightGlyphPos(li, row, stationary);
+        if (pos) posWrites.push([li, pos, stationary]);
       }
-      for (const [li, pos] of posWrites) {
+      for (const [li, pos, stationary] of posWrites) {
         const rPx = `${pos.restRight}px`;
         const hrPx = `${pos.hoverRight}px`;
         const tPx = `${pos.top}px`;
         if (li.style.getPropertyValue("--t3x-settle-r") !== rPx) li.style.setProperty("--t3x-settle-r", rPx);
         if (li.style.getPropertyValue("--t3x-settle-hover-r") !== hrPx) li.style.setProperty("--t3x-settle-hover-r", hrPx);
         if (li.style.getPropertyValue("--t3x-settle-top") !== tPx) li.style.setProperty("--t3x-settle-top", tPx);
+        if (stationary && pos.slotMin > 0) {
+          const minPx = `${pos.slotMin}px`;
+          if (li.style.getPropertyValue("--t3x-st-slot-min") !== minPx) li.style.setProperty("--t3x-st-slot-min", minPx);
+        } else if (li.style.getPropertyValue("--t3x-st-slot-min")) {
+          li.style.removeProperty("--t3x-st-slot-min");
+        }
       }
     }
 
@@ -12598,6 +13169,14 @@
     needsTipOwner = null;
     if (settleTipEl) { settleTipEl.remove(); settleTipEl = null; }
     settleTipOwner = null;
+    settleTipShowTimer = 0;
+    pendingReadDone.clear();
+    pendingBulkSettle.clear();
+    pendingBatchTimer = 0;
+    pendingBatchTick = 0;
+    pendingBatchDeadline = 0;
+    pendingErrTimer = 0;
+    if (pendingBatchToast) { pendingBatchToast.remove(); pendingBatchToast = null; }
     if (typeof clearNeedsRow === "function") for (const [li, entry] of [...needsNodes.entries()]) clearNeedsRow(li, entry);
     else needsNodes.clear();
     if (typeof clearSettleRow === "function") for (const [li, entry] of [...settleNodes.entries()]) clearSettleRow(li, entry);

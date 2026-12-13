@@ -153,8 +153,10 @@ test("4-state settle lane: pills, Keep/Done hover actions, Needs you precedence,
           rowHeight: Math.round(row.getBoundingClientRect().height),
           railWidth: parseFloat(rail.width) || 0,
           railContent: rail.content,
+          pillTag: pill?.tagName || null,
           pillAria: pill?.getAttribute("aria-label") || null,
           hasSvg: Boolean(pill?.querySelector("svg")),
+          bookPathCount: pill?.querySelector(".t3x-ic-book")?.querySelectorAll("path, rect").length || 0,
           svgPathCount: pill?.querySelectorAll("path, rect").length || 0,
         };
       };
@@ -171,12 +173,14 @@ test("4-state settle lane: pills, Keep/Done hover actions, Needs you precedence,
     assert.equal(snap.needs.needsText, "2", "D1 compact Needs badge shows count only");
     assert.equal(snap.needs.settle, null, "No double indicator on Needs you row");
     assert.equal(snap.read.settle, "read");
+    assert.equal(snap.read.pillTag, "BUTTON", "Read first renders a real focusable <button>");
     assert.equal(snap.read.hasSvg, true, "Read first renders little open-book SVG even when unread");
-    assert.equal(snap.read.svgPathCount, 2, "Open book SVG has 2 paths");
+    assert.equal(snap.read.bookPathCount, 2, "Open book SVG has 2 paths");
     assert.ok(snap.read.pillAria?.startsWith("Read first"), `aria-label: ${snap.read.pillAria}`);
     assert.equal(snap.hold.settle, "hold");
     assert.equal(snap.hold.hasSvg, true, "Don't settle renders pause SVG");
     assert.equal(snap.settle.settle, "settle");
+    assert.equal(snap.settle.pillTag, "BUTTON", "Safe to settle renders a real focusable <button>");
     assert.equal(snap.settle.hasSvg, true, "Can settle renders checkmark SVG");
     assert.equal(snap.working.settle, null, "Working shelf excluded");
     assert.equal(snap.settled.settle, null, "Settled shelf excluded");
@@ -204,17 +208,37 @@ test("4-state settle lane: pills, Keep/Done hover actions, Needs you precedence,
     assert.equal(holdRequests[0].tid, "t-settle");
     assert.equal(holdRequests[0].act, "keep");
 
-    // 3. Hover Read first glyph -> opens interactive tooltip with "✓ Done & settle"; click records /read-hold?action=done AND clicks native Settle
-    await ev(`document.querySelector('[data-thread-item="env:t-read"] .t3x-st-pill').dispatchEvent(new MouseEvent('mouseenter', { bubbles: false })); 1`);
+    // 3. One-click stationary Read first book -> pending Undo batch -> after batch commits /read-hold?action=done
+    //    and moves to Safe to settle WITHOUT clicking native Settle; then clicking Safe to settle ✓ settles after Undo!
+    await ev(`window.__T3X_BATCH_MS__ = 180; document.querySelector('[data-thread-item="env:t-read"] button.t3x-st-read').click(); 1`);
     await new Promise((r) => setTimeout(r, 40));
-    const doneActText = await ev(`document.querySelector('.t3x-needs-tip .t3x-st-act')?.textContent || null`);
-    assert.equal(doneActText, "✓ Done & settle");
-    await ev(`document.querySelector('.t3x-needs-tip .t3x-st-act').click(); 1`);
-    await new Promise((r) => setTimeout(r, 150));
-    const settledClicks = await ev(`window.__SETTLED_CLICKS`);
-    assert.deepEqual(settledClicks, ["t-read"]);
+    const pendingSnap = await ev(`({
+      pending: document.querySelector('[data-thread-item="env:t-read"]').getAttribute("data-t3x-read-pending"),
+      toast: document.querySelector('[data-t3x="read-toast"]')?.textContent || null,
+      settledNow: window.__SETTLED_CLICKS.length,
+    })`);
+    assert.equal(pendingSnap.pending, "1", "Clicking book marks row pending in place");
+    assert.ok(pendingSnap.toast?.includes("1 marked done"), `toast text: ${pendingSnap.toast}`);
+    assert.equal(pendingSnap.settledNow, 0, "Does not prematurely settle during Undo window");
+    // Second click cancels pending cleanly (zero HTTP request sent!)
+    await ev(`document.querySelector('[data-thread-item="env:t-read"] button.t3x-st-read').click(); 1`);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(await ev(`document.querySelector('[data-thread-item="env:t-read"]').getAttribute("data-t3x-read-pending")`), null);
+    assert.equal(holdRequests.length, 1, "Canceling pending sends zero /read-hold request");
+    // Click again and let batch timer commit -> moves t-read to Safe to settle (still no native Settle click!)
+    await ev(`document.querySelector('[data-thread-item="env:t-read"] button.t3x-st-read').click(); 1`);
+    await new Promise((r) => setTimeout(r, 320));
+    assert.equal(holdRequests.length, 2);
     assert.equal(holdRequests[1].tid, "t-read");
     assert.equal(holdRequests[1].act, "done");
+    assert.equal(await ev(`document.querySelector('[data-thread-item="env:t-read"]').getAttribute("data-t3x-settle")`), "settle");
+    assert.deepEqual(await ev(`window.__SETTLED_CLICKS`), [], "Book click moves to Safe to settle without auto-settling");
+    // Now click the Safe to settle ✓ button on t-read -> after Undo batch, clicks native Settle!
+    await ev(`document.querySelector('[data-thread-item="env:t-read"] button.t3x-st-settle').click(); 1`);
+    await new Promise((r) => setTimeout(r, 320));
+    assert.deepEqual(await ev(`window.__SETTLED_CLICKS`), ["t-read"]);
+    // Restore t-read to read for the 3-theme AA contrast check below
+    await ev(`document.querySelector('[data-thread-item="env:t-settle"] button.t3x-st-read') ? 1 : 0`);
 
     // 4. Verify WCAG AA contrast >= 4.5:1 across Stock Dark, Stock Light, and Orange Dusk!
     const themes = [

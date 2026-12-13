@@ -298,5 +298,67 @@ test("applyGroupSettleGate blocks auto-settling any member of a T3 thread group 
   const gatedRunningSub = applyGroupSettleGate(prelimRunningSub, factsRunningSub);
   assert.equal(gatedRunningSub.t5.autoSettleAllowed, false, "ready member blocked while grouped subagent is running");
   assert.equal(gatedRunningSub.t5.groupBlocked, true);
+  assert.equal(gatedRunningSub.t5.groupBlockingCount, 1);
   assert.equal(gatedRunningSub.t6.autoSettleAllowed, false);
+});
+
+test("footer-less replies honor exact-replyId Done & Keep holds and reject stale or null replyIds", () => {
+  const tReply = 1_700_000_000_000;
+  const footerless = {
+    pinned: false,
+    snoozed: false,
+    settled: false,
+    settledOverride: null,
+    autoSettleDisabled: false,
+    activeRun: false,
+    activeChildRun: false,
+    pendingRequestCount: 0,
+    latestRunStatus: "completed",
+    lastMsgRole: "assistant",
+    lastReplyId: "reply-1",
+    lastReplyAtMs: tReply,
+    lastHumanVisitAtMs: tReply - 10_000,
+    keepOpenAsked: false,
+    footer: { format: null, verdict: null, reason: null, needsItems: [], needsCount: 0 },
+  };
+
+  // Unread footer-less with no hold -> Read first
+  assert.equal(classifyThreadState(footerless, null).state, "read");
+
+  // Exact matching replyId Done hold -> transitions cleanly to Safe to settle!
+  const doneExact = classifyThreadState(footerless, { mode: "done", replyId: "reply-1", at: tReply + 5_000 });
+  assert.equal(doneExact.state, "settle");
+  assert.equal(doneExact.unread, false);
+  assert.equal(doneExact.holdMode, "done");
+  assert.equal(doneExact.autoSettleAllowed, true);
+
+  // Opened footer-less with exact matching Done hold -> also Safe to settle (not hold!)
+  const doneOpened = classifyThreadState(
+    { ...footerless, lastHumanVisitAtMs: tReply + 10_000 },
+    { mode: "done", replyId: "reply-1", at: tReply + 12_000 },
+  );
+  assert.equal(doneOpened.state, "settle");
+  assert.equal(doneOpened.autoSettleAllowed, true);
+
+  // Stale replyId (newer reply arrived) -> fails closed back to Read first!
+  const staleDone = classifyThreadState(
+    { ...footerless, lastReplyId: "reply-2" },
+    { mode: "done", replyId: "reply-1", at: tReply + 5_000 },
+  );
+  assert.equal(staleDone.state, "read");
+  assert.equal(staleDone.autoSettleAllowed, false);
+
+  // Missing/null replyId on hold -> rejected for footer-less replies!
+  const nullIdDone = classifyThreadState(footerless, { mode: "done", replyId: null, at: tReply + 5_000 });
+  assert.equal(nullIdDone.state, "read");
+  assert.equal(nullIdDone.autoSettleAllowed, false);
+
+  // Explicit Keep on footer-less opened reply -> Read first (protected!)
+  const keptOpened = classifyThreadState(
+    { ...footerless, lastHumanVisitAtMs: tReply + 10_000 },
+    { mode: "keep", replyId: "reply-1", at: tReply + 12_000 },
+  );
+  assert.equal(keptOpened.state, "read");
+  assert.equal(keptOpened.holdMode, "keep");
+  assert.equal(keptOpened.autoSettleAllowed, false);
 });
