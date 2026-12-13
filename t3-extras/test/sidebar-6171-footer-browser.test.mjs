@@ -32,7 +32,6 @@ const page = (js, css) => `<!doctype html><html><head><meta charset="utf-8"><sty
   .ms-auto{margin-inline-start:auto;}
   .ml-auto{margin-left:auto;}
   .drag-region{-webkit-app-region:drag;}
-  .drag-region button{-webkit-app-region:no-drag;}
   [data-slot=sidebar-footer]{width:240px;min-height:40px;}
 }
 </style><style id="t3x-css">${css}</style></head><body>
@@ -83,7 +82,7 @@ test('Nightly 6171 wrapped sidebar footer mounts ✦ on the bottom-left before m
     proc.kill('SIGKILL');
     server.closeAllConnections();
     await new Promise(r => server.close(r));
-    await Promise.race([exited, new Promise(r => setTimeout(r, 3000))]);
+    await Promise.race([exited, new Promise(r => setTimeout(r, 3000).unref())]);
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
@@ -148,27 +147,53 @@ test('Nightly 6171 wrapped sidebar footer mounts ✦ on the bottom-left before m
   assert.equal(state.appRegion, 'no-drag');
   assert.deepEqual(state.check, { result: 'ok', seen: 1, matched: 1 });
 
-  // Clicking ✦ opens the customization panel.
-  await ev(`document.querySelector('.t3x-star').click(); 1`);
+  // Exercise real hit-testing instead of calling the click handler directly.
+  const point = await ev(`(() => {
+    const r = document.querySelector('.t3x-star').getBoundingClientRect();
+    return {x: r.left + r.width/2, y: r.top + r.height/2};
+  })()`);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await send('Input.dispatchMouseEvent', {type, ...point, button: 'left', clickCount: 1});
+  }
   const opened = await until(`Boolean(document.querySelector('.t3x-pop')) && document.querySelector('.t3x-star').getAttribute('aria-expanded') === 'true'`);
   assert.equal(opened, true);
 
-  // Close panel and verify re-anchoring if an ms-auto item appears ahead of panel-li later.
-  await ev(`document.querySelector('.t3x-star').click(); 1`);
-  const reanchored = await ev(`(() => {
-    const ul = document.querySelector('[data-slot="sidebar-footer"] ul[data-slot="sidebar-menu"]');
-    const panelLi = ul.querySelector('[data-t3x="panel-li"]');
-    const upd = ul.querySelector('[data-sidebar-update]');
-    ul.append(panelLi); // simulate panel ending up after ms-auto
-    const f = window.__T3X_CHECK_TEST__.features.panel;
-    f.update(f.node);
-    return [...ul.children].indexOf(panelLi) < [...ul.children].indexOf(upd);
+  // Replace the native update item before ✦. Let the ordinary observer correct the order.
+  await ev(`document.querySelector('.t3x-star').click(); document.activeElement.blur(); 1`);
+  await ev(`(() => {
+    const li = document.querySelector('.t3x-star-li');
+    li.before(document.querySelector('[data-sidebar-update]'));
+    return 1;
   })()`);
-  assert.equal(reanchored, true);
+  await until(`Boolean(document.querySelector('.t3x-star-li + .ms-auto'))`);
+
+  // A redraw can remove just our item. Recover without a click or a full-page reload.
+  await ev(`document.querySelector('.t3x-star-li').remove(); 1`);
+  await until(`Boolean(document.querySelector('.t3x-star-li + .ms-auto'))`);
+
+  // Extra wrappers and T3's alternate attributes, with a decoy menu outside the footer.
+  await ev(`(() => {
+    document.querySelector('#rows').setAttribute('data-sidebar', 'menu');
+    document.querySelector('[data-sidebar="footer"]').outerHTML =
+      '<div data-sidebar="footer"><div><div><ul data-sidebar="menu">' +
+      '<li><button>Settings</button></li><li data-sidebar-update><button>Update</button></li>' +
+      '</ul></div></div></div>';
+    return 1;
+  })()`);
+  await until(`Boolean(document.querySelector('[data-sidebar="footer"] .t3x-star-li + [data-sidebar-update]'))`);
+  assert.equal(await ev(`document.querySelectorAll('.t3x-star').length`), 1);
+
+  // Two visible menus are ambiguous. Once the extra one disappears, remount.
+  await ev(`document.querySelector('[data-sidebar="footer"]').insertAdjacentHTML('beforeend', '<ul id="second" data-sidebar="menu"></ul>'); 1`);
+  await until(`!document.querySelector('.t3x-star')`);
+  await ev(`document.querySelector('#second').remove(); 1`);
+  await until(`Boolean(document.querySelector('[data-sidebar="footer"] .t3x-star'))`);
 
   // Backward compatibility: legacy direct-child footer with ml-auto still mounts and places ✦ before ml-auto.
   await ev(`(() => {
-    const footer = document.querySelector('[data-slot="sidebar-footer"]');
+    const footer = document.querySelector('[data-sidebar="footer"]');
+    footer.removeAttribute('data-sidebar');
+    footer.setAttribute('data-slot', 'sidebar-footer');
     footer.innerHTML = '<ul data-slot="sidebar-menu">' +
       '<li data-slot="sidebar-menu-item"><button type="button" aria-label="Settings">S</button></li>' +
       '<li data-slot="sidebar-menu-item" class="ml-auto"><button type="button" aria-label="Update">U</button></li>' +

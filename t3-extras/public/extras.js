@@ -7427,12 +7427,14 @@
   }
 
   // ✦ panel button in the sidebar footer row (always on: it is the off switch for everything else).
-  const isFooterRightItem = (li) => !li.hasAttribute(OWN) && (li.classList.contains("ml-auto") || li.classList.contains("ms-auto"));
+  // T3 marks the footer and menu two ways. Let it add wrappers (e.g. 6171's drag region)
+  // but still require one visible native menu, never a list elsewhere in the sidebar.
+  const FOOTER_MENU = ':is([data-slot="sidebar-footer"], [data-sidebar="footer"]) ul:is([data-slot="sidebar-menu"], [data-sidebar="menu"])';
+  const isFooterRightItem = (li) => !li.hasAttribute(OWN) && li.matches("[data-sidebar-update], .ml-auto, .ms-auto");
   features.panel = {
     on: () => true,
     node: null,
-    // Nightly 6171 wrapped ul[data-slot="sidebar-menu"] in a div.drag-region inside sidebar-footer.
-    find: () => single('[data-slot="sidebar-footer"] ul[data-slot="sidebar-menu"]'),
+    find: () => single(FOOTER_MENU),
     build() {
       const btn = h("button", { type: "button", class: "t3x-star", "aria-label": "Add-ons (switch each one on or off)", title: "Add-ons", "aria-haspopup": "dialog", "aria-expanded": "false", onclick: (e) => openPanel(e.currentTarget) }, "✦");
       return h("li", { [OWN]: "panel-li", class: "t3x-star-li" }, btn);
@@ -12950,7 +12952,12 @@
         continue;
       }
       const nodes = [...r.addedNodes, ...r.removedNodes];
-      if (nodes.length && nodes.every(isOwned)) continue; // our own insert/remove
+      // A native redraw can remove just ✦. Restore it through the usual throttled,
+      // bounded mount pass. Ignore our own moves when the button is still attached.
+      if (nodes.length && nodes.every(isOwned)) {
+        const panel = features.panel.node;
+        if (!panel || panel.isConnected || !nodes.includes(panel)) continue;
+      }
       shouldSchedule = true;
       if (!footerDirty) {
         const targetEl = r.target.nodeType === 1 ? r.target : r.target.parentElement;

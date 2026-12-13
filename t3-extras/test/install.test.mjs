@@ -13,8 +13,8 @@ const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-extras-install-"));
 process.on("exit", () => fs.rmSync(scratch, { recursive: true, force: true }));
 
-function run(root, extra = {}) {
-  return spawnSync("/bin/bash", [path.join(src, "install.sh")], {
+function run(root, extra = {}, checkout = src) {
+  return spawnSync("/bin/bash", [path.join(checkout, "install.sh")], {
     encoding: "utf8",
     timeout: 60000,
     env: { ...process.env, HOME: root, T3X_EXTRAS_INSTALL_ROOT: root, T3X_NODE: process.execPath, ...extra },
@@ -76,6 +76,24 @@ test("refuses to silently downgrade a newer fonts.json listVersion unless T3X_AL
   const forced = run(root, { T3X_ALLOW_DOWNGRADE: "1" });
   assert.equal(forced.status, 0, forced.stderr);
   assert.equal(JSON.parse(fs.readFileSync(path.join(home, "fonts.json"), "utf8")).listVersion, manifest.listVersion);
+});
+
+test("refuses the pre-6171 footer lookup before replacing a working signed bundle", () => {
+  const root = fs.mkdtempSync(path.join(scratch, "footer-"));
+  const first = run(root);
+  assert.equal(first.status, 0, first.stderr);
+  const live = path.join(root, ".local/share/t3-extras/public");
+  const bundle = () => ["extras.js", "extras.css", "extras.sig"].map(name => fs.readFileSync(path.join(live, name)));
+  const before = bundle();
+  const stale = path.join(root, "stale");
+  fs.cpSync(src, stale, { recursive: true, filter: file => !["test", "tools"].includes(path.basename(file)) });
+  const file = path.join(stale, "public/extras.js");
+  const old = `find: () => single('[data-slot="sidebar-footer"] > ul[data-slot="sidebar-menu"]')`;
+  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("find: () => single(FOOTER_MENU)", old));
+  const blocked = run(root, {}, stale);
+  assert.notEqual(blocked.status, 0);
+  assert.match(blocked.stderr, /Add-ons button/);
+  assert.deepEqual(bundle(), before);
 });
 
 // Install rehearsal for list 5 (6 Dec 2026): an EMPTY test root and a populated T3X_FONTS_DIR (plain test mode skips

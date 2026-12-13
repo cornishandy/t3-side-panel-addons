@@ -110,6 +110,12 @@ if [[ -z "${T3X_ALLOW_DOWNGRADE:-}" && -d "$HOME_DIR" ]]; then
     const fs = require("node:fs"), path = require("node:path");
     const [homeDir, srcDir] = process.argv.slice(1);
     const reasons = [];
+    // A parallel sidebar change once restored this pre-6171 lookup despite matching
+    // every module and font version. Catch that exact regression before writing files.
+    const js = fs.readFileSync(path.join(srcDir, "public/extras.js"), "utf8");
+    if (js.includes(`[data-slot="sidebar-footer"] > ul[data-slot="sidebar-menu"]`)) {
+      reasons.push("the old direct-child lookup hides the Add-ons button on wrapped sidebar footers");
+    }
     try {
       const live = JSON.parse(fs.readFileSync(path.join(homeDir, "fonts.json"), "utf8"));
       const src = JSON.parse(fs.readFileSync(path.join(srcDir, "fonts.json"), "utf8"));
