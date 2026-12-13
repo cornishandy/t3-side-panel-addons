@@ -452,11 +452,11 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
     const settledAfterBulk = await ev(`window.__SETTLED_CLICKS`);
     assert.deepEqual([...settledAfterBulk].sort(), ["read-2", "read-open", "safe-1"], "Settle 3 settles ONLY the 3 eligible threads (skips pinned & group-blocked!)");
 
-    // 7. Regular Dark, Regular Light, and Orange Dusk AA contrast >= 4.5:1 + distinct magenta-pink Read first hue!
+    // 7. Regular Dark, Regular Light, and Orange Dusk AA contrast >= 4.5:1 + neutral crisp ink/paper Read first (Option A)!
     const themeSpecs = [
-      { name: "regularDark", dark: true, sidebar: "#111111", hdrBg: "#18181b", fg: "#f5f5f5", warn: "#f59e0b", succ: "#10b981", info: "#3b82f6" },
-      { name: "regularLight", dark: false, sidebar: "#fafafa", hdrBg: "#ffffff", fg: "#18181b", warn: "#d97706", succ: "#16a34a", info: "#2563eb" },
-      { name: "orangeDusk", dark: true, sidebar: "#DCA66F", hdrBg: "#D8A26B", fg: "#1F1308", warn: "#521700", succ: "#043A1C", info: "#042F5E" },
+      { name: "regularDark", dark: true, sidebar: "#111111", hdrBg: "#18181b", fg: "#f5f5f5", bg: "#111111", warn: "#f59e0b", succ: "#10b981", info: "#3b82f6" },
+      { name: "regularLight", dark: false, sidebar: "#fafafa", hdrBg: "#ffffff", fg: "#18181b", bg: "#ffffff", warn: "#d97706", succ: "#16a34a", info: "#2563eb" },
+      { name: "orangeDusk", dark: true, sidebar: "#DCA66F", hdrBg: "#D8A26B", fg: "#1F1308", bg: "#EAB984", warn: "#521700", succ: "#043A1C", info: "#042F5E" },
     ];
     for (const th of themeSpecs) {
       const contrast = await ev(`(() => {
@@ -465,6 +465,7 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
         r.style.setProperty("--sidebar", "${th.sidebar}");
         r.style.setProperty("--sidebar-foreground", "${th.fg}");
         r.style.setProperty("--foreground", "${th.fg}");
+        r.style.setProperty("--background", "${th.bg}");
         r.style.setProperty("--warning", "${th.warn}");
         r.style.setProperty("--success", "${th.succ}");
         r.style.setProperty("--info", "${th.info}");
@@ -486,10 +487,13 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
           bulk: { fg: rgb("${th.sidebar}", kcs.color), bg: rgb("${th.sidebar}", kcs.backgroundColor) },
         };
       })()`);
-      assert.ok(cr(contrast.book.fg, contrast.book.bg) >= 4.5, `${th.name} book contrast ${cr(contrast.book.fg, contrast.book.bg).toFixed(2)}`);
+      assert.ok(cr(contrast.book.fg, contrast.book.bg) >= 7.0, `${th.name} Option A book contrast ${cr(contrast.book.fg, contrast.book.bg).toFixed(2)}`);
       assert.ok(cr(contrast.hdr.fg, contrast.hdr.bg) >= 4.5, `${th.name} header pill contrast ${cr(contrast.hdr.fg, contrast.hdr.bg).toFixed(2)}`);
       assert.ok(cr(contrast.bulk.fg, contrast.bulk.bg) >= 4.5, `${th.name} Settle N pill contrast ${cr(contrast.bulk.fg, contrast.bulk.bg).toFixed(2)}`);
-      assert.ok(contrast.book.bg[0] > contrast.book.bg[2] + 40, `${th.name} Read-first book must be vivid magenta-pink (not blue/purple), got rgb(${contrast.book.bg})`);
+      if (th.name !== "orangeDusk") {
+        const spread = Math.max(...contrast.book.bg) - Math.min(...contrast.book.bg);
+        assert.ok(spread <= 20, `${th.name} Read-first book must be neutral ink/paper (zero hue clash), got rgb(${contrast.book.bg})`);
+      }
     }
   } finally {
     clearTimeout(timer);

@@ -85,8 +85,8 @@
 }
 .t3x-read-hdr svg { width: 13px; height: 13px; flex: none; }
 .t3x-read-hdr[data-t3x-hdr-mode="read"] {
-  background: #c81e6a;
-  color: #ffffff;
+  background: var(--foreground, #18181b);
+  color: var(--background, #ffffff);
 }
 .t3x-read-hdr[data-t3x-hdr-mode="read"]:hover {
   background: color-mix(in oklab, var(--success, #15803d) 65%, #042814);
@@ -1214,7 +1214,7 @@ html[data-t3x-working] .t3x-fit-more-btn[data-t3x-fit-toggle="snoozed"] {
 :root {
   --t3x-rg-needs: #dc2626;
   --t3x-rg-dont: var(--warning, #d97706);
-  --t3x-rg-read: #db2777;
+  --t3x-rg-read: var(--sidebar-foreground, #27272a);
   --t3x-rg-safe: var(--success, #16a34a);
   --t3x-rg-other: var(--sidebar-foreground, currentColor);
   --t3x-rg-band: 13%;
@@ -1245,7 +1245,7 @@ html[data-t3x-compact]:not([data-t3x-gaps]) ul[data-t3x-rg-list] > li[data-threa
 }
 .t3x-rg-hdr[data-t3x-rg-sec="needs-input"] { --t3x-rg-c: var(--t3x-rg-needs); --t3x-rg-ink: color-mix(in oklab, var(--t3x-rg-needs) 38%, var(--sidebar-foreground, var(--foreground))); }
 .t3x-rg-hdr[data-t3x-rg-sec="dont-settle"] { --t3x-rg-c: var(--t3x-rg-dont); --t3x-rg-ink: color-mix(in oklab, var(--warning, #b45309) 40%, var(--sidebar-foreground, var(--foreground))); }
-.t3x-rg-hdr[data-t3x-rg-sec="read-first"] { --t3x-rg-c: var(--t3x-rg-read); --t3x-rg-ink: color-mix(in oklab, var(--t3x-rg-read) 38%, var(--sidebar-foreground, var(--foreground))); }
+.t3x-rg-hdr[data-t3x-rg-sec="read-first"] { --t3x-rg-c: var(--t3x-rg-read); --t3x-rg-ink: var(--sidebar-foreground, var(--foreground)); --t3x-rg-band: 11%; --t3x-rg-band-hover: 17%; --t3x-rg-line: 46%; }
 .t3x-rg-hdr[data-t3x-rg-sec="safe-to-settle"] {
   --t3x-rg-c: var(--t3x-rg-safe);
   --t3x-rg-ink: color-mix(in oklab, var(--success, #16a34a) 40%, var(--sidebar-foreground, var(--foreground)));
@@ -1778,14 +1778,14 @@ li[data-thread-item]:has(> [data-t3x="burn"]) { position: relative; }
   --t3x-st-needs-rail: #dc2626;
   --t3x-st-hold-rail: var(--warning, #d97706);
   --t3x-st-work-rail: var(--info, #3b82f6);
-  --t3x-st-read-rail: #db2777;
+  --t3x-st-read-rail: color-mix(in oklab, var(--sidebar-foreground, #27272a) 88%, transparent);
   --t3x-st-safe-rail: var(--success, #16a34a);
 }
 :root.dark {
   --t3x-needs-bg: #dc2626;
   --t3x-needs-ink: #fff;
   --t3x-st-needs-rail: #ef4444;
-  --t3x-st-read-rail: #ec4899;
+  --t3x-st-read-rail: color-mix(in oklab, var(--sidebar-foreground, #f4f4f5) 88%, transparent);
 }
 li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle]) { position: relative; }
 li[data-thread-item][data-t3x-needs] { --t3x-st-rail: var(--t3x-st-needs-rail); }
@@ -1989,9 +1989,9 @@ button.t3x-st-pill.t3x-st-read {
   width: 22px;
   height: 22px;
   border-radius: 5px;
-  border: 1px solid #db2777;
-  background: #c81e6a;
-  color: #ffffff;
+  border: 1px solid color-mix(in oklab, var(--sidebar-foreground, #27272a) 22%, transparent);
+  background: var(--sidebar-foreground, #27272a);
+  color: var(--sidebar, #ffffff);
 }
 button.t3x-st-pill.t3x-st-settle {
   width: 22px;
@@ -2041,7 +2041,7 @@ li[data-thread-item]:is([data-t3x-read-pending="1"], [data-t3x-settle-pending="1
   border: 0;
 }
 .t3x-st-read {
-  color: color-mix(in oklab, var(--t3x-rg-read, #db2777) 48%, var(--sidebar-foreground, var(--foreground)));
+  color: var(--sidebar-foreground, var(--foreground));
 }
 .t3x-st-hold {
   color: color-mix(in oklab, var(--warning, #b45309) 46%, var(--sidebar-foreground, var(--foreground)));
@@ -2102,9 +2102,9 @@ li[data-thread-item]:is([data-t3x-read-pending="1"], [data-t3x-settle-pending="1
 }
 .t3x-needs-tip .t3x-st-pill svg { width: 10.5px; height: 10.5px; }
 .t3x-needs-tip .t3x-st-read {
-  background: color-mix(in oklab, var(--t3x-rg-read, #db2777) 18%, var(--popover, transparent));
-  color: color-mix(in oklab, var(--t3x-rg-read, #db2777) 56%, var(--popover-foreground, var(--foreground)));
-  border: 1px solid color-mix(in oklab, var(--t3x-rg-read, #db2777) 42%, transparent);
+  background: color-mix(in oklab, var(--popover-foreground, var(--foreground)) 12%, var(--popover, transparent));
+  color: var(--popover-foreground, var(--foreground));
+  border: 1px solid color-mix(in oklab, var(--popover-foreground, var(--foreground)) 28%, transparent);
 }
 .t3x-needs-tip .t3x-st-hold {
   background: color-mix(in oklab, var(--warning, #d97706) 15%, var(--popover, transparent));
