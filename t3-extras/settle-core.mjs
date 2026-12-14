@@ -16,7 +16,7 @@
 const SAFE_ID_RE = /^[A-Za-z0-9:%._-]{1,200}$/;
 const SAFE_REPLY_ID_RE = /^[A-Za-z0-9:%._-]{1,240}$/;
 
-export const KEEP_OPEN_RE = /\b(?:keep|leave)\s+(?:this\s+|the\s+|it\s+)?(?:thread\s+)?(?:open|unsettled|active)\b|\bdon['’]?t\s+settle\b|\bdo\s+not\s+settle\b|\bnot\s+settle\b/i;
+export const KEEP_OPEN_RE = /\b(?:keep|leave)\s+(?:(?:this|the)\s+thread|this|it)\s+(?:open|unsettled|active)\b|\b(?:don['’]?t|do\s+not)\s+(?:auto[- ]?)?settle\s+(?:(?:this|the)\s+thread|this|it)\b|(?:^|[.!?\n]\s*)(?:please\s+)?(?:(?:don['’]?t|do\s+not)\s+(?:auto[- ]?)?settle|(?:keep|leave)\s+(?:open|unsettled))(?:\s+please)?(?=[.!\n]|$)/i;
 
 function stripInlineMarkup(s) {
   return String(s ?? "")

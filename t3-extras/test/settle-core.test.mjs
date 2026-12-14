@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyGroupSettleGate, parseReplyFooter, classifyThreadState, sanitizeReadHoldInput } from "../settle-core.mjs";
+import { applyGroupSettleGate, KEEP_OPEN_RE, parseReplyFooter, classifyThreadState, sanitizeReadHoldInput } from "../settle-core.mjs";
 import { parseNeedsFooter } from "../needs-core.mjs";
 
 test("parseReplyFooter parses lean 3-line footers for all 3 statuses and Needs you items", () => {
@@ -389,4 +389,34 @@ test("classifyThreadState sets structured holdKind for every Don't settle reason
   assert.equal(classifyThreadState({ ...base, keepOpenAsked: true }).holdKind, "keep-open");
   assert.equal(classifyThreadState({ ...base, autoSettleDisabled: true }).holdKind, "auto-settle-off");
   assert.equal(classifyThreadState({ ...base, footer: { format: "none", verdict: null, reason: null, needsItems: [], needsCount: 0 } }).holdKind, "no-verdict");
+});
+
+test("KEEP_OPEN_RE matches explicit keep-open commands without false-positiving on Don't settle category mentions", () => {
+  for (const yes of [
+    "keep this open",
+    "please keep this thread open",
+    "leave it unsettled",
+    "leave the thread active",
+    "don't settle this",
+    "don't settle this thread",
+    "don't settle it",
+    "do not auto-settle this thread",
+    "please don't settle",
+    "Done for now. Don't settle!",
+    "Keep open.",
+  ]) {
+    assert.equal(KEEP_OPEN_RE.test(yes), true, `should match: ${yes}`);
+  }
+  for (const no of [
+    "if any thread in a group is working, put it in the working category, don't you think? instead of don't settle.",
+    "ugh, why did this thread land in don't settle?",
+    "move it out of don't settle",
+    "don't settle category should be amber",
+    "keep open threads visible at the top",
+    "Don't settle yet",
+    "Don't settle?",
+    "should it not settle automatically?",
+  ]) {
+    assert.equal(KEEP_OPEN_RE.test(no), false, `must not match: ${no}`);
+  }
 });
