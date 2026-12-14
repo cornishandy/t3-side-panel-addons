@@ -29,6 +29,8 @@ test('Actual complete addon teardown removes all role attributes and owned faces
   needsTipEl: null, needsTipOwner: null, needsNodes: new Map(),
   settleTipEl: null, settleTipOwner: null, settleNodes: new Map(),
   teardownVisualization() {}, closePopover() {}, endInspector() {}, closeFontWorkspace() {}, closeFontPreviews() {},
+  pendingReadDone: new Map(), pendingBulkSettle: new Map(), pendingBatchToast: null,
+  lastMsgNodes: new Map(),
   clearResultGroupsDom() {},
   D: { querySelectorAll: () => [], documentElement: { removeAttribute: a => attrs.delete(a) }, fonts: { delete: f => faces.delete(f) } },
  };
