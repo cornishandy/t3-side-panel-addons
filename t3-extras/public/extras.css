@@ -70,7 +70,7 @@
 .t3x-glyph { display: inline-flex; align-items: center; }
 .t3x-chain { color: var(--foreground); }
 /* Keep the thread title clear of the add-ons (T3 reserves 6rem for its own controls). */
-header[data-chat-header]:has([data-t3x="hdr"]) > div:not([data-workspace-titlebar-controls]) {
+header[data-chat-header]:has([data-t3x="hdr"]:not([hidden])) > div:not([data-workspace-titlebar-controls]) {
   padding-right: calc(6rem + var(--t3x-hdr-w, 0px));
 }
 
@@ -551,7 +551,9 @@ html[data-t3x-compact] li[data-thread-item] + li[data-thread-item] {
   background-size: 25% 1px;
   background-position: var(--sidebar-row-content-inset, .5rem) 0;
 }
-html[data-t3x-compact] [data-testid="sidebar-row-card"] {
+/* Compact mode expects the title on the second line. A custom first or last
+ * line needs T3's own layout, including the space reserved for a wrapped title. */
+html[data-t3x-compact] [data-testid="sidebar-row-card"]:where(:not([data-sidebar-row]), :has(> div.relative.z-10 > div:nth-child(2) > span.text-start.text-sm)) {
   --t3x-row-bg: var(--sidebar-row-hover, transparent);
   &.bg-sidebar-row-selected { --t3x-row-bg: var(--sidebar-row-selected, var(--sidebar-row-hover, transparent)); }
   &[aria-current="page"] { --t3x-row-bg: var(--sidebar-row-active, var(--sidebar-row-hover, transparent)); }
@@ -570,7 +572,7 @@ html[data-t3x-compact] [data-testid="sidebar-row-card"] {
   & > div.relative.z-10 > div:first-child > .size-4 { grid-column: 1; margin-top: .125rem; }
   & > div.relative.z-10 > div:first-child > span.flex-1 { display: none; } /* the project name */
   & > div.relative.z-10 > div:nth-child(2) { grid-column: 2; grid-row: 1; margin-top: 0; }
-  & > div.relative.z-10 > div:nth-child(2) > span:is([aria-hidden], .min-w-0.flex-1.text-start) {
+  &:where(:not([data-sidebar-row])) > div.relative.z-10 > div:nth-child(2) > span:is([aria-hidden], .min-w-0.flex-1.text-start) {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: var(--t3x-title-lines, 2);
@@ -713,7 +715,15 @@ html:not([data-t3x-selecting]) ul[data-t3x-settled-folded] > li:has(> button[dat
 html[data-t3x-gaps] li[data-thread-item] + li[data-thread-item] { background: none; }
 html[data-t3x-gaps] li[data-thread-item][data-t3x-gap] { margin-top: .625rem; }
 
-/* ---------- one-row titles ----------
+/* A flex-1 title can still match the keeper's old wrap rule. Restore truncation
+ * only when T3 explicitly selected it on a customizable row. */
+:where(html:not([data-t3-sidebar-mode="native"])) [data-thread-item] [data-sidebar-row] span.min-w-0.flex-1.text-start.truncate {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
+}
+
+/* ---------- one-row titles (legacy rows only) ----------
  * Undo the wrap (the keeper's and compact threads' 2- or 3-line clamp): one line ending in "…".
  * A trailing "(2)" or "(Opus)" is repeated beside a cut title by an owned aria-hidden span. */
 

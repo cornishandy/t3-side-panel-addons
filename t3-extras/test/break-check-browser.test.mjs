@@ -225,6 +225,90 @@ const LOCAL={localEnvironmentId:'local01',tools:{handover:true},handover:{chain:
 const USAGE={fetchedAt:Date.now(),labs:[{id:'claude',fetchedAt:Date.now(),live:true,windows:[{role:'long',usedPct:30,resetsAt:Date.now()+86400000,lengthSec:604800}]}]};
 const HOT={threads:{thread1:{tier:'hot',rateUsdPerHour:42,hotForMin:6}}};
 
+test('customizable title rows follow native wrapping across redraws and preference changes', async t => {
+  const f = await fixture(t, namesPage);
+  const {ev, until, errors} = await chrome(t, f.base + '/', f.dir);
+  await ev(`
+    window.check = window.__T3X_CHECK_TEST__;
+    check.change({oneRowTitles:true, compactThreads:true, settingsOpen:true});
+    document.head.insertAdjacentHTML('beforeend', \`
+      <style>@layer native {
+        .truncate {white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+        .line-clamp-2 {display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; white-space:normal}
+        #rows .text-start {font:14px/20px Arial; width:125px; max-width:125px}
+        #rows .line {display:flex; min-width:0}
+      }
+      /* The keeper in an already-open window can still have the old wrap rule. */
+      [data-thread-item] span.min-w-0.flex-1.text-start {white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
+      </style>\`);
+    window.paintRows = (wrap, position) => {
+      const lines = [0,1,2].map(i => '<div class="line">' + (position === i ? 'TITLE' : 'Info') + '</div>').join('');
+      document.querySelector('#rows').innerHTML = ['basis-0 grow-[100] min-w-12','min-w-0 flex-1'].map((cls,i) =>
+        '<li data-thread-item="env:title'+i+'"><div data-sidebar-row="env:title'+i+'" data-testid="sidebar-row-card"><div class="relative z-10">' +
+        lines.replace('TITLE','<span class="text-start text-sm '+cls+(wrap?' line-clamp-2 break-words whitespace-normal':' truncate')+'">This title is long enough to need three lines (27)</span>') +
+        '</div></div></li>').join('');
+    };
+    check.openPanel(document.querySelector('#anchor'));
+    paintRows(true, 1); true`);
+  await until(`!document.documentElement.hasAttribute('data-t3x-onerow')`);
+  await until(`document.querySelector('.t3x-more')?.textContent.includes('Sidebar thread rows')`);
+  for (const compact of [true,false]) {
+    for (const wrap of [true, false]) {
+      for (const position of [0,1,2]) {
+        const layout = await ev(`(async()=>{
+          paintRows(${wrap}, ${position});
+          check.change({compactThreads:${compact},oneRowTitles:${wrap},titleLines:'unlimited'});
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          return [...document.querySelectorAll('#rows .text-start')].map(el => {
+            const style = getComputedStyle(el);
+            return [Math.round(el.offsetHeight / parseFloat(style.lineHeight)), style.whiteSpace, style.webkitLineClamp];
+          });
+        })()`);
+        const expected = wrap ? [2,'normal','2'] : [1,'nowrap','none'];
+        assert.deepEqual(layout, [expected,expected], JSON.stringify({compact,wrap,position}));
+      }
+    }
+  }
+  await ev(`check.change({oneRowTitles:true,compactThreads:true});true`);
+  assert.equal(await ev(`document.querySelector('.t3x-more').textContent.includes('Sidebar thread rows')`),true);
+  assert.equal(await ev(`!!document.querySelector('[data-t3x="sfx"],[data-focus="sw-oneRowTitles"],[data-focus^="r-titleLines-"],html[data-t3x-title-lines],html[data-t3x-onerow]')`),false);
+  assert.equal(await ev('check.read().onerow'),undefined);
+  assert.equal(await ev(`JSON.parse(localStorage.getItem('t3x:settings:v1')).oneRowTitles`),true);
+  assert.deepEqual(errors,[]);
+});
+
+test('header meters, handover history and older reply lists have independent controls', async t => {
+  const f = await fixture(t, assets => namesPage(assets)
+    .replace('<div data-workspace-titlebar-controls', '<header data-chat-header><div id="title-space"></div><div data-workspace-titlebar-controls')
+    .replace('<div data-chat-composer-actions', '</header><div data-chat-composer-actions'));
+  const {ev, until, errors} = await chrome(t, f.base + '/#/local01/thread1', f.dir);
+  const refresh = state => ev(`window.statePatch=${JSON.stringify(state)};window.__T3X_CHECK_TEST__.fetchState({fresh:true})`);
+  await ev(`window.check=window.__T3X_CHECK_TEST__;check.change({settingsOpen:true,chainPill:true,usageHeader:true,burnTells:false});true`);
+  await refresh({...LOCAL,usage:USAGE,handover:{mode:'auto',chain:null}});
+  await until(`document.querySelector('.t3x-hdr-usage .t3x-glyph') && document.querySelector('.t3x-hdr').offsetWidth>0`);
+  await ev(`check.openPanel(document.querySelector('#anchor'));true`);
+  const copy=await ev(`document.querySelector('.t3x-more').textContent`);
+  assert.match(copy,/small usage meters/);
+  assert.match(copy,/never starts a handover/);
+  assert.doesNotMatch(copy,/Handover mode/);
+  if (f.js.includes('showLastMessageTime')) assert.match(copy,/Even in Settled/);
+  await ev(`document.querySelector('[data-focus="sw-usageHeader"]').click();true`);
+  await until(`document.querySelector('.t3x-hdr').hidden && getComputedStyle(document.documentElement).getPropertyValue('--t3x-hdr-w').trim()==='0px'`);
+  assert.equal(await ev(`getComputedStyle(document.querySelector('#title-space')).paddingRight`),'0px');
+  assert.equal(await ev(`document.querySelector('.t3x-old-lists').open`),false);
+  assert.equal(await ev(`!!document.querySelector('.t3x-old-lists ~ details [data-focus="sw-footerMadePreviewAll"]')`),true);
+  await ev(`document.querySelector('.t3x-old-lists summary').click();
+    document.querySelector('[data-focus="r-footerTeam-always-hide"]').click();true`);
+  await until(`document.querySelector('.t3x-old-lists').open && document.documentElement.dataset.t3xFooterTeam==='always-hide'`);
+  await refresh({...LOCAL,handover:{mode:'auto',chain:{...CHAIN,history:[]}}});
+  await until(`document.querySelector('.t3x-chain').offsetWidth>0 && document.querySelector('.t3x-hdr-usage').hidden`);
+  await ev(`document.querySelector('.t3x-chain').click();true`);
+  await until(`document.querySelector('.t3x-pop')?.textContent.includes('This thread is 1 of 2')`);
+  assert.doesNotMatch(await ev(`document.querySelector('.t3x-pop').textContent`),/Handover mode/);
+  assert.deepEqual(errors,[]);
+});
+
+
 test('break-check names: approved labels, visible pieces, anchors, copy and refreshes', {timeout:150000},async t=>{
   const f=await fixture(t,namesPage),c=await chrome(t,f.base+'/',f.dir),{ev,until,send}=c;
   const text=()=>ev(`document.querySelector('.t3x-breakcheck > div')?.textContent??null`);

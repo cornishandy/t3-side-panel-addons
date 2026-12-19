@@ -1895,8 +1895,8 @@
   }
 
   const HANDOVER_REQUEST =
-    "Please hand this thread over to a fresh thread at the next clean boundary, following the living-handoff rules: " +
-    "bring the handoff file up to date, run `handover finalize`, launch the new thread with the message it prints, " +
+    "Please hand this thread over to a fresh thread at the next clean boundary, in the same workspace. " +
+    "If this thread has no handoff file, run `handover init` first. Update the file, run `handover finalize`, launch the new thread with the message it prints, " +
     "then run `handover start`. Tell me which thread to use when it's done.";
 
   const chainLabel = (chain) => (chain && known(chain.position) ? `Handover ${chain.position}` : null);
@@ -2878,7 +2878,7 @@
   }
 
   /** The <html> attributes for the CSS-only parts (the footer team and Made modes are always set). */
-  function rootAttrs(st) {
+  function rootAttrs(st, nativeTitles = false) {
     const out = {
       "data-t3x-tight": st.tighter ? "" : null,
       "data-t3x-pop-move": st.popMove ? "" : null,
@@ -2886,8 +2886,8 @@
       "data-t3x-pinned-label": st.pinnedLabel ? "" : null,
       "data-t3x-fold": st.foldOlder ? "" : null,
       "data-t3x-older-open": st.foldOlder && st.olderOpen ? "" : null,
-      "data-t3x-onerow": st.oneRowTitles ? "" : null,
-      "data-t3x-title-lines": st.oneRowTitles ? null : String(st.titleLines),
+      "data-t3x-onerow": !nativeTitles && st.oneRowTitles ? "" : null,
+      "data-t3x-title-lines": nativeTitles || st.oneRowTitles ? null : String(st.titleLines),
       "data-t3x-gaps": st.timeGaps ? "" : null,
       "data-t3x-inline-icon": st.inlineIcon ? "" : null,
       "data-t3x-project-full": st.projectFull ? "" : null,
@@ -3258,10 +3258,12 @@
 
   // ---------- <html> switches for the CSS-only parts ----------
 
-  const ROOT_ATTRS = ["data-t3x-selecting", "data-t3x-tight", "data-t3x-compact", "data-t3x-pinned-label", "data-t3x-fold", "data-t3x-older-open", "data-t3x-onerow", "data-t3x-gaps", "data-t3x-inline-icon", "data-t3x-project-full", "data-t3x-working", "data-t3x-keep-sidebar", "data-t3x-marker", "data-t3x-footer-team", "data-t3x-footer-made", "data-t3x-footer-made-group", "data-t3x-footer-made-badges", "data-t3x-footer-made-preview", "data-t3x-mac-app", "data-t3x-fh", "data-t3x-fb", "data-t3x-fm", ...TARGETS.map((t) => `data-t3x-ft-${t}`)];
+  const ROOT_ATTRS = ["data-t3x-selecting", "data-t3x-tight", "data-t3x-compact", "data-t3x-pinned-label", "data-t3x-fold", "data-t3x-older-open", "data-t3x-onerow", "data-t3x-title-lines", "data-t3x-gaps", "data-t3x-inline-icon", "data-t3x-project-full", "data-t3x-working", "data-t3x-keep-sidebar", "data-t3x-marker", "data-t3x-footer-team", "data-t3x-footer-made", "data-t3x-footer-made-group", "data-t3x-footer-made-badges", "data-t3x-footer-made-preview", "data-t3x-mac-app", "data-t3x-fh", "data-t3x-fb", "data-t3x-fm", ...TARGETS.map((t) => `data-t3x-ft-${t}`)];
+  // T3 owns wrapping for the rest of the window's lifetime once a customizable row appears.
+  let nativeTitles = false;
   function applyRootAttrs() {
     const r = D.documentElement;
-    for (const [name, value] of Object.entries(rootAttrs(settings))) (value === null ? r.removeAttribute(name) : r.setAttribute(name, value));
+    for (const [name, value] of Object.entries(rootAttrs(settings, nativeTitles))) (value === null ? r.removeAttribute(name) : r.setAttribute(name, value));
     if (!settings.compactThreads) hideProjectTip();
     // Initial load, local edits (including Reset) and changes from another window all pass here.
     detailsSync();
@@ -4213,7 +4215,8 @@
       if (W.ResizeObserver) {
         const ro = new ResizeObserver(guarded("resize", () => {
           if (disposed) return;
-          dynVals.hdrW = box.isConnected ? box.getBoundingClientRect().width + 8 : 0;
+          const width = box.isConnected ? box.getBoundingClientRect().width : 0;
+          dynVals.hdrW = width ? width + 8 : 0;
           writeDyn();
         }));
         ro.observe(box);
@@ -4243,6 +4246,8 @@
       }
       const usage = node.querySelector(".t3x-hdr-usage");
       usage.hidden = !pieceVisible.glyphs();
+      node.hidden = !node.querySelector(":scope > :not([hidden])");
+      if (usage.hidden) return;
       const labs = visibleLabs(vs);
       if (sig(usage, labs.map(viewKey).join(";"))) {
         usage.replaceChildren(...(labs.length
@@ -4996,7 +5001,7 @@
   }
   function checkOn(id) {
     if (id === "threadtitles") return activePick("threadtitles").family !== "off";
-    if (id === "onerow") return settings.oneRowTitles;
+    if (id === "onerow") return !nativeTitles && settings.oneRowTitles;
     if (id === "compact") return settings.compactThreads;
     if (id === "marker") return settings.marker !== "off";
     return features[id].on();
@@ -5244,6 +5249,19 @@
   }
   if (D.fonts?.addEventListener) listen(D.fonts, "loadingdone", () => { if (!disposed && !paused) decorateTitles(); });
   function decorateTitles() {
+    if (nativeTitles) return;
+    // 6465 also covers opening Settings before the first row mounts. Match the layout
+    // itself on earlier builds or when the service cannot identify the build.
+    if (Number(lastState?.t3Build?.label) >= 6465 ||
+        D.querySelector("[data-thread-item] [data-sidebar-row] span.text-start.text-sm:is(.truncate, .line-clamp-2, .basis-0)")) {
+      nativeTitles = true;
+      D.documentElement.removeAttribute("data-t3x-onerow");
+      D.documentElement.removeAttribute("data-t3x-title-lines");
+      titleRO?.disconnect();
+      for (const copy of D.querySelectorAll('[data-t3x="sfx"]')) copy.remove();
+      if (pop?.kind === "panel") fillPopover();
+      return;
+    }
     const on = settings.oneRowTitles;
     if (!on && !D.querySelector('[data-t3x="sfx"]')) return;
     if (on) watchTitleBox(D.querySelector(TITLE_SEL));
@@ -5855,14 +5873,20 @@
 
   const ORDER = ["panel", "bars", "header", "composer", "older"];
   const insertCounts = {};
+  let hadFooterLists = false;
   function ensure(opts) {
     if (paused || disposed) return;
     try {
-      footerPass(D, settings.footerTeam, footerSeen);
-      syncMadeHost();
-      madePass(D, settings.footerMade, madeSession);
-      enhanceMadeLists(D, { group: settings.footerMadeGroup, ownAttr: OWN });
-      watchMadeLanes(D);
+      // Run one cleanup pass when the last old footer leaves the document.
+      const hasLists = Boolean(D.querySelector('[itemprop~="settle-yes"], [itemprop~="settle-no"]'));
+      if (hasLists || hadFooterLists || watchedLanes.size) {
+        footerPass(D, settings.footerTeam, footerSeen);
+        syncMadeHost();
+        madePass(D, settings.footerMade, madeSession);
+        enhanceMadeLists(D, { group: settings.footerMadeGroup, ownAttr: OWN });
+        watchMadeLanes(D);
+      }
+      hadFooterLists = hasLists;
     } catch (e) {
       noteError("footer", e);
     }
@@ -6002,7 +6026,7 @@
       return [
         h("header", { class: "t3x-pop-head" }, h("strong", { text: chainLabel(c) }), h("span", { class: "t3x-muted", text: `chain ${c.short}` })),
         c.title ? h("div", { class: "t3x-line", text: c.title }) : null,
-        h("div", { class: "t3x-muted", text: `This thread is ${c.position} of ${c.length}${c.current ? " (the current one)" : ""}. Handover mode: ${lastState?.handover?.mode ?? "unknown"}.` }),
+        h("div", { class: "t3x-muted", text: `This thread is ${c.position} of ${c.length}${c.current ? " (the current one)" : ""}.` }),
         c.history.length
           ? h("ol", { class: "t3x-history" }, c.history.map((x) => h("li", {}, h("span", { class: "t3x-muted", text: when(x.at) }), ` ${x.from} → ${x.to}`)))
           : h("div", { class: "t3x-muted", text: "No handovers yet: this thread has a living handoff file." }),
@@ -7287,7 +7311,6 @@
   }
   function panelBody() {
     if (!catalog) loadCatalog();
-    const mode = lastState?.handover?.mode;
     return [
       h("header", { class: "t3x-pop-head" }, h("strong", { text: "✦ Add-ons" }),
         h("span", { class: "t3x-muted", text: lastState && !lastState.transportFailedAt ? "This Mac · service running" : "service not answering" })),
@@ -7299,19 +7322,20 @@
       h("details", { class: "t3x-more", open: settings.settingsOpen, ontoggle: (e) => { if (e.currentTarget.open !== settings.settingsOpen) { settings = readSettings(JSON.stringify({ ...settings, settingsOpen: e.currentTarget.open })); saveSettings(); } } },
       h("summary", { "data-focus": "more" }, h("span", { text: "Settings" })),
       h("section", {}, h("h3", { text: "Usage" }),
-        sw(addonSettingLabel("usageHeader"), "usageHeader", where("header")),
+        sw(addonSettingLabel("usageHeader"), "usageHeader", where("header", "Shows small usage meters at the top right. Click for details.")),
         sw(addonSettingLabel("usageComposer"), "usageComposer", where("composer")),
         sw(addonSettingLabel("usageSidebar"), "usageSidebar", where("bars")),
         settings.usageSidebar ? sw(addonSettingLabel("usageSidebarShort"), "usageSidebarShort", `One line per lab while the window is under ${SHORT_WINDOW} px tall.`) : null,
         sw(addonSettingLabel("burnTells"), "burnTells", "Antigravity threads (Gemini and Claude AG) aren't measured. Estimated API cost equivalent; not your subscription charge.")),
       h("section", {}, h("h3", { text: "Handover" }),
-        sw(addonSettingLabel("handoverButton"), "handoverButton", toolGates(lastState).handover ? "Adds a request to your message; you send it." : "needs the handover tool"),
-        sw(addonSettingLabel("chainPill"), "chainPill", toolGates(lastState).handover ? (mode ? `Handover mode: ${mode}` : null) : "needs the handover tool")),
+        sw(addonSettingLabel("handoverButton"), "handoverButton", toolGates(lastState).handover ? "Adds a request to your message. You decide when to send it." : "needs the handover tool"),
+        sw(addonSettingLabel("chainPill"), "chainPill", toolGates(lastState).handover ? "Shows a badge for threads with a handover record. It never starts a handover." : "needs the handover tool")),
       h("section", {}, h("h3", { text: "Sidebar" }),
-        sw(addonSettingLabel("compactThreads"), "compactThreads", "Project icon and title on one line; hover the icon for the project and branch."),
-        sw(addonSettingLabel("oneRowTitles"), "oneRowTitles", "Long titles end in \u2026 but keep a trailing number like (2). Off: titles wrap only as needed, "
+        sw(addonSettingLabel("compactThreads"), "compactThreads", "Puts the project icon beside the title. Hover for the project and branch."),
+        nativeTitles ? h("div", { class: "t3x-note t3x-note-flush", text: "Choose one or two title lines in T3 Settings → Appearance → Sidebar thread rows." })
+          : sw(addonSettingLabel("oneRowTitles"), "oneRowTitles", "Long titles end in \u2026 but keep a trailing number like (2). Off: titles wrap only as needed, "
           + (settings.compactThreads ? "up to the lines picked below." : "in full (pick a limit with compact threads on).")),
-        settings.compactThreads && !settings.oneRowTitles ? h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label t3x-indent-label", text: "Lines at most" }),
+        !nativeTitles && settings.compactThreads && !settings.oneRowTitles ? h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label t3x-indent-label", text: "Lines at most" }),
           h("div", { class: "t3x-radios", role: "radiogroup", "aria-label": "Lines at most" },
             TITLE_LINES.map((n) => radio("titleLines", n, settings.titleLines, n === "unlimited" ? "No limit" : `${n} lines`, (v) => change({ titleLines: v }))))) : null,
         sw("Pinned label and line", "pinnedLabel", "A small \u201cPinned\u201d label above pinned threads and a line below them."),
@@ -7339,24 +7363,27 @@
             radio("marker", "outline", settings.marker, "Outline", (v) => change({ marker: v })),
             radio("marker", "off", settings.marker, "Off", (v) => change({ marker: v }))))),
       h("section", {}, h("h3", { text: "Replies" }),
-        h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: "Footer team list" }),
-          h("div", { class: "t3x-radios t3x-col t3x-indent", role: "radiogroup", "aria-label": "Footer team list" },
-            FOOTER_TEAM.map(([value, label]) => radio("footerTeam", value, settings.footerTeam, label, (v) => change({ footerTeam: v }))))),
-        h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: "Footer Made so far list" }),
-          h("div", { class: "t3x-radios t3x-col t3x-indent", role: "radiogroup", "aria-label": "Footer Made so far list" },
-            FOOTER_MADE_MODES.map(([value, label]) => radio("footerMade", value, settings.footerMade, label, (v) => change({ footerMade: v })))),
-          h("details", { class: "t3x-made-more", open: settings.footerMadeMoreOpen, ontoggle: (e) => { if (e.currentTarget.open !== settings.footerMadeMoreOpen) { settings = readSettings(JSON.stringify({ ...settings, footerMadeMoreOpen: e.currentTarget.open })); saveSettings(); } } },
-            h("summary", {}, h("span", { text: "Display & mini-viewer" })),
-            h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: "Grouping" }),
-              h("div", { class: "t3x-radios t3x-indent", role: "radiogroup", "aria-label": "Made so far grouping" },
-                FOOTER_MADE_GROUPS.map(([value, label]) => radio("footerMadeGroup", value, settings.footerMadeGroup, label, (v) => change({ footerMadeGroup: v }))))),
-            h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: "Type badges" }),
-              h("div", { class: "t3x-radios t3x-indent", role: "radiogroup", "aria-label": "Made so far type badges" },
-                FOOTER_MADE_BADGES.map(([value, label]) => radio("footerMadeBadges", value, settings.footerMadeBadges, label, (v) => change({ footerMadeBadges: v }))))),
-            h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: "Floating mini-viewer" }),
-              h("div", { class: "t3x-radios t3x-col t3x-indent", role: "radiogroup", "aria-label": "Made so far floating mini-viewer" },
-                FOOTER_MADE_PREVIEWS.map(([value, label]) => radio("footerMadePreview", value, settings.footerMadePreview, label, (v) => change({ footerMadePreview: v }))))),
-            sw("Also enable on all reply links", "footerMadePreviewAll", "Opt-in: hover Float button and ⌥-click on links outside Made so far too.")))),
+        h("details", { class: "t3x-made-more t3x-old-lists", open: pop?.el.querySelector(".t3x-old-lists")?.open },
+          h("summary", { "data-focus": "old-lists", text: "Older reply lists" }),
+          h("div", { class: "t3x-note t3x-note-flush", text: "These settings only affect older footers with lists. Current replies use Status, Needs you and Meta." }),
+          h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: "Footer team list" }),
+            h("div", { class: "t3x-radios t3x-col t3x-indent", role: "radiogroup", "aria-label": "Footer team list" },
+              FOOTER_TEAM.map(([value, label]) => radio("footerTeam", value, settings.footerTeam, label, (v) => change({ footerTeam: v }))))),
+          h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: "Footer Made so far list" }),
+            h("div", { class: "t3x-radios t3x-col t3x-indent", role: "radiogroup", "aria-label": "Footer Made so far list" },
+              FOOTER_MADE_MODES.map(([value, label]) => radio("footerMade", value, settings.footerMade, label, (v) => change({ footerMade: v }))))),
+          h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: "Grouping" }),
+            h("div", { class: "t3x-radios t3x-indent", role: "radiogroup", "aria-label": "Made so far grouping" },
+              FOOTER_MADE_GROUPS.map(([value, label]) => radio("footerMadeGroup", value, settings.footerMadeGroup, label, (v) => change({ footerMadeGroup: v }))))),
+          h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: "Type badges" }),
+            h("div", { class: "t3x-radios t3x-indent", role: "radiogroup", "aria-label": "Made so far type badges" },
+              FOOTER_MADE_BADGES.map(([value, label]) => radio("footerMadeBadges", value, settings.footerMadeBadges, label, (v) => change({ footerMadeBadges: v })))))),
+        h("details", { class: "t3x-made-more", open: settings.footerMadeMoreOpen, ontoggle: (e) => { if (e.currentTarget.open !== settings.footerMadeMoreOpen) { settings = readSettings(JSON.stringify({ ...settings, footerMadeMoreOpen: e.currentTarget.open })); saveSettings(); } } },
+          h("summary", {}, h("span", { text: "Display & mini-viewer" })),
+          h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: "Floating mini-viewer" }),
+            h("div", { class: "t3x-radios t3x-col t3x-indent", role: "radiogroup", "aria-label": "Made so far floating mini-viewer" },
+              FOOTER_MADE_PREVIEWS.map(([value, label]) => radio("footerMadePreview", value, settings.footerMadePreview, label, (v) => change({ footerMadePreview: v }))))),
+          sw("Also enable on all reply links", "footerMadePreviewAll", "Opt-in: hover Float button and ⌥-click on links outside Made so far too."))),
       h("section", {}, h("h3", { text: "Thread details" }),
         sw("Float over the chat", "detailsFloat", settings.chatAutoSize
           ? "Turn on to use the padlock and Auto-hide."
