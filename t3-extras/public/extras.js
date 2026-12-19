@@ -117,9 +117,10 @@
     detailsFloat: true, // T3's docked thread details card floats over the chat instead of pushing the text left
     detailsMode: "locked", // DETAILS_MODES: while floating, "locked" keeps the card shown, "auto" tucks it until pointed at
     detailsCenter: false, // spend spare margins on centering the chat beside a locked card
+    chatAutoSize: false, // fill the space between panels, including locked thread details
     fontTargets: Object.freeze({ composer: true, quotes: true, projects: true, pills: true, headings: true, replies: true, mine: true, ...Object.fromEntries(INTERFACE_TARGETS.map(([key]) => [key, false])) }),
   });
-  const BOOL_KEYS = ["usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "footerMadePreviewAll", "footerMadeMoreOpen", "detailsFloat", "detailsCenter"];
+  const BOOL_KEYS = ["usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "footerMadePreviewAll", "footerMadeMoreOpen", "detailsFloat", "detailsCenter", "chatAutoSize"];
   const MARKERS = ["bar", "outline", "off"];
   const DETAILS_MODES = ["locked", "auto"];
   const TITLE_LINES = Object.freeze([2, 3, "unlimited"]);
@@ -2900,6 +2901,7 @@
       "data-t3x-footer-made-preview": st.footerMadePreview,
       "data-t3x-details-float": st.detailsFloat ? "" : null,
       "data-t3x-details-mode": st.detailsFloat ? st.detailsMode : null,
+      "data-t3x-chat-fit": st.chatAutoSize ? "" : null,
     };
     for (const t of TARGETS) out[`data-t3x-ft-${t}`] = st.fontTargets[t] ? "" : null;
     return out;
@@ -7356,7 +7358,9 @@
                 FOOTER_MADE_PREVIEWS.map(([value, label]) => radio("footerMadePreview", value, settings.footerMadePreview, label, (v) => change({ footerMadePreview: v }))))),
             sw("Also enable on all reply links", "footerMadePreviewAll", "Opt-in: hover Float button and ⌥-click on links outside Made so far too.")))),
       h("section", {}, h("h3", { text: "Thread details" }),
-        sw("Float over the chat", "detailsFloat", "The docked card sits over the chat instead of pushing the text left. Off: T3’s own layout."),
+        sw("Float over the chat", "detailsFloat", settings.chatAutoSize
+          ? "Turn on to use the padlock and Auto-hide."
+          : "The docked card sits over the chat instead of pushing the text left. Off: T3’s own layout."),
         h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: "When open" }),
           h("div", { class: "t3x-radios", role: "radiogroup", "aria-label": "Thread details when open" },
             [["locked", "Locked"], ["auto", "Auto-hide"]].map(([value, label]) => {
@@ -7364,9 +7368,14 @@
               r.disabled = !settings.detailsFloat; // greyed while the card doesn't float; the saved choice stays
               return r;
             }))),
-        h("div", { class: "t3x-note t3x-note-flush", text: "Locked: the card stays over the top-right of the chat. Auto-hide: it tucks away and shows while you point at the lined-paper button, the padlock or the card, or press ↓ on the lined-paper button." }),
-        sw("Center chat when locked", "detailsCenter", "Move messages and the reply box into the space between the sidebar and the card without narrowing them.",
-          !settings.detailsFloat || settings.detailsMode !== "locked")),
+        h("div", { class: "t3x-note t3x-note-flush", text: settings.chatAutoSize
+          ? "Locked keeps details beside the chat. Auto-hide shows them over the chat when you hover over the details button or press ↓ on it."
+          : "Locked: the card stays over the top-right of the chat. Auto-hide: it tucks away and shows while you point at the lined-paper button, the padlock or the card, or press ↓ on the lined-paper button." }),
+        sw("Auto-size chat between panels", "chatAutoSize", "Messages, charts and the reply box change width together. Locked details count as a panel."),
+        sw("Center chat when locked", "detailsCenter", settings.chatAutoSize
+          ? "Auto-size already centers the chat. Turn it off to use this setting."
+          : "Move messages and the reply box into the space between the sidebar and the card without narrowing them.",
+          settings.chatAutoSize || !settings.detailsFloat || settings.detailsMode !== "locked")),
       h("section", {}, h("h3", { text: "Popups" }),
         sw("Move popups out of the way", "popMove", "Drag a popup by its top bar (⠿); it reopens there. Double-click the bar, or press Home on ⠿, to put it back. Fonts stops dimming the screen and gets a Small card button.")),
       h("section", {}, h("h3", { text: "Fonts on screen" }),
@@ -8491,7 +8500,7 @@
     const auto = detailsAuto();
     const attr = (name, on) => (on ? (H.hasAttribute(name) || H.setAttribute(name, "")) : H.hasAttribute(name) && H.removeAttribute(name));
     attr("data-t3x-details-docked", det.active);
-    attr("data-t3x-details-center", det.active && det.lastPressed && !auto && settings.detailsCenter);
+    attr("data-t3x-details-center", det.active && det.lastPressed && !auto && (settings.detailsCenter || settings.chatAutoSize));
     attr("data-t3x-details-shown", auto && det.shown);
     // Tucked = inert. Only an inert this feature added is ever taken off again.
     const wantInert = auto && !det.shown ? det.aside : null;
@@ -8723,7 +8732,7 @@
     if (det.inerted) det.inerted.inert = false;
     det.described?.removeAttribute("aria-description");
     det.lock?.remove();
-    for (const a of ["data-t3x-details-float", "data-t3x-details-mode", "data-t3x-details-docked", "data-t3x-details-shown", "data-t3x-details-center"]) D.documentElement.removeAttribute(a);
+    for (const a of ["data-t3x-details-float", "data-t3x-details-mode", "data-t3x-details-docked", "data-t3x-details-shown", "data-t3x-details-center", "data-t3x-chat-fit"]) D.documentElement.removeAttribute(a);
   });
   // ---------- observer, polling, diag ----------
 

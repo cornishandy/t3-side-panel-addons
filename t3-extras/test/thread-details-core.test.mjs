@@ -37,6 +37,20 @@ test("root attributes: mode only while floating", () => {
   assert.equal(off["data-t3x-details-mode"], null);
 });
 
+test("auto-size is opt-in and independent of Float and saved centering", () => {
+  for (const raw of [null, '{"chatAutoSize":"true"}', '{"detailsCenter":true}']) {
+    const s = C.readSettings(raw);
+    assert.equal(s.chatAutoSize, false);
+    assert.equal(C.rootAttrs(s)["data-t3x-chat-fit"], null);
+  }
+  for (const detailsFloat of [true, false]) {
+    const s = C.readSettings(JSON.stringify({ chatAutoSize: true, detailsFloat, detailsCenter: true }));
+    assert.equal(s.chatAutoSize, true);
+    assert.equal(s.detailsCenter, true);
+    assert.equal(C.rootAttrs(s)["data-t3x-chat-fit"], "");
+  }
+});
+
 test("corridor: from the buttons' bottom edge to the card's top, across both", () => {
   const buttons = { left: 1147, right: 1203, top: 12, bottom: 40 };
   const card = { left: 988, right: 1268, top: 64, bottom: 231 };

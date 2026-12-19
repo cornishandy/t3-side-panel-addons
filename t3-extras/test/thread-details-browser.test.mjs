@@ -41,7 +41,7 @@ main{position:fixed;top:52px;left:0;right:0;bottom:0}
 <span class="flex shrink-0" data-slot="tooltip-trigger" style="display:flex"><button id="term" type="button" aria-pressed="false" data-slot="toggle" aria-label="Toggle terminal drawer" style="${BTN}">${ICON}</button></span>
 <span class="flex shrink-0" data-slot="tooltip-trigger" style="display:flex"><button id="right" type="button" aria-pressed="false" data-slot="toggle" aria-label="Toggle right panel" style="${BTN}">${ICON}</button></span>
 </div></header>
-<main><div data-chat-canvas="true" id="canvas" style="position:relative;height:100%;--chat-timeline-gutter:0px;--chat-lane-inset-start:12px;--chat-lane-inset-end:276px">
+<main><div data-chat-canvas="true" data-chat-workspace-drop-target="true" id="canvas" style="position:relative;height:100%;--chat-timeline-gutter:0px;--chat-lane-inset-start:12px;--chat-lane-inset-end:276px">
 <a id="clink" href="#clicked" style="position:absolute;left:1000px;top:1px;font-size:9px;line-height:9px">corridor link</a>
 <div id="lane" style="padding:60px calc(48px + var(--chat-lane-inset-end)) 0 calc(48px + var(--chat-lane-inset-start))">Chat text that the card would otherwise push left.</div>
 ${ASIDE()}
@@ -163,11 +163,12 @@ async function wideChat(settings) {
       }
       .chat-content-lane,[data-chat-composer-stack] { margin-inline:auto; width:100%; max-width:var(--chat-content-max-width) }
       .html-preview-lane { width:var(--html-preview-lane-width,auto); margin-inline-start:var(--html-preview-lane-offset,0px) }
-      .chat-scroll-to-bottom { position:absolute; inset-inline:var(--chat-lane-inset-start) var(--chat-lane-inset-end) }
+      .chat-scroll-to-bottom,.chat-banner-lane { position:absolute; inset-inline:var(--chat-lane-inset-start) var(--chat-lane-inset-end) }
       [data-testid="timeline-minimap"] { position:absolute; left:calc(50% - 50cqw + (var(--chat-lane-inset-end) - var(--chat-lane-inset-start))/2) }
     \`;
     document.head.append(style);
     document.getElementById("lane").outerHTML = \`
+      <div id="probe" aria-hidden="true" style="position:absolute;visibility:hidden;width:var(--chat-content-max-width)"></div>
       <div style="container-type:size;height:300px">
         <div class="messages-timeline-scroll">
           <div class="chat-content-lane">Reply</div>
@@ -176,6 +177,7 @@ async function wideChat(settings) {
         </div>
       </div>
       <div class="chat-composer-lane"><div data-chat-composer-stack>Message</div></div>
+      <div class="chat-banner-lane"></div>
       <div class="chat-scroll-to-bottom"></div>\`;
     return 1;
   })()`);
@@ -191,6 +193,95 @@ async function checkChat(left, width) {
   assert.equal((await rect(".chat-scroll-to-bottom")).cx, left + width / 2, "scroll button follows");
   assert.equal((await rect('[data-testid="timeline-minimap"]')).l, (await rect("#canvas")).l, "minimap stays at the canvas edge");
 }
+
+async function checkFit(leftEdge, rightEdge) {
+  const left = leftEdge + 48, width = rightEdge - leftEdge - 96; // T3's two 3rem desktop gutters
+  await checkChat(left, width);
+  const chart = await rect(".html-preview-lane");
+  assert.deepEqual([chart.l, chart.w], [left, width], "HTML replies fit the text column");
+  assert.equal((await rect(".chat-banner-lane")).cx, left + width / 2, "banner follows");
+}
+
+test("auto-size uses the live gap, counting the docked panel and locked card once each", { skip: SKIP }, async (t) => {
+  t.after(restoreWindow);
+  await wideChat({ chatAutoSize: true });
+  await ev(`document.getElementById("canvas").style.setProperty("--html-preview-lane-width", "1400px");
+            document.getElementById("canvas").style.setProperty("--html-preview-lane-offset", "-100px")`);
+  await checkFit(388, 1696);
+  assert.equal((await rect("#probe")).w, 1200, "native sizing probe is untouched");
+  await ev('document.querySelector("main").style.right = "300px"');
+  await checkFit(388, 1396);
+  await ev('document.querySelector("main").style.left = "238px"');
+  await checkFit(238, 1396);
+  await ev('document.documentElement.style.setProperty("--thread-details-panel-width", "340px")');
+  await checkFit(238, 1348);
+  await ev('document.documentElement.dataset.chatWidth = "full"');
+  await checkFit(238, 1348);
+  // On close, Nightly clears its own inline insets. The right panel remains docked.
+  await ev(`document.getElementById("tog").click();
+            for (const side of ["start","end"]) document.getElementById("canvas").style.setProperty("--chat-lane-inset-" + side, "0px")`);
+  await checkFit(238, 1700);
+  await ev('document.documentElement.dataset.chatWidth = "normal"; document.querySelector("main").style.right = "0"');
+  await checkFit(238, 2000);
+  await ev('document.querySelector("main").style.left = "0"');
+  await checkFit(0, 2000);
+  await ev('document.getElementById("tog").click()');
+  await checkFit(0, 1648);
+  assert.deepEqual((await state()).errors, []);
+});
+
+test("auto-size takes priority without changing the previous center-only choice", { skip: SKIP }, async (t) => {
+  t.after(restoreWindow);
+  await wideChat({ detailsCenter: true });
+  await checkChat(442, 1200);
+  await ev('window.__T3X_PICK_TEST__.openPanel(document.getElementById("anchor")), 1');
+  const fit = 'document.querySelector("[data-focus=sw-chatAutoSize]")';
+  const center = 'document.querySelector("[data-focus=sw-detailsCenter]")';
+  assert.deepEqual(await ev(`[${fit}.textContent, ${fit}.getAttribute("aria-checked")]`), ["Auto-size chat between panels", "false"]);
+  await ev(`${fit}.click()`);
+  await checkFit(388, 1696);
+  assert.deepEqual(await ev(`[${center}.disabled, ${center}.getAttribute("aria-checked")]`), [true, "true"]);
+  assert.equal((await saved()).chatAutoSize, true);
+  await ev(`${fit}.click()`);
+  await checkChat(442, 1200);
+  assert.equal(await ev(`${center}.disabled`), false);
+  await ev(`${center}.click(); ${fit}.click()`);
+  await checkFit(388, 1696);
+  assert.equal((await saved()).detailsCenter, false);
+  await ev('document.querySelector("[data-focus=reset]").click()');
+  await checkChat(594, 1200);
+  assert.equal((await saved()).chatAutoSize, false);
+});
+
+test("auto-size reserves native details, leaves floating previews alone and cleans up", { skip: SKIP }, async (t) => {
+  t.after(restoreWindow);
+  await wideChat({ chatAutoSize: true, detailsFloat: false, detailsMode: "auto" });
+  await checkFit(388, 1696);
+  await ev('document.querySelector("main").insertAdjacentHTML("beforeend","<section data-preview-mini-player></section>")');
+  await frames();
+  assert.equal((await state()).inset, "276px");
+  assert.equal((await rect(".chat-content-lane")).w, 1200);
+  await ev('document.querySelector("[data-preview-mini-player]").remove()');
+  await checkFit(388, 1696);
+  await ev('window.t3xTeardown()');
+  assert.equal(await ev('document.documentElement.hasAttribute("data-t3x-chat-fit")'), false);
+  assert.equal((await state()).inset, "276px");
+});
+
+test("auto-size keeps the full canvas on Auto-hide hover and leaves secondary chat alone", { skip: SKIP }, async (t) => {
+  t.after(restoreWindow);
+  await wideChat({ ...AUTO, chatAutoSize: true, detailsCenter: true });
+  await checkFit(388, 2000);
+  const button = await rect("#tog");
+  await move(button.cx, button.cy);
+  await sleep(250);
+  assert.equal((await state()).shown, true);
+  await checkFit(388, 2000);
+  await ev('document.querySelector(".t3x-details-lock").click()');
+  await checkFit(388, 1696);
+  await ev('document.getElementById("canvas").removeAttribute("data-chat-workspace-drop-target")');
+  await checkChat(594, 1200);
+});
 
 test("Locked centering spends only spare width across sidebar, card and chat size changes", { skip: SKIP }, async (t) => {
   t.after(restoreWindow);
@@ -679,6 +770,7 @@ test("✦ panel: Thread details section before Popups; Locked / Auto-hide greyed
   assert.deepEqual(p.notes, [
     "The docked card sits over the chat instead of pushing the text left. Off: T3’s own layout.",
     "Locked: the card stays over the top-right of the chat. Auto-hide: it tucks away and shows while you point at the lined-paper button, the padlock or the card, or press ↓ on the lined-paper button.",
+    "Messages, charts and the reply box change width together. Locked details count as a panel.",
     "Move messages and the reply box into the space between the sidebar and the card without narrowing them.",
   ]);
 });
