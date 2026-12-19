@@ -20,6 +20,9 @@ const NARROW = "(max-width: 767px)";
 
 test("the switch starts off (sidebar kept) and drives the <html> attribute", () => {
   const d = C.readSettings(null);
+  assert.equal(d.fitTitles, true);
+  assert.equal(C.readSettings('{"fitTitles":false}').fitTitles, false);
+  assert.equal(C.readSettings('{"fitTitles":"no"}').fitTitles, true);
   assert.equal(d.narrowAutoHide, false);
   assert.equal(C.rootAttrs(d)["data-t3x-keep-sidebar"], "");
   const on = C.readSettings(JSON.stringify({ narrowAutoHide: true }));
@@ -98,19 +101,23 @@ const PAGE = (keep) => `<!doctype html><html ${keep ? "data-t3x-keep-sidebar" : 
   <div id="sheet" class="hidden" data-mobile="true" data-sidebar="sidebar" data-slot="sidebar">pop-over</div>
 </div></body></html>`;
 
-test("CSS shows the docked sidebar under 768 px only while kept, and never the pop-over", { timeout: 60_000 }, async () => {
+async function withSidebar(run) {
   const chromePath = newestHeadlessChrome();
   assert.ok(fs.existsSync(chromePath), `headless Chrome missing: ${chromePath}`);
   const server = http.createServer((req, res) => {
     const name = new URL(req.url, "http://x").pathname;
     if (name === "/extras.css") { res.writeHead(200, { "Content-Type": "text/css" }); return res.end(fs.readFileSync(path.join(SRC, "public/extras.css"))); }
+    if (name === "/extras.js") {
+      res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" });
+      return res.end(fs.readFileSync(path.join(SRC, "public/extras.js"), "utf8").replace('const BASE = "http://127.0.0.1:8793/";', 'const BASE = location.origin + "/";'));
+    }
+    if (name !== "/" && name !== "/keep" && name !== "/fit") return res.end("{}");
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    if (name === "/fit") return res.end(FIT_PAGE);
     res.end(PAGE(name === "/keep"));
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  const tmp = path.join(SRC, "task-output/tmp");
-  fs.mkdirSync(tmp, { recursive: true });
-  const profile = fs.mkdtempSync(path.join(tmp, "narrow-sidebar-"));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "narrow-sidebar-"));
   const chrome = spawn(chromePath, ["--headless", "--disable-gpu", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], { stdio: "ignore" });
   const timer = setTimeout(() => chrome.kill("SIGKILL"), 55_000);
   let ws;
@@ -138,10 +145,7 @@ test("CSS shows the docked sidebar under 768 px only while kept, and never the p
       return ev(`["docked", "container", "sheet"].map((id) => getComputedStyle(document.getElementById(id)).display).join(" ")`);
     };
     await send("Page.enable");
-    assert.equal(await look("/keep", 700), "block flex none", "kept, 700 px: docked sidebar shows");
-    assert.equal(await look("/keep", 400), "block flex none", "kept, 400 px");
-    assert.equal(await look("/", 700), "none none none", "auto-hide on: T3's own hiding");
-    assert.equal(await look("/keep", 1200), "block flex none", "wide windows are T3's own rules either way");
+    await run({ look, ev });
   } finally {
     clearTimeout(timer);
     try { ws?.close(); } catch {}
@@ -151,4 +155,86 @@ test("CSS shows the docked sidebar under 768 px only while kept, and never the p
       try { fs.rmSync(profile, { recursive: true, force: true }); break; } catch { await new Promise((r) => setTimeout(r, 200)); }
     }
   }
+}
+
+test("CSS shows the docked sidebar under 768 px only while kept, and never the pop-over", { timeout: 60_000 }, async () => {
+  await withSidebar(async ({ look }) => {
+    assert.equal(await look("/keep", 700), "block flex none", "kept, 700 px: docked sidebar shows");
+    assert.equal(await look("/keep", 400), "block flex none", "kept, 400 px");
+    assert.equal(await look("/", 700), "none none none", "auto-hide on: T3's own hiding");
+    assert.equal(await look("/keep", 1200), "block flex none", "wide windows are T3's own rules either way");
+  });
+});
+
+// Nightly 6465 puts the app sidebar inside a fragment, with a live resizable
+// object. Keep T3's normal dblclick reset behind the add-on's capture handler.
+const FIT_PAGE = PAGE(true).replace("threads", `
+  <style>
+    @layer utilities {
+      #container { width:var(--sidebar-width); font:16px/20px monospace; }
+      [data-slot=sidebar-inner] { width:100%; height:140px; overflow:auto; }
+      [data-thread-item] { content-visibility:auto; }
+      [data-sidebar-row] { display:flex; gap:8px; padding:0 12px; height:36px; overflow:hidden; }
+      .contents { display:contents; }
+      .h-5 { height:20px; display:flex; flex:1; min-width:0; overflow:hidden; }
+      .text-start { flex:1; min-width:0; overflow:hidden; white-space:nowrap; }
+      .line-clamp-2 { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; white-space:normal; }
+    }
+  </style>
+  <button data-slot="sidebar-rail" id="rail">Resize</button>
+  <div data-thread-item><div data-sidebar-row class="h-9"><div class="contents">
+    <span class="text-sm text-start truncate">Short title<span hidden>Short title</span></span><b>4m</b>
+  </div></div></div>
+  <div hidden data-thread-item><div data-sidebar-row><span class="text-start text-sm">${"hidden ".repeat(60)}</span></div></div>
+  <div style="height:3000px"></div>
+  <div data-thread-item><div data-sidebar-row><div class="h-5">
+    <span id="long" class="text-sm text-start line-clamp-2">The longest example lives below the fold (4)</span>
+    <b style="width:48px;flex:none">icon</b>
+  </div></div></div>
+`).replace('id="container"', 'id="container" data-app-sidebar').replace("</body>", `
+<script>
+  const container = document.getElementById("container"), rail = document.getElementById("rail");
+  const wrapper = document.querySelector('[data-slot="sidebar-wrapper"]');
+  const setWidth = w => wrapper.style.setProperty("--sidebar-width", w + "px");
+  const config = { minWidth:208, maxWidth:900, storageKey:"chat_thread_sidebar_width",
+    onResize:setWidth, shouldAcceptWidth:({nextWidth})=>nextWidth <= config.maxWidth };
+  const props = { side:"left", "data-app-sidebar":"", resizable:config };
+  wrapper.__reactProps$test = { children:[{props:{ children:[null,{props}] }},null] };
+  setWidth(236);
+  const press = (type, x) => rail.dispatchEvent(new PointerEvent(type, {bubbles:true,clientX:x}));
+  const doubleClick = () => {
+    press("pointerdown", container.offsetWidth);
+    press("pointerup", container.offsetWidth);
+    rail.dispatchEvent(new MouseEvent("dblclick",{bubbles:true,cancelable:true}));
+    return container.offsetWidth;
+  };
+  rail.ondblclick = () => setWidth(256);
+  const title = document.getElementById("long");
+  const full = () => title.scrollWidth <= title.clientWidth && title.scrollHeight <= title.clientHeight &&
+    title.getBoundingClientRect().bottom <= title.closest("[data-sidebar-row]").getBoundingClientRect().bottom;
+  localStorage.setItem("t3x:settings:v1", JSON.stringify({fitSections:false,compactThreads:false,foldOlder:false}));
+  window.__T3X_CHECK_TEST__ = {};
+</script><script src="/extras.js"></script></body>`);
+
+test("double-click fits scrolled titles, wraps at the limit and restores the minimum", { timeout: 60_000 }, async () => {
+  await withSidebar(async ({ look, ev }) => {
+    await look("/fit", 1400);
+    const fit = await ev("doubleClick()");
+    assert.ok(fit > 400 && fit < 650, "fits the long title, ignoring the hidden row");
+    assert.equal(await ev("full() && title.clientHeight === 20"), true);
+    assert.equal(await ev("Number(localStorage.getItem(config.storageKey))"), fit);
+    assert.equal(await ev("config.maxWidth=280; setWidth(280); doubleClick()"), 208, "a window resize is not a drag");
+    assert.equal(await ev("Number(localStorage.getItem(config.storageKey))"), 208);
+    assert.equal(await ev("doubleClick()"), 280);
+    assert.equal(await ev("full() && title.clientHeight > 40"), true, "fixed rows expand to show every word");
+    assert.equal(await ev(`press("pointerdown",280); setWidth(245); press("pointerup",245); doubleClick()`), 280, "drag exits fit");
+    assert.equal(await ev(`__T3X_CHECK_TEST__.openPanel(rail); document.querySelector('[data-focus="sw-fitTitles"]').getAttribute('aria-checked')`), "true");
+    assert.equal(await ev(`document.querySelector('[data-focus="sw-fitTitles"]').click(); doubleClick()`), 256, "off restores T3 reset");
+    assert.equal(await ev("document.documentElement.hasAttribute('data-t3x-title-fit')"), false);
+    assert.equal(await ev(`__T3X_CHECK_TEST__.change({fitTitles:true}); config.onResize=null; doubleClick()`), 256, "unknown host");
+    assert.equal(await ev(`config.onResize=setWidth; document.getElementById("docked").dataset.side="right"; doubleClick()`), 256);
+    assert.equal(await ev(`document.getElementById("docked").dataset.side="left"; doubleClick()`), 280);
+    assert.equal(await ev("window.t3xTeardown(); doubleClick()"), 256);
+    assert.equal(await ev("document.documentElement.hasAttribute('data-t3x-title-fit')"), false);
+  });
 });

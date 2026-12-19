@@ -72,6 +72,7 @@
     oneRowTitles: true, // one line per title; a trailing (N) or (Model) stays visible
     titleLines: 2, // TITLE_LINES: with one-row titles off (compact threads), lines at most, used only as needed
     timeGaps: true, // a gap between active threads last active 25+ min apart, instead of lines
+    fitTitles: true,
     narrowAutoHide: false, // T3's own auto-hide below NARROW_SIDEBAR_QUERY; off keeps the sidebar docked
     marker: "bar", // bar | outline | off
     fontHead: Object.freeze({ family: "off", size: null }), // size null = the font's own default
@@ -121,7 +122,7 @@
     chatWidthLimit: "full", // preserve the original auto-size behavior until a limit is chosen
     fontTargets: Object.freeze({ composer: true, quotes: true, projects: true, pills: true, headings: true, replies: true, mine: true, ...Object.fromEntries(INTERFACE_TARGETS.map(([key]) => [key, false])) }),
   });
-  const BOOL_KEYS = ["usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "footerMadePreviewAll", "footerMadeMoreOpen", "detailsFloat", "detailsCenter", "chatAutoSize"];
+  const BOOL_KEYS = ["usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "fitTitles", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "footerMadePreviewAll", "footerMadeMoreOpen", "detailsFloat", "detailsCenter", "chatAutoSize"];
   const MARKERS = ["bar", "outline", "off"];
   const DETAILS_MODES = ["locked", "auto"];
   const CHAT_WIDTH_LIMITS = [
@@ -3264,12 +3265,13 @@
 
   // ---------- <html> switches for the CSS-only parts ----------
 
-  const ROOT_ATTRS = ["data-t3x-selecting", "data-t3x-tight", "data-t3x-compact", "data-t3x-pinned-label", "data-t3x-fold", "data-t3x-older-open", "data-t3x-onerow", "data-t3x-title-lines", "data-t3x-gaps", "data-t3x-inline-icon", "data-t3x-project-full", "data-t3x-working", "data-t3x-keep-sidebar", "data-t3x-marker", "data-t3x-footer-team", "data-t3x-footer-made", "data-t3x-footer-made-group", "data-t3x-footer-made-badges", "data-t3x-footer-made-preview", "data-t3x-mac-app", "data-t3x-fh", "data-t3x-fb", "data-t3x-fm", ...TARGETS.map((t) => `data-t3x-ft-${t}`)];
+  const ROOT_ATTRS = ["data-t3x-title-fit", "data-t3x-selecting", "data-t3x-tight", "data-t3x-compact", "data-t3x-pinned-label", "data-t3x-fold", "data-t3x-older-open", "data-t3x-onerow", "data-t3x-title-lines", "data-t3x-gaps", "data-t3x-inline-icon", "data-t3x-project-full", "data-t3x-working", "data-t3x-keep-sidebar", "data-t3x-marker", "data-t3x-footer-team", "data-t3x-footer-made", "data-t3x-footer-made-group", "data-t3x-footer-made-badges", "data-t3x-footer-made-preview", "data-t3x-mac-app", "data-t3x-fh", "data-t3x-fb", "data-t3x-fm", ...TARGETS.map((t) => `data-t3x-ft-${t}`)];
   // T3 owns wrapping for the rest of the window's lifetime once a customizable row appears.
   let nativeTitles = false;
   function applyRootAttrs() {
     const r = D.documentElement;
     for (const [name, value] of Object.entries(rootAttrs(settings, nativeTitles))) (value === null ? r.removeAttribute(name) : r.setAttribute(name, value));
+    if (!settings.fitTitles) r.removeAttribute(TITLE_FIT);
     if (!settings.compactThreads) hideProjectTip();
     // Initial load, local edits (including Reset) and changes from another window all pass here.
     detailsSync();
@@ -4943,7 +4945,7 @@
   // ending in "(2)" or "(Opus)" is cut, an owned aria-hidden copy of that ending sits beside it, so
   // handover chains stay apart. Screen readers keep T3's own label; the text is never edited.
   // 4736 removed the title attributes; data-thread-item is T3's stable row hook.
-  const TITLE_SEL = '[data-thread-item] span.min-w-0.flex-1.text-start, :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"]) span[aria-hidden].min-w-0.flex-1';
+  const TITLE_SEL = '[data-thread-item] [data-sidebar-row] span.text-start.text-sm, [data-thread-item] span.min-w-0.flex-1.text-start, :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"]) span[aria-hidden].min-w-0.flex-1';
 
   // ---------- break check (checker 1) ----------
   // No DOM text, ids, settings values or discovered font families enter a result.
@@ -5234,6 +5236,82 @@
     checkInViewObserver = new IntersectionObserver(checkSeen, {root:pop.el});
     checkInViewObserver.observe(box);
   }
+  // Double-click the left rail to fit titles. Use the wrapper's committed props:
+  // a DOM node's original React fiber can still hold the previous window size.
+  const TITLE_FIT = "data-t3x-title-fit";
+  const LEFT_RAIL = '[data-slot="sidebar"][data-side="left"][data-state="expanded"] [data-app-sidebar] button[data-slot="sidebar-rail"]';
+  function fittedSidebarWidth(box, maxWidth) {
+    // One layout at the widest allowed size accounts for nested rows, flexible
+    // metadata and icons. A Range measures only the title, not its shimmer copy.
+    const root = D.documentElement, text = D.createRange();
+    root.setAttribute("data-t3x-measure-titles", maxWidth);
+    try {
+      const width = box.getBoundingClientRect().width;
+      let fit = 0;
+      for (const title of box.querySelectorAll(TITLE_SEL + ", .t3x-g-title")) {
+        if (title.firstChild?.nodeType !== 3 || !usable(title)) continue;
+        text.selectNodeContents(title.firstChild);
+        const needed = text.getBoundingClientRect().width;
+        if (needed) fit = Math.max(fit, width - title.getBoundingClientRect().width + needed);
+      }
+      return fit ? Math.ceil(fit) + 1 : 0;
+    } finally {
+      root.removeAttribute("data-t3x-measure-titles");
+    }
+  }
+
+  listen(D, "dblclick", (e) => {
+    if (paused || !settings.fitTitles || D.documentElement.dataset.t3SidebarMode === "native" || e.defaultPrevented || e.button !== 0 ||
+        e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const rail = e.target.closest?.(LEFT_RAIL);
+    if (!usable(rail)) return;
+    const box = rail.closest("[data-app-sidebar]"), wrapper = box.closest('[data-slot="sidebar-wrapper"]');
+    const children = reactProps(wrapper)?.children;
+    if (!Array.isArray(children)) return;
+    const sidebars = children.flatMap(c => c?.props?.children ?? []).filter(c =>
+      c?.props?.side === "left" && c.props["data-app-sidebar"] != null);
+    const resize = sidebars.length === 1 && sidebars[0].props.resizable;
+    if (typeof resize?.onResize !== "function") return;
+    const { minWidth, maxWidth, storageKey } = resize;
+    if (!(minWidth > 0 && Number.isFinite(minWidth) && Number.isFinite(maxWidth) && maxWidth >= minWidth)) return;
+    const root = D.documentElement, currentWidth = box.getBoundingClientRect().width;
+    let compact = root.hasAttribute(TITLE_FIT), nextWidth = minWidth;
+    if (!compact) {
+      const fit = fittedSidebarWidth(box, maxWidth);
+      if (!fit) return;
+      nextWidth = Math.max(minWidth, Math.min(fit, maxWidth));
+      if (nextWidth > currentWidth && resize.shouldAcceptWidth) {
+        const sidebarRoot = rail.closest('[data-slot="sidebar"]');
+        if (!resize.shouldAcceptWidth({ currentWidth, nextWidth, rail, side: "left", sidebarRoot, wrapper })) return;
+      }
+      // A reload keeps T3's saved width but drops the temporary fit styles.
+      if (fit <= maxWidth && nextWidth > minWidth && Math.abs(currentWidth - nextWidth) <= 1) {
+        compact = true;
+        nextWidth = minWidth;
+      }
+    }
+    resize.onResize(nextWidth);
+    e.preventDefault();
+    e.stopPropagation();
+    root.toggleAttribute(TITLE_FIT, !compact);
+    // T3 saves the pre-double-click width on pointerup, separately from onResize.
+    if (storageKey === "chat_thread_sidebar_width") {
+      try { localStorage.setItem(storageKey, String(nextWidth)); } catch {}
+    }
+  }, true);
+  // Match T3's drag threshold. A window resize can also change the sidebar's
+  // width, but the next double-click must still return to the minimum.
+  let railPress = null;
+  listen(D, "pointerdown", (e) => {
+    railPress = e.button === 0 && D.documentElement.hasAttribute(TITLE_FIT) && e.target.closest?.(LEFT_RAIL)
+      ? { id: e.pointerId, x: e.clientX } : null;
+  }, true);
+  listen(D, "pointerup", (e) => {
+    if (!railPress || railPress.id !== e.pointerId) return;
+    if (Math.abs(e.clientX - railPress.x) > 2) D.documentElement.removeAttribute(TITLE_FIT);
+    railPress = null;
+  }, true);
+
   // Dragging the sidebar wider or narrower changes no DOM, so a resize watcher re-checks the cuts.
   let titleBox = null, titleRO = null, titleRaf = 0;
   function watchTitleBox(t) {
@@ -7362,6 +7440,7 @@
         shelfLimitRow("snoozed", "Snoozed when open", "rows, or waking within"),
         shelfLimitRow("settled", "Settled when open", "rows, or settled within"),
         h("div", { class: "t3x-note t3x-note-flush", text: "Applies while a shelf is open (click its header to open or close). Time limits filter Snoozed by time until wake and Settled by when it was settled. Changing a setting opens that shelf once so you can see the result. Settled starts with T3\u2019s first 10 rows; Show 25 more loads older pages." }),
+        sw("Double-click to fit titles", "fitTitles", "Double-click the left sidebar edge to show full thread titles. Double-click again for the narrowest width.", D.documentElement.dataset.t3SidebarMode === "native"),
         sw("Auto-hide in narrow windows", "narrowAutoHide", "T3's own behaviour: under 768 px wide, the sidebar hides and opens over the chat. Off: it stays beside the chat, narrowed to keep 640 px for the chat."),
         h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: addonSettingLabel("marker") }),
           h("div", { class: "t3x-radios", role: "radiogroup", "aria-label": addonSettingLabel("marker") },
