@@ -47,7 +47,19 @@ test("auto-size is opt-in and independent of Float and saved centering", () => {
     const s = C.readSettings(JSON.stringify({ chatAutoSize: true, detailsFloat, detailsCenter: true }));
     assert.equal(s.chatAutoSize, true);
     assert.equal(s.detailsCenter, true);
-    assert.equal(C.rootAttrs(s)["data-t3x-chat-fit"], "");
+    assert.equal(C.rootAttrs(s)["data-t3x-chat-fit"], "full", "existing auto-size stays full");
+  }
+});
+
+test("auto-size remembers a valid width limit even while off and ignores unknown values", () => {
+  for (const chatWidthLimit of ["t3", "comfortable", "wide", "full"]) {
+    const s = C.readSettings(JSON.stringify({ chatWidthLimit }));
+    assert.equal(s.chatWidthLimit, chatWidthLimit);
+    assert.equal(C.rootAttrs(s)["data-t3x-chat-fit"], null);
+    assert.equal(C.rootAttrs({ ...s, chatAutoSize: true })["data-t3x-chat-fit"], chatWidthLimit);
+  }
+  for (const chatWidthLimit of [null, "unknown", true, ["wide"]]) {
+    assert.equal(C.readSettings(JSON.stringify({ chatWidthLimit })).chatWidthLimit, "full");
   }
 });
 

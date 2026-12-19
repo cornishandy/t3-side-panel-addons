@@ -117,12 +117,17 @@
     detailsFloat: true, // T3's docked thread details card floats over the chat instead of pushing the text left
     detailsMode: "locked", // DETAILS_MODES: while floating, "locked" keeps the card shown, "auto" tucks it until pointed at
     detailsCenter: false, // spend spare margins on centering the chat beside a locked card
-    chatAutoSize: false, // fill the space between panels, including locked thread details
+    chatAutoSize: false, // fit between panels, including locked thread details
+    chatWidthLimit: "full", // preserve the original auto-size behavior until a limit is chosen
     fontTargets: Object.freeze({ composer: true, quotes: true, projects: true, pills: true, headings: true, replies: true, mine: true, ...Object.fromEntries(INTERFACE_TARGETS.map(([key]) => [key, false])) }),
   });
   const BOOL_KEYS = ["usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "footerMadePreviewAll", "footerMadeMoreOpen", "detailsFloat", "detailsCenter", "chatAutoSize"];
   const MARKERS = ["bar", "outline", "off"];
   const DETAILS_MODES = ["locked", "auto"];
+  const CHAT_WIDTH_LIMITS = [
+    ["t3", "Follow T3"], ["full", "Always full"],
+    ["comfortable", "Comfortable"], ["wide", "Wide"],
+  ];
   const TITLE_LINES = Object.freeze([2, 3, "unlimited"]);
   // The Older section's choices: value, hours (null = by gaps, olderCutoff), panel label, header words.
   const OLDER_AFTER = Object.freeze([
@@ -420,6 +425,7 @@
     for (const k of BOOL_KEYS) if (typeof s[k] === "boolean") out[k] = s[k];
     if (MARKERS.includes(s.marker)) out.marker = s.marker;
     if (DETAILS_MODES.includes(s.detailsMode)) out.detailsMode = s.detailsMode;
+    if (CHAT_WIDTH_LIMITS.some(([value]) => value === s.chatWidthLimit)) out.chatWidthLimit = s.chatWidthLimit;
     if (FOOTER_TEAM.some(([v]) => v === s.footerTeam)) out.footerTeam = s.footerTeam;
     if (FOOTER_MADE_MODES.some(([v]) => v === s.footerMade)) out.footerMade = s.footerMade;
     if (FOOTER_MADE_GROUPS.some(([v]) => v === s.footerMadeGroup)) out.footerMadeGroup = s.footerMadeGroup;
@@ -2901,7 +2907,7 @@
       "data-t3x-footer-made-preview": st.footerMadePreview,
       "data-t3x-details-float": st.detailsFloat ? "" : null,
       "data-t3x-details-mode": st.detailsFloat ? st.detailsMode : null,
-      "data-t3x-chat-fit": st.chatAutoSize ? "" : null,
+      "data-t3x-chat-fit": st.chatAutoSize ? st.chatWidthLimit : null,
     };
     for (const t of TARGETS) out[`data-t3x-ft-${t}`] = st.fontTargets[t] ? "" : null;
     return out;
@@ -7399,6 +7405,11 @@
           ? "Locked keeps details beside the chat. Auto-hide shows them over the chat when you hover over the details button or press ↓ on it."
           : "Locked: the card stays over the top-right of the chat. Auto-hide: it tucks away and shows while you point at the lined-paper button, the padlock or the card, or press ↓ on the lined-paper button." }),
         sw("Auto-size chat between panels", "chatAutoSize", "Messages, charts and the reply box change width together. Locked details count as a panel."),
+        settings.chatAutoSize ? h("div", { class: "t3x-set" },
+          h("div", { class: "t3x-set-label t3x-indent-label", text: "Maximum width" }),
+          h("div", { class: "t3x-radios t3x-width-limits", role: "radiogroup", "aria-label": "Maximum chat width" },
+            CHAT_WIDTH_LIMITS.map(([value, label]) => radio("chatWidthLimit", value, settings.chatWidthLimit, label, (v) => change({ chatWidthLimit: v })))),
+          h("div", { class: "t3x-note", text: "Follow T3 uses your chat width setting. Always full uses all available space." })) : null,
         sw("Center chat when locked", "detailsCenter", settings.chatAutoSize
           ? "Auto-size already centers the chat. Turn it off to use this setting."
           : "Move messages and the reply box into the space between the sidebar and the card without narrowing them.",

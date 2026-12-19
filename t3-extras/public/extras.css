@@ -309,6 +309,7 @@ header[data-chat-header]:has([data-t3x="hdr"]:not([hidden])) > div:not([data-wor
 .t3x-check[aria-checked="true"] .t3x-box { border-color: var(--primary); background: var(--primary); box-shadow: inset 0 0 0 2px var(--background); }
 .t3x-radios { display: flex; flex-wrap: wrap; gap: 0 14px; margin-left: 38px; }
 .t3x-radios .t3x-radio { width: auto; }
+.t3x-width-limits .t3x-radio { flex: 1 0 45%; }
 .t3x-radios.t3x-col { display: block; margin-left: 0; }
 .t3x-radios.t3x-col .t3x-radio { width: 100%; }
 .t3x-radios.t3x-col.t3x-indent { margin-left: 0; padding-left: 2px; }
@@ -1502,11 +1503,14 @@ html[data-t3x-details-float][data-t3x-details-docked]:not(:has([data-preview-min
   }
 }
 /* The main canvas already excludes the sidebar and the docked right panel.
-   Fill only the visible lanes so T3's hidden width probes keep their native
-   measurements. Wide HTML replies now have exactly the same space as text. */
+   Size only the visible lanes so T3's hidden width probes keep their native
+   measurements. Capture the app's width before overriding it in those lanes. */
 html[data-t3x-chat-fit]:not(:has([data-preview-mini-player])) {
+  &[data-t3x-chat-fit="t3"] { --t3x-chat-limit: var(--chat-content-max-width, 100%); }
+  &[data-t3x-chat-fit="comfortable"] { --t3x-chat-limit: 46rem; }
+  &[data-t3x-chat-fit="wide"] { --t3x-chat-limit: 72rem; }
   & [data-chat-canvas][data-chat-workspace-drop-target] :is(.messages-timeline-scroll, .chat-composer-lane, .chat-banner-lane) {
-    --chat-content-max-width: 100%;
+    --chat-content-max-width: var(--t3x-chat-limit, 100%);
     --html-preview-lane-width: 100%;
     --html-preview-lane-offset: 0px;
   }

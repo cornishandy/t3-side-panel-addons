@@ -154,6 +154,8 @@ async function wideChat(settings) {
     const style = document.createElement("style");
     style.textContent = \`
       :root { --chat-content-max-width:1200px; --thread-details-panel-width:292px }
+      :root[data-chat-width="normal"] { --chat-content-max-width:46rem }
+      :root[data-chat-width="wide"] { --chat-content-max-width:72rem }
       :root[data-chat-width="full"] { --chat-content-max-width:100% }
       main { left:388px }
       [data-thread-details-panel] { width:var(--thread-details-panel-width) !important }
@@ -194,8 +196,9 @@ async function checkChat(left, width) {
   assert.equal((await rect('[data-testid="timeline-minimap"]')).l, (await rect("#canvas")).l, "minimap stays at the canvas edge");
 }
 
-async function checkFit(leftEdge, rightEdge) {
-  const left = leftEdge + 48, width = rightEdge - leftEdge - 96; // T3's two 3rem desktop gutters
+async function checkFit(leftEdge, rightEdge, limit = Infinity) {
+  const width = Math.min(limit, rightEdge - leftEdge - 96); // T3's two 3rem desktop gutters
+  const left = (leftEdge + rightEdge - width) / 2;
   await checkChat(left, width);
   const chart = await rect(".html-preview-lane");
   assert.deepEqual([chart.l, chart.w], [left, width], "HTML replies fit the text column");
@@ -227,6 +230,52 @@ test("auto-size uses the live gap, counting the docked panel and locked card onc
   await checkFit(0, 2000);
   await ev('document.getElementById("tog").click()');
   await checkFit(0, 1648);
+  assert.deepEqual((await state()).errors, []);
+});
+
+test("auto-size caps the centered column and remembers the choice when toggled", { skip: SKIP }, async (t) => {
+  t.after(restoreWindow);
+  await wideChat({ settingsOpen: true });
+  await ev('window.__T3X_PICK_TEST__.openPanel(document.getElementById("anchor")), 1');
+  const toggle = 'document.querySelector("[data-focus=sw-chatAutoSize]")';
+  const selected = 'document.querySelector(".t3x-width-limits [aria-checked=true]")';
+  assert.equal(await ev(selected), null);
+  await ev(`${toggle}.click()`);
+  assert.equal(await ev(`${selected}.textContent`), "Always full");
+  for (const [limit, width] of [["wide", 1152], ["comfortable", 736]]) {
+    await ev(`document.querySelector("[data-focus=r-chatWidthLimit-${limit}]").click()`);
+    await checkFit(388, 1696, width);
+    assert.equal((await saved()).chatWidthLimit, limit);
+    assert.equal((await rect("#probe")).w, 1200, "changing the cap leaves T3's measurements alone");
+    await ev('document.querySelector("main").style.right = "500px"');
+    await checkFit(388, 1196, width);
+    await ev('document.querySelector("main").style.right = "0"');
+    await checkFit(388, 1696, width);
+  }
+  await ev(`${toggle}.click()`);
+  await checkChat(594, 1200);
+  assert.equal(await ev(selected), null);
+  await ev(`${toggle}.click()`);
+  assert.equal(await ev(`${selected}.textContent`), "Comfortable");
+  await checkFit(388, 1696, 736);
+});
+
+test("Follow T3 tracks live width changes while Always full ignores the app limit", { skip: SKIP }, async (t) => {
+  t.after(restoreWindow);
+  await wideChat({ chatAutoSize: true, chatWidthLimit: "t3", settingsOpen: true });
+  await checkFit(388, 1696, 1200);
+  for (const [mode, width] of [["wide", 1152], ["full", Infinity], ["normal", 736]]) {
+    await ev(`document.documentElement.dataset.chatWidth = "${mode}"`);
+    await checkFit(388, 1696, width);
+  }
+  await ev('window.__T3X_PICK_TEST__.openPanel(document.getElementById("anchor")), 1');
+  await ev('document.querySelector("[data-focus=r-chatWidthLimit-full]").click()');
+  await checkFit(388, 1696);
+  assert.equal((await rect("#probe")).w, 736);
+  await ev('document.querySelector("[data-focus=r-chatWidthLimit-t3]").click()');
+  await checkFit(388, 1696, 736);
+  await ev('document.querySelector("[data-focus=reset]").click()');
+  assert.equal((await saved()).chatWidthLimit, "full");
   assert.deepEqual((await state()).errors, []);
 });
 
