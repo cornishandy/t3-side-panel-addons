@@ -5009,7 +5009,7 @@
   }
   function checkOn(id) {
     if (id === "threadtitles") return activePick("threadtitles").family !== "off";
-    if (id === "onerow") return !nativeTitles && settings.oneRowTitles;
+    if (id === "onerow") return !nativeTitles && settings.oneRowTitles && !D.documentElement.hasAttribute(TITLE_FIT);
     if (id === "compact") return settings.compactThreads;
     if (id === "marker") return settings.marker !== "off";
     return features[id].on();
@@ -5277,15 +5277,27 @@
     const root = D.documentElement, currentWidth = box.getBoundingClientRect().width;
     let compact = root.hasAttribute(TITLE_FIT), nextWidth = minWidth;
     if (!compact) {
-      const fit = fittedSidebarWidth(box, maxWidth);
-      if (!fit) return;
-      nextWidth = Math.max(minWidth, Math.min(fit, maxWidth));
-      if (nextWidth > currentWidth && resize.shouldAcceptWidth) {
+      // The wrapper can be narrower than the window. Only search when
+      // T3's drag guard rejects the advertised maximum.
+      let limit = maxWidth;
+      if (limit > currentWidth && resize.shouldAcceptWidth) {
         const sidebarRoot = rail.closest('[data-slot="sidebar"]');
-        if (!resize.shouldAcceptWidth({ currentWidth, nextWidth, rail, side: "left", sidebarRoot, wrapper })) return;
+        const accepts = width => resize.shouldAcceptWidth({ currentWidth, nextWidth: width, rail, side: "left", sidebarRoot, wrapper });
+        if (!accepts(limit)) {
+          let low = Math.floor(currentWidth), high = Math.ceil(limit);
+          while (high - low > 1) {
+            const mid = Math.floor((low + high) / 2);
+            if (accepts(mid)) low = mid;
+            else high = mid;
+          }
+          limit = Math.max(minWidth, currentWidth, low);
+        }
       }
+      const fit = fittedSidebarWidth(box, limit);
+      if (!fit) return;
+      nextWidth = Math.max(minWidth, Math.min(fit, limit));
       // A reload keeps T3's saved width but drops the temporary fit styles.
-      if (fit <= maxWidth && nextWidth > minWidth && Math.abs(currentWidth - nextWidth) <= 1) {
+      if (fit <= limit && nextWidth > minWidth && Math.abs(currentWidth - nextWidth) <= 1) {
         compact = true;
         nextWidth = minWidth;
       }
@@ -5306,11 +5318,13 @@
     railPress = e.button === 0 && D.documentElement.hasAttribute(TITLE_FIT) && e.target.closest?.(LEFT_RAIL)
       ? { id: e.pointerId, x: e.clientX } : null;
   }, true);
-  listen(D, "pointerup", (e) => {
+  const finishRailPress = (e) => {
     if (!railPress || railPress.id !== e.pointerId) return;
-    if (Math.abs(e.clientX - railPress.x) > 2) D.documentElement.removeAttribute(TITLE_FIT);
+    if (e.type === "pointercancel" || Math.abs(e.clientX - railPress.x) > 2) D.documentElement.removeAttribute(TITLE_FIT);
     railPress = null;
-  }, true);
+  };
+  listen(D, "pointerup", finishRailPress, true);
+  listen(D, "pointercancel", finishRailPress, true);
 
   // Dragging the sidebar wider or narrower changes no DOM, so a resize watcher re-checks the cuts.
   let titleBox = null, titleRO = null, titleRaf = 0;

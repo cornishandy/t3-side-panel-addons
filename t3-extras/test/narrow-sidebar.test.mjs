@@ -188,7 +188,7 @@ const FIT_PAGE = PAGE(true).replace("threads", `
   <div hidden data-thread-item><div data-sidebar-row><span class="text-start text-sm">${"hidden ".repeat(60)}</span></div></div>
   <div style="height:3000px"></div>
   <div data-thread-item><div data-sidebar-row><div class="h-5">
-    <span id="long" class="text-sm text-start line-clamp-2">The longest example lives below the fold (4)</span>
+    <span id="long" class="text-sm text-start line-clamp-2">The longest example lives well below the visible fold (4)</span>
     <b style="width:48px;flex:none">icon</b>
   </div></div></div>
 `).replace('id="container"', 'id="container" data-app-sidebar').replace("</body>", `
@@ -197,11 +197,11 @@ const FIT_PAGE = PAGE(true).replace("threads", `
   const wrapper = document.querySelector('[data-slot="sidebar-wrapper"]');
   const setWidth = w => wrapper.style.setProperty("--sidebar-width", w + "px");
   const config = { minWidth:208, maxWidth:900, storageKey:"chat_thread_sidebar_width",
-    onResize:setWidth, shouldAcceptWidth:({nextWidth})=>nextWidth <= config.maxWidth };
+    onResize:setWidth, shouldAcceptWidth:({currentWidth,nextWidth,wrapper})=>nextWidth <= currentWidth || wrapper.clientWidth-nextWidth >= 640 };
   const props = { side:"left", "data-app-sidebar":"", resizable:config };
   wrapper.__reactProps$test = { children:[{props:{ children:[null,{props}] }},null] };
   setWidth(236);
-  const press = (type, x) => rail.dispatchEvent(new PointerEvent(type, {bubbles:true,clientX:x}));
+  const press = (type, x, target=rail) => target.dispatchEvent(new PointerEvent(type, {bubbles:true,clientX:x}));
   const doubleClick = () => {
     press("pointerdown", container.offsetWidth);
     press("pointerup", container.offsetWidth);
@@ -225,9 +225,13 @@ test("double-click fits scrolled titles, wraps at the limit and restores the min
     assert.equal(await ev("Number(localStorage.getItem(config.storageKey))"), fit);
     assert.equal(await ev("config.maxWidth=280; setWidth(280); doubleClick()"), 208, "a window resize is not a drag");
     assert.equal(await ev("Number(localStorage.getItem(config.storageKey))"), 208);
-    assert.equal(await ev("doubleClick()"), 280);
+    assert.equal(await ev(`config.maxWidth=900; wrapper.style.width="946px"; doubleClick()`), 306, "use the widest accepted width");
     assert.equal(await ev("full() && title.clientHeight > 40"), true, "fixed rows expand to show every word");
-    assert.equal(await ev(`press("pointerdown",280); setWidth(245); press("pointerup",245); doubleClick()`), 280, "drag exits fit");
+    assert.equal(await ev(`press("pointerdown",306); setWidth(245); press("pointerup",245,document); doubleClick()`), 306, "off-rail drag exits fit");
+    assert.equal(await ev(`press("pointerdown",306); press("pointercancel",306); document.documentElement.hasAttribute("data-t3x-title-fit")`), false);
+    assert.equal(await ev(`wrapper.style.width="880px"; doubleClick()`), 306, "still fit when widening is blocked");
+    assert.equal(await ev("full()"), true);
+    assert.equal(await ev(`wrapper.style.width=""; config.maxWidth=280; doubleClick()`), 208);
     assert.equal(await ev(`__T3X_CHECK_TEST__.openPanel(rail); document.querySelector('[data-focus="sw-fitTitles"]').getAttribute('aria-checked')`), "true");
     assert.equal(await ev(`document.querySelector('[data-focus="sw-fitTitles"]').click(); doubleClick()`), 256, "off restores T3 reset");
     assert.equal(await ev("document.documentElement.hasAttribute('data-t3x-title-fit')"), false);
