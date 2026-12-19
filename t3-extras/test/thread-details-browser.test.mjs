@@ -227,6 +227,66 @@ test("wider HTML replies center with the chat and stop at the left gutter", { sk
   }
 });
 
+test("missing Nightly width tokens leave the full chat and native chart offset intact", { skip: SKIP }, async (t) => {
+  t.after(restoreWindow);
+  await wideChat({ detailsCenter: true });
+  await ev(`(() => {
+    const canvas = document.getElementById("canvas");
+    canvas.style.setProperty("--html-preview-lane-width", "1152px");
+    canvas.style.setProperty("--html-preview-lane-offset", "-314px");
+    // Keep the host's dimensions fixed while dropping its custom properties one at a time.
+    canvas.querySelector("[data-thread-details-panel]").style.setProperty("width", "292px", "important");
+    for (const lane of canvas.querySelectorAll(".chat-content-lane,[data-chat-composer-stack]")) lane.style.maxWidth = "736px";
+    document.documentElement.style.setProperty("--chat-content-max-width", "736px");
+  })()`);
+  for (const key of ["--thread-details-panel-width", "--chat-content-max-width"]) {
+    await ev(`document.getElementById("canvas").style.setProperty("${key}", "initial")`);
+    await checkChat(826, 736);
+    assert.equal((await rect(".html-preview-lane")).l, 512, key);
+    await ev(`document.getElementById("canvas").style.removeProperty("${key}")`);
+    await checkChat(674, 736);
+  }
+});
+
+test("centering follows another window and Reset defaults, even if the lock never changes", { skip: SKIP }, async (t) => {
+  t.after(restoreWindow);
+  await wideChat({});
+  await ev(`new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("No settings event from sibling window")), 2500);
+    const sibling = document.createElement("iframe");
+    sibling.hidden = true;
+    document.body.append(sibling);
+    window.addEventListener("storage", function changed(e) {
+      if (e.key !== "t3x:settings:v1") return;
+      window.removeEventListener("storage", changed);
+      clearTimeout(timeout);
+      sibling.remove();
+      resolve(true);
+    });
+    sibling.contentWindow.localStorage.setItem("t3x:settings:v1", JSON.stringify({ detailsCenter: true }));
+  })`);
+  await checkChat(442, 1200);
+  await ev('window.__T3X_PICK_TEST__.openPanel(document.getElementById("anchor")), 1');
+  await ev('document.querySelector("[data-focus=reset]").click()');
+  await checkChat(594, 1200);
+  assert.equal((await saved()).detailsCenter, false);
+});
+
+test("Auto-hide hover never moves the lane with centering saved", { skip: SKIP }, async (t) => {
+  t.after(restoreWindow);
+  await wideChat({ ...AUTO, detailsCenter: true });
+  await checkChat(594, 1200);
+  const button = await rect("#tog");
+  await move(button.cx, button.cy);
+  await sleep(250);
+  assert.equal((await state()).shown, true);
+  await checkChat(594, 1200);
+  await move(500, 600);
+  await sleep(750);
+  assert.equal((await state()).shown, false);
+  await checkChat(594, 1200);
+});
+
 test("Center chat when locked is opt-in, saved and suspended outside an open locked card", { skip: SKIP }, async (t) => {
   t.after(restoreWindow);
   await wideChat({});
@@ -235,7 +295,8 @@ test("Center chat when locked is opt-in, saved and suspended outside an open loc
   const toggle = 'document.querySelector("[data-focus=sw-detailsCenter]")';
   assert.deepEqual(await ev(`[${toggle}.textContent, ${toggle}.disabled, ${toggle}.getAttribute("aria-checked")]`),
     ["Center chat when locked", false, "false"]);
-  await ev(`${toggle}.click()`);
+  const applied = await ev(`${toggle}.click(); document.documentElement.hasAttribute("data-t3x-details-center")`);
+  assert.equal(applied, true, "apply the setting immediately, before any observer callback");
   await checkChat(442, 1200);
   assert.equal((await saved()).detailsCenter, true);
   await ev('document.querySelector("[data-focus=r-detailsMode-auto]").click()');

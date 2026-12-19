@@ -1482,11 +1482,12 @@ html[data-t3x-details-float][data-t3x-details-docked]:not(:has([data-preview-min
     & [data-testid="timeline-minimap"] {
       --chat-lane-inset-end: clamp(0px, 100cqw - var(--t3x-chat-space, 100cqw), var(--t3x-card-space, 0px));
     }
-    /* T3 computes wider HTML replies' offsets from the original column. Center
-       them on the new one, stopping at its remaining left margin. */
+    /* Center wide replies up to the left gutter. Keep T3's own offset if
+       either width token disappears and the chat can't move. */
     & .html-preview-lane {
-      --html-preview-lane-offset: clamp((100% - var(--html-preview-lane-width, 100%)) / 2,
+      --t3x-preview-offset: clamp((100% - var(--html-preview-lane-width, 100%)) / 2,
         (var(--t3x-chat-space) + var(--t3x-card-space) - 100cqw) / 2, 0px);
+      margin-inline-start: var(--t3x-preview-offset, var(--html-preview-lane-offset, 0px));
     }
   }
 }

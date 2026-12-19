@@ -3261,6 +3261,8 @@
     const r = D.documentElement;
     for (const [name, value] of Object.entries(rootAttrs(settings))) (value === null ? r.removeAttribute(name) : r.setAttribute(name, value));
     if (!settings.compactThreads) hideProjectTip();
+    // Initial load, local edits (including Reset) and changes from another window all pass here.
+    detailsSync();
   }
 
   // ---------- T3's narrow-window sidebar ----------
@@ -8481,10 +8483,7 @@
   /** The padlock: one node for the page's life, updated in place, so keyboard focus survives a mode change. */
   function detailsLock() {
     det.lock ??= h("button", { type: "button", class: "t3x-details-lock", [OWN]: "details-lock", "aria-label": "Keep thread details visible",
-      onclick: () => {
-        change({ detailsMode: settings.detailsMode === "auto" ? "locked" : "auto" });
-        detailsSync();
-      } });
+      onclick: () => change({ detailsMode: settings.detailsMode === "auto" ? "locked" : "auto" }) });
     return det.lock;
   }
   function detailsApply() {
@@ -8718,11 +8717,7 @@
       det.suppressHover = det.suppressFocus = false;
     }
   }
-  // The settings' <html> attributes (✦ panel, padlock, another window's change) are what turn it on or off.
-  const detailsRootObs = new MutationObserver(guarded("details-root", () => detailsSync()));
-  detailsRootObs.observe(D.documentElement, { attributes: true, attributeFilter: ["data-t3x-details-float", "data-t3x-details-mode"] });
   cleanups.push(() => {
-    detailsRootObs.disconnect();
     detailsConnect(false);
     detailsClearTimers();
     if (det.inerted) det.inerted.inert = false;
@@ -8730,8 +8725,6 @@
     det.lock?.remove();
     for (const a of ["data-t3x-details-float", "data-t3x-details-mode", "data-t3x-details-docked", "data-t3x-details-shown", "data-t3x-details-center"]) D.documentElement.removeAttribute(a);
   });
-  detailsSync();
-
   // ---------- observer, polling, diag ----------
 
   const isOwned = (n) => {
