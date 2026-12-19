@@ -14,10 +14,13 @@ test("settings: float on and Locked by default; only known modes kept", () => {
   const d = C.readSettings(null);
   assert.equal(d.detailsFloat, true);
   assert.equal(d.detailsMode, "locked");
+  assert.equal(d.detailsCenter, false, "existing layouts stay put until enabled");
+  assert.equal(C.readSettings('{"detailsCenter":"true"}').detailsCenter, false);
   assert.deepEqual(plain(C.DETAILS_MODES), ["locked", "auto"]);
-  const s = C.readSettings(JSON.stringify({ detailsFloat: false, detailsMode: "auto" }));
+  const s = C.readSettings(JSON.stringify({ detailsFloat: false, detailsMode: "auto", detailsCenter: true }));
   assert.equal(s.detailsFloat, false);
   assert.equal(s.detailsMode, "auto", "the saved choice is kept while float is off");
+  assert.equal(s.detailsCenter, true, "remember centering while it is unavailable");
   for (const bad of [{ detailsFloat: "no", detailsMode: "hover" }, { detailsFloat: 0, detailsMode: null }, { detailsMode: ["auto"] }]) {
     const b = C.readSettings(JSON.stringify(bad));
     assert.equal(b.detailsFloat, true, JSON.stringify(bad));

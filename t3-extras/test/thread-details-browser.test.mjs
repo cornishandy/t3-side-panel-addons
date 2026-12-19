@@ -145,6 +145,132 @@ after(async () => {
 
 const AUTO = { detailsFloat: true, detailsMode: "auto" };
 
+// Nightly 6465. Like the real app, size the lane from the canvas, and the minimap
+// from a sticky child of the padded timeline inside a full-width size container.
+async function wideChat(settings) {
+  await send("Emulation.setDeviceMetricsOverride", { width: 2000, height: 1125, deviceScaleFactor: 1, mobile: false });
+  await load(settings, LIGHT);
+  await ev(`(() => {
+    const style = document.createElement("style");
+    style.textContent = \`
+      :root { --chat-content-max-width:1200px; --thread-details-panel-width:292px }
+      :root[data-chat-width="full"] { --chat-content-max-width:100% }
+      main { left:388px }
+      [data-thread-details-panel] { width:var(--thread-details-panel-width) !important }
+      .chat-composer-lane,.messages-timeline-scroll {
+        box-sizing:border-box; width:100%;
+        padding-inline:calc(3rem + var(--chat-lane-inset-start)) calc(3rem + var(--chat-lane-inset-end))
+      }
+      .chat-content-lane,[data-chat-composer-stack] { margin-inline:auto; width:100%; max-width:var(--chat-content-max-width) }
+      .html-preview-lane { width:var(--html-preview-lane-width,auto); margin-inline-start:var(--html-preview-lane-offset,0px) }
+      .chat-scroll-to-bottom { position:absolute; inset-inline:var(--chat-lane-inset-start) var(--chat-lane-inset-end) }
+      [data-testid="timeline-minimap"] { position:absolute; left:calc(50% - 50cqw + (var(--chat-lane-inset-end) - var(--chat-lane-inset-start))/2) }
+    \`;
+    document.head.append(style);
+    document.getElementById("lane").outerHTML = \`
+      <div style="container-type:size;height:300px">
+        <div class="messages-timeline-scroll">
+          <div class="chat-content-lane">Reply</div>
+          <div class="chat-content-lane"><div class="html-preview-lane">Chart</div></div>
+          <div style="position:sticky"><div data-testid="timeline-minimap"></div></div>
+        </div>
+      </div>
+      <div class="chat-composer-lane"><div data-chat-composer-stack>Message</div></div>
+      <div class="chat-scroll-to-bottom"></div>\`;
+    return 1;
+  })()`);
+  await frames();
+}
+const restoreWindow = () => send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
+async function checkChat(left, width) {
+  await frames();
+  for (const selector of [".chat-content-lane", "[data-chat-composer-stack]"]) {
+    const r = await rect(selector);
+    assert.deepEqual([r.l, r.w], [left, width], selector);
+  }
+  assert.equal((await rect(".chat-scroll-to-bottom")).cx, left + width / 2, "scroll button follows");
+  assert.equal((await rect('[data-testid="timeline-minimap"]')).l, (await rect("#canvas")).l, "minimap stays at the canvas edge");
+}
+
+test("Locked centering spends only spare width across sidebar, card and chat size changes", { skip: SKIP }, async (t) => {
+  t.after(restoreWindow);
+  await wideChat({ detailsCenter: true });
+  await checkChat(442, 1200); // Andy's screenshot. Equal 54px gaps, 152px left of the old position.
+  assert.equal((await rect("[data-thread-details-panel]")).l, 1696);
+  await ev('document.querySelector("main").style.left = "500px"');
+  await checkChat(548, 1200); // partial move stops at the native 3rem gutter
+  await ev('document.querySelector("main").style.left = "740px"');
+  await checkChat(788, 1164); // no spare width
+  await ev('document.querySelector("main").style.left = "0px"');
+  await checkChat(248, 1200);
+  await ev('document.documentElement.style.setProperty("--thread-details-panel-width", "340px")');
+  await checkChat(224, 1200);
+  await ev('document.documentElement.dataset.chatWidth = "full"');
+  await checkChat(48, 1904);
+  await ev('document.documentElement.dataset.chatWidth = "normal"; document.documentElement.style.setProperty("--chat-content-max-width", "46rem")');
+  await checkChat(456, 736);
+  assert.deepEqual((await state()).errors, []);
+});
+
+test("wider HTML replies center with the chat and stop at the left gutter", { skip: SKIP }, async (t) => {
+  t.after(restoreWindow);
+  await wideChat({ detailsCenter: true });
+  await ev('document.documentElement.style.setProperty("--chat-content-max-width", "46rem")');
+  await checkChat(674, 736);
+  // T3 sets these two properties relative to its own, unshifted text column.
+  for (const [width, offset, left] of [[1152, -314, 466], [1228, -390, 436]]) {
+    await ev(`document.getElementById("canvas").style.setProperty("--html-preview-lane-width", "${width}px");
+              document.getElementById("canvas").style.setProperty("--html-preview-lane-offset", "${offset}px")`);
+    const chart = await rect(".html-preview-lane");
+    assert.deepEqual([chart.l, chart.w], [left, width]);
+    assert.ok(chart.r <= (await rect("[data-thread-details-panel]")).l);
+  }
+});
+
+test("Center chat when locked is opt-in, saved and suspended outside an open locked card", { skip: SKIP }, async (t) => {
+  t.after(restoreWindow);
+  await wideChat({});
+  await checkChat(594, 1200);
+  await ev('window.__T3X_PICK_TEST__.openPanel(document.getElementById("anchor")), 1');
+  const toggle = 'document.querySelector("[data-focus=sw-detailsCenter]")';
+  assert.deepEqual(await ev(`[${toggle}.textContent, ${toggle}.disabled, ${toggle}.getAttribute("aria-checked")]`),
+    ["Center chat when locked", false, "false"]);
+  await ev(`${toggle}.click()`);
+  await checkChat(442, 1200);
+  assert.equal((await saved()).detailsCenter, true);
+  await ev('document.querySelector("[data-focus=r-detailsMode-auto]").click()');
+  await checkChat(594, 1200);
+  assert.deepEqual(await ev(`[${toggle}.disabled, ${toggle}.getAttribute("aria-checked")]`), [true, "true"]);
+  await ev('document.querySelector("[data-focus=r-detailsMode-locked]").click()');
+  await checkChat(442, 1200);
+  await ev(`${toggle}.click()`);
+  await checkChat(594, 1200);
+  await ev(`${toggle}.click()`);
+  await ev('document.querySelector(".t3x-details-lock").click()');
+  await checkChat(594, 1200);
+  await ev('document.querySelector(".t3x-details-lock").click()');
+  await checkChat(442, 1200);
+  await ev('document.getElementById("tog").setAttribute("aria-pressed","false")');
+  await checkChat(594, 1200); // T3 hasn't yet unmounted the old card
+  await ev('document.getElementById("tog").setAttribute("aria-pressed","true")');
+  await checkChat(442, 1200);
+  await ev('document.querySelector("main").insertAdjacentHTML("beforeend","<section data-preview-mini-player></section>")');
+  await frames();
+  assert.equal((await state()).inset, "276px", "floating browser preview restores both native insets");
+  assert.equal((await state()).insetStart, "12px");
+  await ev('document.querySelector("[data-preview-mini-player]").remove()');
+  await checkChat(442, 1200);
+  await ev('document.getElementById("tog").click()');
+  await frames();
+  assert.equal((await state()).inset, "276px", "closed card releases the canvas to T3");
+  await ev('document.getElementById("tog").click()');
+  await checkChat(442, 1200);
+  await ev('window.t3xTeardown()');
+  assert.equal((await state()).inset, "276px");
+  assert.equal(await ev('document.documentElement.hasAttribute("data-t3x-details-center")'), false);
+  assert.deepEqual((await state()).errors, []);
+});
+
 test("float on: the chat keeps its full lane while the card is docked; off: T3's own layout", { skip: SKIP }, async () => {
   await load({});
   let s = await state();
@@ -477,6 +603,7 @@ test("✦ panel: Thread details section before Popups; Locked / Auto-hide greyed
     const sec = [...document.querySelectorAll('[data-t3x="pop"] section')].find((x) => x.querySelector(":scope > h3")?.textContent === "Thread details");
     const radios = [...sec.querySelectorAll('[role="radio"]')];
     return { heads, sw: sec.querySelector('[role="switch"]').textContent, swOn: sec.querySelector('[role="switch"]').getAttribute("aria-checked"), notes: [...sec.querySelectorAll(".t3x-note")].map((n) => n.textContent),
+      centerDisabled: sec.querySelector('[data-focus="sw-detailsCenter"]').disabled,
       radios: radios.map((r) => [r.textContent, r.getAttribute("aria-checked"), r.disabled]), label: sec.querySelector(".t3x-radios")?.previousElementSibling?.textContent,
       opacity: getComputedStyle(radios[0].closest(".t3x-set")).opacity };
   })()`);
@@ -485,11 +612,13 @@ test("✦ panel: Thread details section before Popups; Locked / Auto-hide greyed
   assert.equal(p.sw, "Float over the chat");
   assert.equal(p.swOn, "false");
   assert.equal(p.label, "When open");
+  assert.equal(p.centerDisabled, true);
   assert.deepEqual(p.radios, [["Locked", "false", true], ["Auto-hide", "true", true]], "kept value, greyed out");
   assert.equal(p.opacity, "0.65");
   assert.deepEqual(p.notes, [
     "The docked card sits over the chat instead of pushing the text left. Off: T3’s own layout.",
     "Locked: the card stays over the top-right of the chat. Auto-hide: it tucks away and shows while you point at the lined-paper button, the padlock or the card, or press ↓ on the lined-paper button.",
+    "Move messages and the reply box into the space between the sidebar and the card without narrowing them.",
   ]);
 });
 
