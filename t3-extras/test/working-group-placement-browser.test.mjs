@@ -310,6 +310,7 @@ test("Working group placement: precedence, fallback & native header sync, failur
         aria: btn?.getAttribute("aria-label") || "",
       };
     })()`);
+    assert.equal(await ev(`document.querySelector('[data-t3x="rg-hdr-working"] .t3x-rg-count').textContent`), "5", "collapsed group still counts both members");
     assert.equal(s2.rg, "working", "Collapsed mixed group still routes to Working");
     assert.equal(s2.pill, "1 failed", "Collapsed mixed group still exposes 1 failed pill");
     assert.match(s2.aria, /1 failed thread/, "Collapsed mixed group aria-label mentions failed thread");

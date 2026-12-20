@@ -53,10 +53,6 @@
 .t3x-b-zero { fill: var(--warning-foreground, var(--warning)); }
 .t3x-b-stop { stroke: currentColor; stroke-opacity: .75; stroke-width: 1.2; }
 .t3x-low { color: var(--warning-foreground, var(--warning)); }
-/* a low per-model limit is never ellipsized; several low limits in one-line mode take a line each */
-.t3x-bar-val.t3x-bar-low, .t3x-bar-val.t3x-wrap { overflow: visible; text-overflow: clip; white-space: nowrap; }
-.t3x-wrap .t3x-ph { display: block; }
-.t3x-meas { position: fixed; left: -9999px; top: 0; visibility: hidden; white-space: nowrap; pointer-events: none; }
 
 /* header: the chain pill, then one compact glyph per lab */
 .t3x-hdr {
@@ -70,7 +66,6 @@
 .t3x-hdr-usage { gap: 7px; padding: 0 9px; color: var(--foreground); --t3x-surface: var(--background); }
 .t3x-glyph { display: inline-flex; align-items: center; }
 .t3x-glyph-hub + .t3x-glyph-hub { margin-left: -4px; }
-.t3x-meridiem { text-transform: lowercase; }
 .t3x-chain { color: var(--foreground); }
 .t3x-read-hdr {
   display: inline-flex;
@@ -120,12 +115,14 @@ header[data-chat-header]:has([data-t3x="hdr"]:not([hidden])) > div:not([data-wor
 @container composer-surface (max-width: 700px) { .t3x-ho-label { display: none; } .t3x-handover { padding: 0 8px; } }
 @container composer-surface (max-width: 500px) { .t3x-meters { display: none !important; } }
 
-/* sidebar footer: one row per lab, "Claude 63% left · 5h 70%" over its glyph */
+/* One shared scale per lab. Only low limits get a line of detail. */
 .t3x-bars {
   display: grid;
-  gap: 7px;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr) max-content;
+  gap: 2px 7px;
   width: 100%;
-  padding: 6px 8px 5px;
+  padding: 3px 8px;
+  container: t3x-bars / inline-size;
   border: 0;
   border-radius: var(--control-radius, 8px);
   background: transparent;
@@ -134,28 +131,68 @@ header[data-chat-header]:has([data-t3x="hdr"]:not([hidden])) > div:not([data-wor
   font-variant-numeric: tabular-nums;
   text-align: left;
   cursor: pointer;
-  --t3x-surface: var(--sidebar, var(--background));
+  --t3x-track: color-mix(in srgb, currentColor 15%, transparent);
+  --t3x-stroke: 11px;
+  --t3x-row-height: 18px;
+  --t3x-model-height: 2px;
 }
-.t3x-bars:hover { background: var(--sidebar-row-hover, var(--accent)); --t3x-surface: var(--sidebar-row-hover, var(--sidebar, var(--background))); }
+.t3x-bars:hover { background: var(--sidebar-row-hover, var(--accent)); }
+.t3x-bars:active { background: var(--sidebar-accent, var(--accent)); }
 .t3x-bar {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  column-gap: 8px;
-  row-gap: 3px;
-  align-items: baseline;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  grid-template-rows: minmax(var(--t3x-row-height), auto);
+  align-items: center;
 }
-.t3x-bar-label { color: var(--sidebar-foreground, var(--foreground)); }
-.t3x-bar-val { overflow: hidden; color: var(--sidebar-muted-foreground, var(--muted-foreground)); text-align: right; text-overflow: ellipsis; white-space: nowrap; }
-.t3x-bar-glyph { grid-column: 1 / -1; }
-/* short window: one line per lab, name | small glyph | "63% · 5h 70%" */
-.t3x-bars.t3x-bars-c { gap: 3px; padding: 4px 8px 3px; }
-.t3x-bars-c .t3x-bar { grid-template-columns: 3.6em auto minmax(0, 1fr); column-gap: 6px; row-gap: 0; align-items: center; }
-.t3x-bars-c.t3x-bars-wide .t3x-bar { grid-template-columns: 5.4em auto minmax(0, 1fr); }
-.t3x-bars-c .t3x-bar-label { white-space: nowrap; }
-.t3x-bars-c .t3x-bar-glyph { grid-column: auto; display: flex; }
-/* Running low, the refill time joins the label on one line; narrow drops the word "refills" first. */
-.t3x-bars { container: t3x-bars / inline-size; }
-@container t3x-bars (max-width: 250px) { .t3x-rw { display: none; } }
+.t3x-bar-label { grid-column: 1; font-size: 10.5px; overflow-wrap: anywhere; opacity: .86; }
+.t3x-main-left { grid-column: 3; grid-row: 1; text-align: right; font-weight: 650; white-space: nowrap; }
+.t3x-main-left span { font-size: 9px; font-weight: 450; opacity: .75; }
+.t3x-unavailable { grid-column: 2 / -1; text-align: right; opacity: .8; }
+.t3x-rail, .t3x-model-rail {
+  position: relative;
+  background: linear-gradient(to right, var(--t3x-lab) var(--t3x-left), var(--t3x-track) var(--t3x-left));
+  border-radius: 2px;
+}
+.t3x-rail { grid-column: 2; grid-row: 1; height: var(--t3x-stroke); }
+.t3x-rail:has(.t3x-model-rail) {
+  height: calc(var(--t3x-stroke) - 1px - var(--t3x-model-height));
+  margin-bottom: calc(var(--t3x-model-height) + 1px);
+}
+.t3x-model-rail {
+  display: block;
+  top: calc(100% + 1px);
+  height: var(--t3x-model-height);
+  --t3x-left: var(--t3x-model-left);
+}
+.t3x-day, .t3x-pace { position: absolute; inset-block: 0; width: 1px; background: currentColor; opacity: .27; }
+.t3x-pace { inset-block: -2px; width: 2px; transform: translateX(-50%); opacity: .95; }
+.t3x-model-rail ~ .t3x-pace { bottom: 0; }
+.t3x-model-rail ~ .t3x-pace.t3x-both { bottom: calc(-3px - var(--t3x-model-height)); }
+.t3x-model-end { display: block; width: 3px; height: 100%; background: currentColor; }
+.t3x-other-left {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 1px 8px;
+  font-size: 10px;
+  line-height: 13px;
+}
+.t3x-other-left > span { overflow-wrap: anywhere; }
+.t3x-bar time { font-size: 9px; font-weight: 450; opacity: .85; white-space: nowrap; }
+.t3x-model time, .t3x-short time { margin-left: 4px; }
+.t3x-bar .t3x-low { color: color-mix(in srgb, var(--warning-foreground, var(--warning)) 77%, var(--sidebar-foreground, var(--foreground))); }
+.t3x-bars-c { row-gap: 1px; padding-block: 2px; --t3x-stroke: 8px; --t3x-row-height: 14px; }
+@container t3x-bars (max-width: 264px) {
+  .t3x-family { display: none; }
+}
+@container t3x-bars (max-width: 170px) {
+  .t3x-bar { column-gap: 4px; }
+  .t3x-main-left span { display: none; }
+  .t3x-bar-label { font-size: 10px; }
+}
 @container composer-surface (max-width: 640px) { .t3x-meters .t3x-rw { display: none; } }
 
 /* detail popover: D, the run-out strip */
@@ -1122,7 +1159,7 @@ html:not([data-t3x-selecting]) ul[data-t3x-settled-folded] > li:has(> button[dat
  * sits at each cut ("N more" <-> "Show fewer"), aligned to T3's row inset, with AA contrast across
  * light, dark and custom themes. Multi-select (data-t3x-selecting) unhides every row immediately. */
 
-html[data-t3x-fit]:not([data-t3x-selecting]) li[data-t3x-fit-folded] { display: none; }
+html:not([data-t3x-selecting]) li[data-t3x-fit-folded] { display: none; }
 html[data-t3x-selecting] li[data-t3x^="fit-more-"] { display: none; }
 html[data-t3x-fit]:not([data-t3x-selecting]) ul[data-t3x-fit-shelf~="snoozed"] > li[data-t3x="shelf-more-snoozed"],
 html[data-t3x-fit]:not([data-t3x-selecting]) ul[data-t3x-fit-shelf~="settled"] > li[data-t3x="shelf-more-settled"] { display: none; }
@@ -1279,6 +1316,13 @@ html[data-t3x-working] .t3x-rg-hdr[data-t3x-rg-sec="working"] > .t3x-rg-btn { fo
   border-radius: 1px;
   background: color-mix(in oklab, var(--t3x-rg-c) var(--t3x-rg-line), transparent);
 }
+html:not([data-t3x-selecting]) span[data-t3x-showing] { white-space: nowrap; font-variant-numeric: tabular-nums; }
+html:not([data-t3x-selecting]) span[data-t3x-showing]::before { content: attr(data-t3x-showing) " of "; }
+html:not([data-t3x-selecting]) span.t3x-fit-label[data-t3x-showing]::before { content: attr(data-t3x-showing); }
+html[data-t3x-pinned-label]:not([data-t3x-selecting]) li[data-testid="sidebar-pinned-header"][data-t3x-showing]:not(:has(> *))::before {
+  content: "Pinned   " attr(data-t3x-showing);
+  white-space: pre;
+}
 .t3x-rg-count { flex: none; font-weight: 500; font-variant-numeric: tabular-nums; }
 .t3x-rg-chev {
   flex: none;
@@ -1312,7 +1356,7 @@ html[data-t3x-working] .t3x-rg-hdr[data-t3x-rg-sec="working"] > .t3x-rg-btn { fo
 
 /* Section order drag/button control inside ✦ Add-ons -> Settings -> Sidebar */
 .t3x-so-box {
-  margin: 8px 0 10px 38px;
+  margin: 8px 0 10px;
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -1364,14 +1408,28 @@ html[data-t3x-working] .t3x-rg-hdr[data-t3x-rg-sec="working"] > .t3x-rg-btn { fo
 .t3x-so-dot[data-sec-dot="settled"] { background: var(--muted-foreground); }
 html[data-t3x-settled-done] .t3x-so-dot[data-sec-dot="settled"] { background: var(--success, #16a34a); }
 .t3x-so-name { flex: 1; min-width: 0; font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.t3x-so-tag {
-  flex: none;
-  font-size: 10px;
-  padding: 1px 5px;
-  border-radius: 99px;
-  color: var(--muted-foreground);
-  background: color-mix(in oklab, var(--foreground) 7%, transparent);
+.t3x-so-fixed { cursor: default; padding-left: 21px; }
+.t3x-so-fixed .t3x-so-limit { margin-right: 54px; }
+.t3x-so-limit {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--popover, var(--background));
+  color: var(--foreground);
+  padding: 3px 7px;
+  font: 500 11.5px/1.25 var(--font-sans);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  &:hover { border-color: var(--ring); }
+  &[aria-expanded="true"] { background: var(--primary); color: var(--primary-foreground, var(--background)); }
 }
+.t3x-so-item .t3x-so-name { white-space: normal; overflow-wrap: anywhere; }
+.t3x-so-box .t3x-shelf-set { background: color-mix(in oklab, var(--foreground) 4%, transparent); padding: 8px; border-radius: 6px; margin: 3px 0 5px; }
+.t3x-so-box .t3x-shelf-units { margin: 0; flex-wrap: wrap; }
+.t3x-so-box .t3x-shelf-unit { padding-inline: 7px; }
+.t3x-so-box .t3x-shelf-summary { margin-top: 5px; }
+.t3x-so-box .t3x-shelf-input { width: 58px; }
+.t3x-so-box .t3x-shelf-stepper { font-size: 12px; }
 .t3x-so-btns { display: inline-flex; gap: 3px; flex: none; }
 .t3x-so-mv {
   width: 22px;
@@ -1785,9 +1843,6 @@ html:is([data-t3x-fh], [data-t3x-fb], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq
 .t3x-size { min-width: 40px; font-variant-numeric: tabular-nums; text-align: center; }
 .t3x-step-reset { margin-left: auto; }
 .t3x-shelf-set { margin-top: 10px; }
-.t3x-shelf-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; }
-.t3x-shelf-head .t3x-set-label { flex: 0 1 auto; font-weight: 500; }
-.t3x-shelf-clock { color: var(--muted-foreground); font-size: 11px; }
 .t3x-shelf-summary { margin-top: 2px; color: var(--muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; }
 .t3x-shelf-stepper { gap: 5px; margin-top: 5px; flex-wrap: wrap; }
 .t3x-shelf-input {

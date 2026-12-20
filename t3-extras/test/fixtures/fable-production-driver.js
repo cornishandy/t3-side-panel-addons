@@ -1,6 +1,6 @@
 // Runs inside the fable-browser test page, between the production pieces cut from extras.js.
 // C, lab, view, svgBar, NOW, MIN, HOUR, DAY come from the page.
-const { visibleLabs, compactLabel, spokenUsage, bTooltip, shortBarText, lineLayout, fitParts, sidebarCands, compactParts, lowScoped, composerSummary, lowRefills, fmtPct, fmtClock } = C;
+const { visibleLabs, compactLabel, spokenUsage, bTooltip, compactParts, lowScoped, lowShort, scopedPart, resetsTogether, lowRefills, composerSummary, fmtPct, fmtWhen, fmtClock } = C;
 let compactMode = true;
 const barsCompact = () => compactMode;
 const sig = (node, key) => { if (node.__sig === key) return false; node.__sig = key; return true; };
@@ -16,7 +16,7 @@ function h(tag, attrs, ...kids) {
   kids.forEach(add);
   return node;
 }
-/*MEASURE*/
+/*METERS*/
 /*KEY*/
 const settings = { usageComposer: true, handoverButton: false };
 const lastState = null;
@@ -26,6 +26,13 @@ const handoverBlocker = () => null;
 const bars = { /*BARS*/ };
 const chip = { /*CHIP*/ };
 
+window.mountMeter = (v, compact, px) => {
+  compactMode = compact;
+  const node = h("button", { "data-t3x": "bars", class: "t3x-bars" });
+  node.style.width = px + "px";
+  bars.update(node, [v], NOW);
+  return node;
+};
 const WEEK_AT = NOW + 3 * DAY + 17 * HOUR + 59 * MIN; // a single-digit hour, like the board's "Sun 3:59 PM"
 const mk = (opts) => {
   const l = lab(opts);
@@ -63,22 +70,47 @@ for (const mode of ["line", "side"]) {
       home.append(node);
       const v = mk(opts);
       bars.update(node, [v], NOW);
-      const el = node.querySelector(".t3x-bar-val");
-      const box = el.getBoundingClientRect();
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      const rects = [...range.getClientRects()].filter((r) => r.width > 0);
-      const lines = [...el.querySelectorAll(".t3x-ph")];
+      const find = (cls) => node.querySelector(".t3x-" + cls);
+      const rail = find("rail").getBoundingClientRect();
+      const modelRail = find("model-rail")?.getBoundingClientRect();
+      const overflow = [...node.querySelectorAll("span, time")].filter((el) =>
+        el.clientWidth && el.scrollWidth > el.clientWidth + 1 && !el.matches(".t3x-rail"));
       rows.push({
-        mode, name, px, today: !opts.fable || name === "fiveOnly" || name === "weekOnly",
-        text: el.textContent, shown: el.innerText.replace(/\s+/g, " ").trim(), width: el.clientWidth, scroll: el.scrollWidth, overflow: getComputedStyle(el).overflow,
-        warn: Boolean(el.querySelector(".t3x-low")),
-        lines: lines.map((x) => x.textContent), lineTops: [...new Set(lines.map((x) => Math.round(x.getBoundingClientRect().top)))],
-        textLeft: Math.min(...rects.map((r) => r.left)) - box.left, textRight: Math.max(...rects.map((r) => r.right)) - box.left,
+        mode, name, px, primary: find("main-left").firstChild.data, model: find("model")?.firstChild.data,
+        five: find("short")?.firstChild.data, reset: find("long-reset")?.querySelector("time")?.title,
+        shortReset: find("short")?.querySelector("time")?.dateTime, warn: find("model")?.classList.contains("t3x-low"),
+        overflow: overflow.map((el) => el.className), width: rail.width, text: node.innerText,
+        labelEnd: find("bar-label").getBoundingClientRect().right, left: rail.left, right: rail.right,
+        valueStart: find("main-left").getBoundingClientRect().left, title: find("bar").title,
+        details: !!find("other-left"), modelReset: find("model")?.querySelector("time")?.title,
+        modelGap: modelRail ? modelRail.y - rail.bottom : null,
+        ticks: [...node.querySelectorAll(".t3x-day")].map((el) => (el.getBoundingClientRect().x - rail.x) / rail.width),
+        primaryFill: find("bar").style.getPropertyValue("--t3x-left"),
+        modelFill: find("rail").style.getPropertyValue("--t3x-model-left"),
+        spoken: node.getAttribute("aria-label"),
       });
     }
   }
 }
+// No implicit seven-day ruler when boundaries are unknown. Fractional days count
+// backwards from the reset. Changing the reset must invalidate an unchanged fill.
+const probe = h("button", { class: "t3x-bars" });
+const clockCase = (hours, reset) => {
+  const item = lab({ week: 90 });
+  Object.assign(item.windows[0], { lengthSec: hours == null ? null : hours * 3600, resetsAt: reset });
+  bars.update(probe, [C.labView(item, NOW, {})], NOW);
+  return {
+    ticks: [...probe.querySelectorAll(".t3x-day")].map((el) => parseFloat(el.style.left)),
+    pace: probe.querySelector(".t3x-pace")?.style.left ?? null,
+    clock: probe.querySelector("time")?.dateTime ?? null,
+  };
+};
+const ruler = [clockCase(60, NOW + DAY), clockCase(30 * 24, NOW + DAY),
+  clockCase(null, WEEK_AT), clockCase(null, WEEK_AT + HOUR), clockCase(168, null), clockCase(168, NOW - MIN)];
+bars.update(probe, [{ name: "Gemini", id: "gemini", showUnknown: true, hasData: false }], NOW);
+const unknown = { text: probe.textContent, fill: !!probe.querySelector(".t3x-rail") };
+bars.update(probe, [], NOW);
+const empty = probe.textContent;
 // F6: the same node, a second per-model reading changes.
 compactMode = false;
 const changing = h("button", { "data-t3x": "bars", class: "t3x-bars" });
@@ -111,10 +143,12 @@ const chipOf = (opts) => {
 const withFable = chipOf({ week: 20, five: 20, fable: 30 });
 window.__PROD__ = {
   font: `${getComputedStyle(changing).fontWeight} ${getComputedStyle(changing).fontSize} ${getComputedStyle(changing).fontFamily}`,
-  rows,
-  clocks: { week: fmtClock(WEEK_AT, NOW), five: fmtClock(NOW + 2.5 * HOUR, NOW) },
+  rows, ruler, unknown, empty,
+  clocks: { week: fmtWhen(WEEK_AT), five: new Date(NOW + 2.5 * HOUR).toISOString() },
   tip: { before, after: afterWhole, frac71, frac70, spoken: changing.getAttribute("aria-label") },
   chip: { ...withFable, plainTitle: chipOf({ week: 20, five: 20 }).title },
   chipTie: chipOf({ week: 20, five: 38, fable: 38 }).text,
   chipTieWeek: chipOf({ week: 38, five: 20, fable: 38.3 }).text,
 };
+// Keep the screenshot gallery at the top of the viewport after taking measurements.
+home.replaceChildren();

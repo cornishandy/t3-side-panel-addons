@@ -307,6 +307,12 @@ test("Nightly 6145 thread groups work cleanly across Result Groups, D1 indicator
     const fitRes = await ev(`(async () => {
       document.getElementById("vp").style.height = "380px";
       window.dispatchEvent(new Event("resize"));
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const second = document.querySelector('button[data-sidebar-row="group:settled:gse2"]').closest("li");
+      if (!second.checkVisibility()) throw Error("Auto-fit overrode the manual two-group limit");
+      const saved = JSON.parse(localStorage.getItem("t3x:settings:v1") || "{}");
+      window.dispatchEvent(new StorageEvent("storage", { key: "t3x:settings:v1",
+        newValue: JSON.stringify({ ...saved, settledRule: { unit: "auto" } }) }));
       for (let i = 0; i < 40; i++) {
         if (document.querySelector('button[data-sidebar-row="group:settled:gse2"]').closest("li").hasAttribute("data-t3x-fit-folded")) break;
         await new Promise(r => setTimeout(r, 40));

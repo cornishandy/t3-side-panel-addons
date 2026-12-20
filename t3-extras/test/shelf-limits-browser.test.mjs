@@ -299,6 +299,11 @@ test("shelf limits (A''): count + time modes, real CDP clicks, draft guards, pag
     const file = { "/extras.css": "text/css", "/extras.js": "text/javascript" }[name];
     res.writeHead(200, { "Content-Type": `${file || "text/html"}; charset=utf-8`, "Cache-Control": "no-store" });
     if (name === "/font-catalog") return res.end(JSON.stringify({ families: [] }));
+    if (name === "/thread-times") {
+      const now = Date.now();
+      const threads = Object.fromEntries(Array.from({ length: 10 }, (_, i) => ["st" + (i + 1), { at: now - (i % 2 === 0 ? 1 : 36) * 3600e3 }]));
+      return res.end(JSON.stringify({ ok: true, asOf: now, localEnvironmentId: "env-1", threads }));
+    }
     if (name === "/grouping") {
       groupingRequests++;
       return res.end(JSON.stringify(buildGroupingPayload(groupingMode)));
@@ -376,11 +381,12 @@ test("shelf limits (A''): count + time modes, real CDP clicks, draft guards, pag
       })()`), "ready");
       await waitQuick();
     };
-    const openSettings = async () => {
+    const openSettings = async (editor = "snoozed") => {
       await ev(`window.__T3X_PICK_TEST__.openPanel(document.getElementById("anchor")), 1`);
       await waitQuick();
       await ev(`(() => { const d = document.querySelector(".t3x-more"); if (!d.open) d.querySelector("summary").click(); return 1; })()`);
       await waitQuick();
+      await realClick('[data-focus="limit-' + editor + '"]');
     };
     const snap = () => ev(`(() => {
       const ul = document.querySelector("#side ul");
@@ -422,6 +428,11 @@ test("shelf limits (A''): count + time modes, real CDP clicks, draft guards, pag
     assert.equal(s.snoozed.expanded, "false", "closed Snoozed stays closed on install");
     assert.deepEqual(s.settled.visible, ["st1", "st2", "st3"], "rows mode caps even without timestamps");
     assert.equal(s.settled.toggleText, "Show 7 more");
+    const shownSettled = () => ev(`(() => {
+      const el = document.querySelector('[data-testid="sidebar-settled-shelf-toggle"] [data-t3x-showing]');
+      return el ? [el.getAttribute("data-t3x-showing"), el.textContent] : null;
+    })()`);
+    assert.deepEqual(await shownSettled(), ["3", "41"], "loaded subset counts against the native total");
     assert.equal(s.settled.toggleHasThreadItem, false);
     assert.equal(s.nativeMoreVisible, false);
 
@@ -435,10 +446,14 @@ test("shelf limits (A''): count + time modes, real CDP clicks, draft guards, pag
     s = await snap();
     assert.equal(s.settled.visible.length, 10, "holding pointer on Show 6 more while row 1 had focus still expands cleanly");
     assert.equal(s.settled.toggleText, "Show fewer");
+    assert.equal(await shownSettled(), null, "native count restored once the limit is lifted");
 
     // 3. Sol Blocker 4: Same-scope <ul> replacement on native settled:more in ROWS mode keeps pagination reveal!
     await ev(`window.__HARNESS__.state.replaceUlOnMore = true, 1`);
-    await openSettings();
+    await openSettings("settled");
+    assert.equal((await snap()).settings.settledRule.autoCap, true, "unrelated changes leave old defaults flexible");
+    await realClick('[data-focus="shelf-unit-settled-rows"]');
+    assert.equal((await snap()).settings.settledRule.autoCap, false, "selecting Rows makes three exact");
     await realClick('[data-focus="shelf-input-settled"]');
     await ev(`(() => { const inp = document.querySelector('[data-focus="shelf-input-settled"]'); inp.value = "10"; return 1; })()`);
     await realKey("Enter", "Enter", 13);
@@ -550,7 +565,7 @@ test("shelf limits (A''): count + time modes, real CDP clicks, draft guards, pag
     groupingRequests = 0;
     await loadFresh({ timeGaps: false });
     await openSettings();
-    await realClick('[data-focus="shelf-unit-snoozed-hours"]');
+    await realClick('[data-focus="shelf-clock-snoozed-event"]');
     await settle();
     s = await snap();
     assert.ok(groupingRequests >= 1, "/grouping fetched for time mode even with timeGaps off");
@@ -559,15 +574,40 @@ test("shelf limits (A''): count + time modes, real CDP clicks, draft guards, pag
     assert.equal(s.snoozed.toggleText, "Show 4 later");
     assert.equal(await ev(`document.querySelector('[data-shelf-summary="snoozed"]').textContent`), "Waking in less than 12 hours · 3 now");
 
-    await realClick('[data-focus="shelf-unit-settled-hours"]');
+    await realClick('[data-focus="limit-settled"]');
+    await realClick('[data-focus="shelf-clock-settled-event"]');
     await settle();
     s = await snap();
     assert.equal(s.settled.visible.length, 6, "Settled <12h keeps 6 rows");
     assert.equal(s.settled.toggleText, "Show 4 older");
     assert.equal(await ev(`document.querySelector('[data-shelf-summary="settled"]').textContent`), "Settled less than 12 hours ago · 6 now");
 
+    await realClick('[data-focus="shelf-clock-settled-message"]');
+    await settle();
+    assert.deepEqual((await snap()).settled.visible, ["st1", "st3", "st5", "st7", "st9"], "last message is independent of settle order");
+    assert.equal((await snap()).settled.togglePrevThread, "st9", "reveal follows the last match");
+    await ev(`document.querySelector('[data-t3x-shelf-toggle="settled"]').click(); 1`);
+    await settle();
+    assert.equal((await snap()).settled.togglePrevThread, "st9", "Show fewer stays at the last match");
+    await realClick('[data-focus="shelf-clock-settled-event"]');
+    await settle();
+    assert.equal((await snap()).settled.visible.length, 6, "switch back to original settled clock");
+    // Type, then click the unit menu directly. Blur saves the old unit without
+    // replacing the select under the pointer, even when pointerup precedes change.
+    await ev(`(() => {
+      const inp = document.querySelector('[data-focus="shelf-input-settled"]');
+      inp.focus();
+      inp.value = "6";
+      window.timeMenu = document.querySelector('[data-focus="shelf-time-settled"]');
+      return 1;
+    })()`);
+    await realClick('[data-focus="shelf-time-settled"]');
+    assert.equal(await ev("window.timeMenu.isConnected"), true, "unit picker survives input commit");
+    assert.equal((await snap()).settings.settledRule.last.hours, 6);
+    if (await ev("window.timeMenu.matches(':open')")) await realKey("Escape", "Escape", 27);
     // 7. ZERO MATCHES in time mode (< 10 min on Settled -> 0 rows visible, "Show 10 older" anchored right after settled placeholder!).
-    await realClick('[data-focus="shelf-unit-settled-min"]');
+    await ev(`(() => { const sel = document.querySelector('[data-focus="shelf-time-settled"]'); sel.value="min"; sel.dispatchEvent(new Event("change")); return 1; })()`);
+    await waitQuick();
     await waitQuick();
     await ev(`(() => { const inp = document.querySelector('[data-focus="shelf-input-settled"]'); inp.focus(); inp.value = "10"; return 1; })()`);
     await realKey("Enter", "Enter", 13);
@@ -589,8 +629,9 @@ test("shelf limits (A''): count + time modes, real CDP clicks, draft guards, pag
     // activate Show 25 more via keyboard in real-T3 async mode (aria-disabled="true" in place, rows appended 80ms later) ->
     // 25 new rows load (20 < 48h, 5 > 48h) -> 30 rows show, 5 older rows fold behind "Show 5 older",
     // and focus transfers from hidden settled:more to Show 5 older!
-    await openSettings();
-    await realClick('[data-focus="shelf-unit-settled-days"]');
+    await openSettings("settled");
+    await realClick('[data-focus="shelf-clock-settled-event"]');
+    await ev(`(() => { const sel = document.querySelector('[data-focus="shelf-time-settled"]'); sel.value="days"; sel.dispatchEvent(new Event("change")); return 1; })()`);
     await waitQuick();
     await ev(`(() => { const inp = document.querySelector('[data-focus="shelf-input-settled"]'); inp.focus(); inp.value = "2"; return 1; })()`);
     await realKey("Enter", "Enter", 13);
@@ -674,6 +715,24 @@ test("shelf limits (A''): count + time modes, real CDP clicks, draft guards, pag
     assert.equal(s.settled.visible.length, 2, "st1 ('now') and st2 (0.9h) stay visible under < 1h");
     assert.equal(s.settled.toggleText, "Show 8 older");
 
+    // Reapplying CSS order must not move Show fewer after all expanded rows.
+    await loadFresh({
+      settledRule: { unit: "hours", value: 12, clock: "message" },
+      ungroupedOrder: ["active", "working", "settled", "snoozed"],
+    });
+    await settle();
+    const orderAtCut = () => ev(`(() => {
+      const ord = selector => Number(document.querySelector(selector).getAttribute("data-t3x-rg-ord"));
+      const cut = ord('[data-t3x="shelf-more-settled"]');
+      return ord('[data-thread-item="env-1:st9"]') < cut && cut < ord('[data-thread-item="env-1:st10"]');
+    })()`);
+    assert.equal(await orderAtCut(), true);
+    await realClick('[data-t3x-shelf-toggle="settled"]');
+    await ev(`window.__HARNESS__.renderList(); 1`);
+    await settle();
+    assert.equal((await snap()).settled.toggleText, "Show fewer");
+    assert.equal(await orderAtCut(), true);
+
     // 11. Multi-select, drag-and-drop, and teardown cleanup.
     groupingMode = "live";
     await loadFresh();
@@ -687,10 +746,12 @@ test("shelf limits (A''): count + time modes, real CDP clicks, draft guards, pag
     await ev(`window.__HARNESS__.dropSettledRow("st-dropped"), 1`);
     await settle();
     assert.equal((await snap()).settled.toggleText, "Show 8 more");
+    assert.ok(await shownSettled(), "native count carries the visible prefix before teardown");
     await ev(`window.t3xTeardown(), 1`);
     await waitQuick();
     assert.equal(await ev(`document.querySelectorAll('[data-t3x-shelf-folded], [data-t3x-settled-folded], [data-t3x^="shelf-more-"]').length`), 0);
 
+    assert.equal(await shownSettled(), null, "teardown restores native count");
     assert.deepEqual(exceptions, []);
   } finally {
     clearTimeout(killTimer);

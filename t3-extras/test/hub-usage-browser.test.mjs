@@ -71,18 +71,18 @@ function state(mode = "live") {
     usage: { fetchedAt: stamp, claudeHub, labs: [lu, second, codex] } };
 }
 
-// Locate the fitted value after a real ResizeObserver update and its post-layout refit.
-async function fitClock() {
+// A narrow sidebar keeps the urgent reset and the same scale in both densities.
+function fitClock() {
   const host = document.querySelector("aside");
-  for (let width = 226; width >= 145; width -= 2) {
+  const values = [];
+  for (const width of [226, 160, 145]) {
     host.style.width = width + "px";
-    await new Promise(requestAnimationFrame);
-    await new Promise(requestAnimationFrame);
-    const value = host.querySelectorAll(".t3x-bar-val")[2];
-    const time = value.querySelector("time");
-    if (time && value.scrollWidth <= value.clientWidth + 1) return [value.innerText, time.title];
+    const row = host.querySelectorAll(".t3x-bar")[2];
+    const time = row.querySelector(".t3x-long-reset time");
+    values.push([row.querySelector(".t3x-main-left").innerText, time.innerText, time.title,
+      time.getBoundingClientRect().width > 0, row.querySelector(".t3x-rail").clientWidth >= 32, row.scrollWidth <= row.clientWidth + 1]);
   }
-  return [];
+  return values;
 }
 
 // Only the loopback service is substituted. The HTML provides the same three host anchors as T3.
@@ -217,9 +217,9 @@ test("real sidebar, header, composer and popover in dark and light, including a 
       await wait('document.querySelector(".t3x-bars").classList.contains("t3x-bars-c")');
       assert.deepEqual(await ev(rows), ["Ultra", "Ultra 2", "Codex"]);
       assert.match(await ev('document.querySelector(".t3x-bars").getAttribute("aria-label")'), /Claude Ultra 2/);
-      // Resize an actual column until the shortened clock fits but the full local time doesn't.
+      // Resize the actual column, including widths where healthy resets give way.
       const fit = await ev("(" + fitClock.toString() + ")()");
-      assert.deepEqual(fit, ["5% · Sun 3:59p", "Sun 3:59 PM"]);
+      assert.deepEqual(fit, [226, 160, 145].map(width => [width === 226 ? "5% left" : "5%", "Sun 3:59p", "Week resets Sun 3:59 PM", true, true, true]));
       await ev('document.querySelector("aside").style.width="226px"');
     }
 

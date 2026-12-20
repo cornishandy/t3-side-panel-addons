@@ -1472,8 +1472,8 @@ test("stale estimates explain freshness even when a failed refresh kept a recent
 
 test("sidebar shelf rules (A''): defaults, unit ranges, per-unit memory, legacy migration, and input parsing", () => {
   const d = C.readSettings(null);
-  assert.deepEqual(plain(d.snoozedRule), { unit: "rows", value: 3, lastUnit: "rows", last: { rows: 3, min: 30, hours: 12, days: 1 } });
-  assert.deepEqual(plain(d.settledRule), { unit: "rows", value: 3, lastUnit: "rows", last: { rows: 3, min: 30, hours: 12, days: 1 } });
+  assert.deepEqual(plain(d.snoozedRule), { unit: "rows", value: 3, lastUnit: "rows", last: { rows: 3, min: 30, hours: 12, days: 1 }, autoCap: true });
+  assert.deepEqual(plain(d.settledRule), { unit: "rows", value: 3, lastUnit: "rows", last: { rows: 3, min: 30, hours: 12, days: 1 }, autoCap: true });
 
   // Valid independent rules across rows, min, hours, days, and all with per-unit memory.
   const ok = C.readSettings(JSON.stringify({
@@ -1867,6 +1867,112 @@ test("sidebar result status groups & section order: defaults, normalization, mov
   assert.deepEqual(plain(C.resolveWorkingHysteresis("g1", "read-first", 5000, holdMap, 4000)), { bucket: "read-first", wakeAt: null });
   C.resolveWorkingHysteresis("g2", "working", 1000, holdMap, 4000);
   assert.deepEqual(plain(C.resolveWorkingHysteresis("g2", "needs-input", 1500, holdMap, 4000)), { bucket: "needs-input", wakeAt: null }, "Needs input bypasses grace immediately");
+});
+
+test("each section has independent row/time limits, with legacy shelves and optional timestamp labels", () => {
+  const st = C.readSettings(JSON.stringify({
+    showLastMessageTime: false, snoozedLimit: 7, settledRule: { unit: "days", value: 3 },
+    workingRule: { unit: "rows", value: 2 }, "read-firstRule": { unit: "hours", value: 6, last: { rows: 8 } },
+    otherRule: { unit: "weeks" }, "needs-inputRule": { unit: "all" },
+  }));
+  assert.deepEqual(Object.keys(C.SECTION_LIMITS).sort(), [...C.FIT_SECTIONS].sort());
+  assert.equal(st.snoozedRule.value, 7);
+  assert.equal(st.settledRule.value, 3);
+  assert.equal(st.otherRule.unit, "auto");
+  assert.equal(st.workingRule.value, 2);
+  assert.equal(st["read-firstRule"].last.rows, 8);
+  assert.equal(st["read-firstRule"].value, 6);
+  assert.equal(st["needs-inputRule"].unit, "all");
+  assert.equal(C.needsMessageTimes(st), true);
+  st["read-firstRule"].unit = "auto";
+  assert.equal(C.needsMessageTimes(st), false);
+  st.settledRule.clock = "message";
+  assert.equal(C.needsMessageTimes(st), true);
+  assert.equal(C.readSettings(JSON.stringify(st)).settledRule.clock, "message");
+  for (const id of C.FIT_SECTIONS) {
+    assert.equal(C.parseShelfInput("0", id, "rows"), 1);
+    assert.equal(C.parseShelfInput("60", id, "min"), 60);
+    assert.equal(C.parseShelfInput("3.14", id, "hours"), null);
+  }
+});
+
+test("manual section limits reserve space, honor protection and show a reveal even with zero matches", () => {
+  const opts = { now: NOW, foldHeight: 25 };
+  const items = [3, 1, 4, 0, 5].map((n) => ({ height: 40, messageAt: NOW - n * H }));
+  const input = [
+    { id: "working", rule: { unit: "rows", value: 2 }, items },
+    { id: "read-first", rule: { unit: "hours", value: 1 }, items },
+    { id: "active", rule: { unit: "auto" }, items },
+    { id: "snoozed", rule: { unit: "all" }, items },
+  ];
+  const plan = (h) => plain(C.sectionDisplayPlan(input, h, opts).sections);
+  let p = plan(200);
+  assert.deepEqual(p.working.folded, [false, false, true, true, true]);
+  assert.deepEqual(p["read-first"].folded, [true, true, true, false, true]);
+  assert.equal(p.active.hiddenCount, 4);
+  assert.equal(p.snoozed.hiddenCount, 0, "No limit wins over Auto-fit");
+  p = plan(Infinity);
+  assert.equal(p.active.hiddenCount, 0);
+  assert.equal(p.working.hiddenCount, 3);
+  assert.equal(p["read-first"].toggleAfterIndex, 3, "the first row is old but the fourth matches");
+  input[1].expanded = true;
+  assert.equal(plan(Infinity)["read-first"].toggleMode, "fewer");
+  assert.equal(plan(Infinity)["read-first"].toggleAfterIndex, 3);
+  input[1].expanded = false;
+  items[3].messageAt = NOW - H;
+  assert.equal(plan(Infinity)["read-first"].hiddenCount, 5);
+  assert.equal(plan(Infinity)["read-first"].toggleAfterIndex, -1);
+  items[1].messageAt = null;
+  items[2].messageAt = NOW + 3 * MIN;
+  items[4].protected = true;
+  assert.deepEqual(plan(Infinity)["read-first"].folded, [true, false, false, true, false]);
+  assert.deepEqual(plan(Infinity).working.folded, [false, false, true, true, false]);
+  for (const shelf of ["snoozed", "settled"]) {
+    const rule = { unit: "hours", value: 1, clock: "message" };
+    assert.deepEqual(plain(C.shelfFoldPlan(items, rule, false, { shelf, now: NOW }).folded), [true, false, false, true, false]);
+  }
+});
+
+test("saved shelf rules have priority on the first run, even in a short viewport", () => {
+  const items = Array.from({ length: 5 }, () => ({ height: 36 }));
+  const rows = (rule) => C.sectionDisplayPlan([
+    { id: "active", items },
+    { id: "settled", items, rule },
+  ], 150, { foldHeight: 29 }).sections.settled.hiddenCount;
+  for (const saved of [
+    { settledRule: { unit: "rows", value: 5 } },
+    { settledRule: { unit: "hours", value: 3 } },
+    { settledRule: { unit: "all" } },
+    { settledLimit: 5 },
+  ]) {
+    const first = C.readSettings(JSON.stringify(saved));
+    const restored = C.readSettings(JSON.stringify(first));
+    assert.equal(rows(first.settledRule), 0);
+    assert.equal(rows(restored.settledRule), 0);
+  }
+  const fresh = C.readSettings(null);
+  assert.equal(rows(fresh.settledRule), 4);
+  assert.equal(rows(C.readSettings(JSON.stringify(fresh)).settledRule), 4);
+});
+
+test("old three-row defaults stay flexible, explicit three stays exact on reload", () => {
+  const items = Array.from({ length: 3 }, () => ({ height: 36 }));
+  for (const id of ["snoozed", "settled"]) {
+    const key = id + "Rule";
+    const read = raw => C.readSettings(JSON.stringify(raw))[key];
+    const hidden = rule => C.sectionDisplayPlan([
+      { id: "active", items }, { id, items, rule },
+    ], 150, { foldHeight: 29 }).sections[id].hiddenCount;
+    for (const raw of [{ [id + "Limit"]: 3 }, { [key]: { unit: "rows", value: 3 } }]) {
+      const old = read(raw);
+      assert.equal(hidden(old), 2);
+      assert.equal(hidden(read({ [key]: old })), 2);
+      const explicit = read({ [key]: { ...old, autoCap: false } });
+      assert.equal(C.shelfRuleEqual(old, explicit), false);
+      assert.equal(hidden(explicit), 0);
+      assert.equal(hidden(read({ [key]: explicit })), 0);
+    }
+  }
 });
 
 test("leave never treats text, attached files, quoted replies or unreadable drafts as empty", () => {

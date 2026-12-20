@@ -172,6 +172,13 @@
     }
     return out;
   }
+  const UNGROUPED_DEFAULT = Object.freeze(["active", "working", "snoozed", "settled"]);
+  function ungroupedOrder(s) {
+    // Inherit the old layout until an ungrouped order is explicitly saved.
+    // Moving Active must never compress the saved, interleaved status groups.
+    if (s.ungroupedOrder) return s.ungroupedOrder;
+    return [...new Set(s.sectionOrder.map(id => RESULT_GROUP_IDS.includes(id) ? "active" : id))];
+  }
   function sectionOrderIsDefault(order) {
     if (!Array.isArray(order) || order.length !== SECTION_ORDER_DEFAULT.length) return false;
     return SECTION_ORDER_DEFAULT.every((id, i) => order[i] === id);
@@ -282,19 +289,32 @@
       }),
     }),
   });
+  // Only the two native shelves have wake/settle clocks and legacy storage keys.
+  const SECTION_LIMITS = Object.freeze({
+    ...SHELF_LIMITS,
+    ...Object.fromEntries([...RESULT_GROUP_IDS, "working", "pinned", "active", "older"].map((id) => [id, {
+      label: SECTION_META[id]?.label ?? ({ pinned: "Pinned", active: "Active", older: "Older" })[id],
+      key: id + "Rule",
+      units: { ...SHELF_LIMITS.snoozed.units, rows: { min: 1, max: 100, def: 3 } },
+    }])),
+  });
   function defaultShelfRule(shelf) {
-    const cfg = SHELF_LIMITS[shelf];
+    const cfg = SECTION_LIMITS[shelf];
     const last = {};
     for (const u of SHELF_UNITS) last[u] = cfg.units[u].def;
-    return { unit: "rows", value: cfg.units.rows.def, lastUnit: "rows", last };
+    // Old versions saved the three-row default even on unrelated edits.
+    // Explicitly choosing three in the new editor records autoCap: false.
+    return SHELF_LIMITS[shelf]
+      ? { unit: "rows", value: cfg.units.rows.def, lastUnit: "rows", last, autoCap: true }
+      : { unit: "auto", value: cfg.units.rows.def, lastUnit: "rows", last };
   }
   function parseShelfUnitValue(v, shelf, unit) {
-    const u = SHELF_LIMITS[shelf]?.units?.[unit];
+    const u = SECTION_LIMITS[shelf]?.units?.[unit];
     if (!u) return null;
     return Number.isInteger(v) && v >= u.min && v <= u.max ? v : null;
   }
   function normalizeShelfRule(rawRule, legacyVal, legacyLast, shelf) {
-    const cfg = SHELF_LIMITS[shelf];
+    const cfg = SECTION_LIMITS[shelf];
     if (!cfg) return null;
     const base = defaultShelfRule(shelf);
     if (rawRule && typeof rawRule === "object" && !Array.isArray(rawRule)) {
@@ -305,13 +325,16 @@
           if (v !== null) last[u] = v;
         }
       }
-      const unit = rawRule.unit === "all" || SHELF_UNITS.includes(rawRule.unit) ? rawRule.unit : "rows";
-      const lastUnit = unit !== "all" ? unit : (SHELF_UNITS.includes(rawRule.lastUnit) ? rawRule.lastUnit : "rows");
-      const valUnit = unit === "all" ? lastUnit : unit;
+      const unit = ["auto", "all", ...SHELF_UNITS].includes(rawRule.unit) ? rawRule.unit : base.unit;
+      const lastUnit = SHELF_UNITS.includes(unit) ? unit : (SHELF_UNITS.includes(rawRule.lastUnit) ? rawRule.lastUnit : "rows");
+      const valUnit = lastUnit;
       const parsedVal = parseShelfUnitValue(rawRule.value, shelf, valUnit);
       const value = parsedVal ?? last[valUnit];
-      if (unit !== "all") last[unit] = value;
-      return { unit, value, lastUnit, last };
+      if (SHELF_UNITS.includes(unit)) last[unit] = value;
+      const rule = { unit, value, lastUnit, last };
+      if (SHELF_LIMITS[shelf] && rawRule.clock === "message") rule.clock = "message";
+      if (base.autoCap && unit === "rows" && value === base.value) rule.autoCap = rawRule.autoCap !== false;
+      return rule;
     }
     // Migrate legacy D'' numeric/"all" keys cleanly into unit="rows" / "all".
     if (legacyVal === "all") {
@@ -320,13 +343,15 @@
     }
     const n = parseShelfUnitValue(legacyVal, shelf, "rows");
     if (n !== null) {
+      if (base.autoCap && n === base.value) return base;
       return { unit: "rows", value: n, lastUnit: "rows", last: { ...base.last, rows: n } };
     }
     return base;
   }
   function shelfRuleEqual(a, b) {
     if (!a || !b) return a === b;
-    return a.unit === b.unit && (a.unit === "all" || a.value === b.value);
+    return a.unit === b.unit && a.clock === b.clock && a.autoCap === b.autoCap
+      && (a.unit === "all" || a.unit === "auto" || a.value === b.value);
   }
   function isShelfTimeRule(rule) {
     return Boolean(rule && Object.prototype.hasOwnProperty.call(SHELF_UNIT_MS, rule.unit));
@@ -339,15 +364,18 @@
     return "";
   }
   function shelfRuleSummary(shelf, rule, liveCount = null) {
+    if (rule?.autoCap) return "Up to " + rule.value + " rows with Auto-fit";
+    if (rule?.unit === "auto") return "Follows Auto-fit";
     if (!rule || rule.unit === "all") return "All rows";
-    if (rule.unit === "rows") return rule.value === 1 ? "First 1 row" : `First ${rule.value} rows`;
+    if (rule.unit === "rows") return rule.value === 1 ? "First row" : `First ${rule.value} rows`;
     const span = `${rule.value} ${shelfUnitLabel(rule.unit, rule.value)}`;
-    const base = shelf === "snoozed" ? `Waking in less than ${span}` : `Settled less than ${span} ago`;
+    const base = !SHELF_LIMITS[shelf] || rule.clock === "message" ? "Last message within " + span
+      : shelf === "snoozed" ? `Waking in less than ${span}` : `Settled less than ${span} ago`;
     return Number.isInteger(liveCount) ? `${base} \u00b7 ${liveCount} now` : base;
   }
   /** Typed Settings input: unsigned digits clamp to [min, max] for the active unit; empty or non-digit text is invalid (null). */
   function parseShelfInput(text, shelf, unit = "rows") {
-    const u = SHELF_LIMITS[shelf]?.units?.[unit];
+    const u = SECTION_LIMITS[shelf]?.units?.[unit];
     if (!u) return null;
     const trimmed = String(text ?? "").trim();
     if (!/^\d+$/.test(trimmed)) return null;
@@ -553,10 +581,14 @@
     if (FOOTER_MADE_PREVIEWS.some(([v]) => v === s.footerMadePreview)) out.footerMadePreview = s.footerMadePreview;
     if (OLDER_AFTER.some(([v]) => v === s.olderAfter)) out.olderAfter = s.olderAfter;
     if (TITLE_LINES.includes(s.titleLines)) out.titleLines = s.titleLines;
-    for (const [shelf, cfg] of Object.entries(SHELF_LIMITS)) {
-      out[cfg.key] = normalizeShelfRule(s[cfg.key], s[cfg.legacyKey], s[cfg.legacyLastKey], shelf);
+    for (const [shelf, cfg] of Object.entries(SECTION_LIMITS)) {
+      out[cfg.key] = normalizeShelfRule(s[cfg.key], cfg.legacyKey && s[cfg.legacyKey], cfg.legacyLastKey && s[cfg.legacyLastKey], shelf);
     }
     out.sectionOrder = normalizeSectionOrder(s.sectionOrder);
+    if (Array.isArray(s.ungroupedOrder) && s.ungroupedOrder.length === UNGROUPED_DEFAULT.length
+        && UNGROUPED_DEFAULT.every(id => s.ungroupedOrder.includes(id))) {
+      out.ungroupedOrder = s.ungroupedOrder;
+    }
     out.resultGroupOpen = normalizeResultGroupOpen(s.resultGroupOpen);
     out.popSpots = readSpots(s.popSpots);
     if (s.fontHead || s.fontBody) {
@@ -1832,9 +1864,9 @@
     return plain(fitParts(sidebarCands(v, now), px, measure));
   }
   /** Spoken label: every reading, each named, including ones the fitted line gave way. */
-  function spokenUsage(v) {
+  function spokenUsage(v, includeSimple = false) {
     if (!v?.hasData) return null;
-    if (!v.barScoped && !(v.scopedNoReading ?? []).length) return null;
+    if (!includeSimple && !v.barScoped && !(v.scopedNoReading ?? []).length) return null;
     const bits = [`${v.longWord} ${fmtPct(v.lp.left)} left`];
     if (v.short) bits.push(v.blocked ? `${v.shortWord} blocked` : `${v.shortWord} ${fmtPct(v.sp.left)} left`);
     for (const e of v.scoped ?? []) bits.push(`${e.name} ${fmtPct(e.left)} left`);
@@ -2016,7 +2048,7 @@
   }
 
   /** B's tooltip (Astra round 2, exact wording; "Week" becomes "Month" for monthly plans). */
-  function bTooltip(v, now) {
+  function bTooltip(v, now, sidebar = false) {
     const note = v?.note ? ` ${v.note}` : "";
     if (!v?.hasData) return `${v?.name ?? "Lab"} · This Mac.${note} Usage unavailable: ${v?.noMeter ?? "no reading yet"}.${known(v?.age) ? ` Last checked ${fmtAge(v.age)}${v.stale ? " (stale)" : ""}.` : ""}`;
     const lp = v.lp;
@@ -2031,7 +2063,10 @@
     if (v.short) {
       if (v.blocked) out.push(`${v.shortWord}: blocked by the ${v.longAdj} limit until ${fmtWhen(v.long.resetsAt)}.`);
       else out.push(`${v.shortWord}: ${fmtPct(v.sp.left)} left; even pace ${known(v.sp.timeLeft) ? `${v.sp.timeLeft}% left` : "unknown"}; resets ${fmtWhen(v.short.resetsAt)}.`);
-      out.push(`Amber tank means spending more than 5 percentage points ahead of the ${v.shortWord} clock.`);
+      if (!sidebar) out.push(`Amber tank means spending more than 5 percentage points ahead of the ${v.shortWord} clock.`);
+    }
+    if (sidebar && lp.bounds && lp.bounds.end - lp.bounds.start > DAY && lp.bounds.end - lp.bounds.start <= 31 * DAY) {
+      out.push("Faint marks show days. The taller mark shows even pace.");
     }
     if (lp.bounds?.assumed) out.push(`Pace assumed: ${v.name} doesn't report its window length.`);
     for (const e of v.scoped ?? []) out.push(`${e.name}: ${fmtPct(e.left)} left${known(e.resetsAt) ? `; resets ${fmtWhen(e.resetsAt)}` : ""}.`);
@@ -3713,6 +3748,17 @@
     return "unknown";
   }
 
+  function evaluateMessageAge(at, limitMs, now) {
+    if (!Number.isFinite(at) || at <= 0 || at > now + 120e3) return "unknown";
+    return now - at < limitMs ? "match" : "outside";
+  }
+  function needsMessageTimes(st) {
+    return st.showLastMessageTime || Object.entries(SECTION_LIMITS).some(([id, cfg]) => {
+      const rule = st[cfg.key];
+      return isShelfTimeRule(rule) && (!SHELF_LIMITS[id] || rule.clock === "message");
+    });
+  }
+
   /** Plan which mounted rows of an open shelf fold behind its rule (rows, time, or all).
    *  Protected rows (open route thread or focused/renaming row) are never hidden and never consume
    *  ordinary slots in rows mode. Unknown-time rows fail open ONLY in time mode (never rows mode).
@@ -3723,7 +3769,7 @@
     const rule = typeof ruleOrLimit === "object" && ruleOrLimit !== null
       ? ruleOrLimit
       : (ruleOrLimit === "all" ? { unit: "all", value: 3 } : { unit: "rows", value: ruleOrLimit });
-    if (!rule || rule.unit === "all") {
+    if (!rule || rule.unit === "all" || rule.unit === "auto") {
       return { folded, hiddenCount: 0, showToggle: false, toggleAfterIndex: -1, toggleMode: null, hideNativeMore: false, liveCount: null };
     }
     if (rule.unit === "rows") {
@@ -3757,29 +3803,32 @@
     const shelf = opts.shelf || "settled";
     const now = Number.isFinite(opts.now) ? opts.now : Date.now();
     const snapshotFresh = Boolean(opts.snapshotFresh);
+    const byMessage = !SHELF_LIMITS[shelf] || rule.clock === "message";
     const overflow = [];
+    let lastVisible = -1;
     let matchCount = 0;
     let knownCount = 0;
     for (let i = 0; i < list.length; i++) {
-      const ev = evaluateShelfRowTime(shelf, list[i], limitMs, now, snapshotFresh);
+      const ev = byMessage
+        ? evaluateMessageAge(list[i]?.messageAt, limitMs, now)
+        : evaluateShelfRowTime(shelf, list[i], limitMs, now, snapshotFresh);
       if (ev !== "unknown") knownCount++;
       if (ev === "match") matchCount++;
-      if (list[i]?.protected) continue;
-      if (ev === "outside") overflow.push(i);
+      if (!list[i]?.protected && ev === "outside") overflow.push(i);
+      else lastVisible = i;
     }
     const liveCount = list.length === 0 ? 0 : (knownCount > 0 ? matchCount : null);
     if (!overflow.length) {
       return { folded, hiddenCount: 0, showToggle: false, toggleAfterIndex: -1, toggleMode: null, hideNativeMore: false, liveCount };
     }
-    const firstOverflow = overflow[0];
-    // Anchor directly after the contiguous visible run (firstOverflow - 1);
-    // when 0 ordinary rows match (firstOverflow === 0), -1 anchors below the shelf header/placeholder.
-    const toggleAfterIndex = firstOverflow - 1;
+    // Message ages can be interleaved in any section. Keep the reveal after
+    // the final visible row even when expanded, or at the header if none match.
+    const toggleAfterIndex = byMessage ? lastVisible : overflow[0] - 1;
     if (expandedAll) {
       return { folded, hiddenCount: 0, showToggle: true, toggleAfterIndex, toggleMode: "fewer", hideNativeMore: false, liveCount };
     }
     for (const i of overflow) folded[i] = true;
-    const toggleMode = shelf === "settled" ? "older" : "later";
+    const toggleMode = shelf === "snoozed" && rule.clock !== "message" ? "later" : "older";
     return { folded, hiddenCount: overflow.length, showToggle: true, toggleAfterIndex, toggleMode, hideNativeMore: true, liveCount };
   }
 
@@ -3794,6 +3843,31 @@
     const minLen = Math.min(prevKeys.length, nextKeys.length);
     if (minLen >= 1 && overlap * 2 < minLen) return true;
     return false;
+  }
+
+  // Reserve manual sections first. Only the remaining space goes to Auto-fit.
+  // A manual row/time choice works even if the list has no measurable viewport.
+  function sectionDisplayPlan(sections, availableHeight, opts) {
+    const manual = Object.create(null);
+    const automatic = [];
+    for (const s of sections) {
+      const rule = s.rule;
+      const native = Boolean(SHELF_LIMITS[s.id]);
+      if (!rule || rule.unit === "auto" || (native && rule.autoCap)) {
+        automatic.push(s);
+        continue;
+      }
+      // Native shelf rules were applied before measuring. Never fold these twice.
+      const plan = shelfFoldPlan(s.items, native ? "all" : rule, s.expanded, { shelf: s.id, now: opts.now });
+      manual[s.id] = { ...plan, displayHidden: plan.hiddenCount, overridesShelfToggle: false, hideNativeMore: false };
+      for (let i = 0; i < s.items.length; i++) {
+        if (!plan.folded[i]) availableHeight -= s.items[i].height;
+      }
+      availableHeight -= (plan.showToggle ? opts.foldHeight : 0) + (s.shelfToggleH || 0) + (s.nativeMoreH || 0);
+    }
+    const plan = fitSectionsPlan(automatic, availableHeight, opts);
+    Object.assign(plan.sections, manual);
+    return plan;
   }
 
   /** Dynamic sidebar auto-fit (Option A): given the sidebar's populated sections and the vertical
@@ -3873,39 +3947,43 @@
     // budgets, row counts, or toggle placement, eliminating mid-click and post-click thread shifts.
     const allocate = (outProt) => {
       const cut = Object.create(null);
+      const hidden = Object.create(null);
       let used = 0;
-      const hiddenRemaining = (s, k) => {
-        const pset = outProt?.[s.id];
-        let count = 0;
-        for (let i = k; i < s.items.length; i++) if (!pset?.has(i)) count++;
-        return count;
-      };
       for (const s of prepared) {
-        const minCut = s.items.length > 0 ? 1 : 0;
+        const n = s.items.length;
+        const minCut = n > 0 ? 1 : 0;
         cut[s.id] = minCut;
         if (minCut) used += s.heights[0];
         const pset = outProt?.[s.id];
-        if (pset) for (const idx of pset) if (idx >= minCut) used += s.heights[idx];
-        if (hiddenRemaining(s, minCut) > 0) used += foldH;
+        let protBelow = 0;
+        if (pset) {
+          for (const idx of pset) {
+            if (idx >= minCut) {
+              used += s.heights[idx];
+              if (idx < n) protBelow++;
+            }
+          }
+        }
+        const remHidden = n - minCut - protBelow;
+        hidden[s.id] = remHidden;
+        if (remHidden > 0) used += foldH;
         else used += s.unexpandedFooterH;
       }
       let rem = Math.max(0, availableHeight - used);
-      const costOfNext = (s) => {
-        const k = cut[s.id];
-        if (k >= s.items.length) return Infinity;
-        const pset = outProt?.[s.id];
-        const rowCost = pset?.has(k) ? 0 : s.heights[k];
-        const hadHidden = hiddenRemaining(s, k) > 0;
-        const willHaveHidden = hiddenRemaining(s, k + 1) > 0;
-        // Revealing the last hidden row removes our fold control (restoring shelfToggleH/nativeMoreH if needed).
-        const toggleDelta = hadHidden && !willHaveHidden ? (s.unexpandedFooterH - foldH) : 0;
-        return Math.max(0, rowCost + toggleDelta);
-      };
       const tryGrow = (s) => {
         if (!s) return false;
-        const c = costOfNext(s);
+        const id = s.id;
+        const k = cut[id];
+        if (k >= s.items.length) return false;
+        const pset = outProt ? outProt[id] : null;
+        const isProt = pset ? pset.has(k) : false;
+        const rowCost = isProt ? 0 : s.heights[k];
+        // Revealing the last hidden row removes our fold control (restoring shelfToggleH/nativeMoreH if needed).
+        const toggleDelta = !isProt && hidden[id] === 1 ? (s.unexpandedFooterH - foldH) : 0;
+        const c = Math.max(0, rowCost + toggleDelta);
         if (c <= rem) {
-          cut[s.id]++;
+          cut[id] = k + 1;
+          if (!isProt) hidden[id]--;
           rem -= c;
           return true;
         }
@@ -3915,26 +3993,33 @@
       const work = byId.working;
       if (work) {
         const target = Math.min(3, work.items.length);
-        const visWork = () => {
-          const pset = outProt?.working;
-          let extra = 0;
-          if (pset) for (const idx of pset) if (idx >= cut.working) extra++;
-          return cut.working + extra;
-        };
-        while (visWork() < target && tryGrow(work)) { /* grow working */ }
+        while (work.items.length - hidden.working < target && tryGrow(work)) { /* grow working */ }
       }
+      const growRoundRobin = (order) => {
+        const active = [];
+        for (let i = 0; i < order.length; i++) {
+          const s = byId[order[i]];
+          if (s && cut[s.id] < s.items.length) active.push(s);
+        }
+        let len = active.length;
+        while (len > 0) {
+          if (len === 1) {
+            const s = active[0];
+            while (tryGrow(s)) { /* grow sole remaining section */ }
+            break;
+          }
+          let nextLen = 0;
+          for (let i = 0; i < len; i++) {
+            const s = active[i];
+            if (tryGrow(s) && cut[s.id] < s.items.length) active[nextLen++] = s;
+          }
+          len = nextLen;
+        }
+      };
       // Phase 2: fair round-robin across primary sections (Active, Working, Pinned, open Older, and Result Groups).
-      let progressed = true;
-      while (progressed) {
-        progressed = false;
-        for (const id of primaryOrder) if (tryGrow(byId[id])) progressed = true;
-      }
+      growRoundRobin(primaryOrder);
       // Phase 3: leftover vertical space fills secondary shelves (Snoozed, Settled).
-      progressed = true;
-      while (progressed) {
-        progressed = false;
-        for (const id of FIT_SECONDARY) if (tryGrow(byId[id])) progressed = true;
-      }
+      growRoundRobin(FIT_SECONDARY);
       return cut;
     };
 
@@ -4123,7 +4208,7 @@
     groupMemberStatus, groupPreviewPlan,
     claudeVerdictParts,
     rowAgeHours, olderCutoff, olderRows, olderTitle, OLDER_AFTER, TITLE_LINES, titleSuffix, gapsBefore,
-    SHELF_UNITS, SHELF_UNIT_MS, SHELF_LIMITS, defaultShelfRule, normalizeShelfRule, shelfRuleEqual, isShelfTimeRule, shelfRuleSummary, parseShelfInput, parseSettledBadgeInterval, shelfSnapshotOrderValid, evaluateShelfRowTime, shelfFoldPlan, shelfScopeChanged, FIT_SECTIONS, fitSectionsPlan,
+    SHELF_UNITS, SHELF_UNIT_MS, SHELF_LIMITS, defaultShelfRule, normalizeShelfRule, shelfRuleEqual, isShelfTimeRule, shelfRuleSummary, parseShelfInput, parseSettledBadgeInterval, shelfSnapshotOrderValid, evaluateShelfRowTime, shelfFoldPlan, shelfScopeChanged, FIT_SECTIONS, fitSectionsPlan, sectionDisplayPlan, needsMessageTimes, SECTION_LIMITS,
     RESULT_GROUPS, RESULT_GROUP_IDS, RESULT_GROUP_RANK, WORKING_GRACE_MS, SECTION_ORDER_DEFAULT, SECTION_META, normalizeSectionOrder, sectionOrderIsDefault, moveSectionOrder, reorderSectionOrder, normalizeResultGroupOpen, classifyRowResultGroup, isFailureHold, workFailHeaderPillText, workFailHeaderAriaSuffix, resolveWorkingHysteresis,
     DEFAULTS, POP_KINDS, readSpots, spotFrom, clearSpot, LEGACY_PRESETS, INTERFACE_TARGETS, FONT_ROLES, HIST, bLegend, readSettings, fontVisible, fontUserHidden, fontListed, fontOptions, fontNeighbor, fontTags, T3_FONTS, parseRoute, hasDraft, widthPct, widthLines, screenBlock, storyBlock, fontMenuMark, fontMenuMarkAfterPill, hideFootCopy, fitSwapKeep,
     FONT_GROUPS, normalizeCatalog, FONT_TEXT, BOLD_SAME_CHECKED, firstFamily, usageSentence, fontAbout, creditText, besideSpot, normId, fmtPct, fmtAge, fmtReset, fmtWhen,
@@ -4133,7 +4218,7 @@
     forecast, seriesSegments, mergeSeries, dGeometry, fmtClock, lowRefills, compactParts, composerLabel, labUsageFailedSince, antigravityUsageFailedSince, grokUsageFailedSince, toolGates, labsForMerge, labFailure, antigravityFailure, grokFailure, handoverGate, HANDOVER_REQUEST, chainLabel, contrast, STALE_MS, T3_STALE_MS,
     DETAILS_MODES, detailsCorridor, inRect,
     fmtShortAge, fmtLastMsgExact, fmtLastMsgTooltip, classifyLastMsgSlot,
-    wrapMatchMedia, refreshNarrowSidebar, sidebarCands, lineCands, lineGroups, lineLayout, fitParts, plain, forecastBlocks, fableForecast, fableLegend, scopedRowText, spokenUsage, shortBarText, scopedModelOf, resetsTogether, stopLeftOf, lowScoped,
+    wrapMatchMedia, refreshNarrowSidebar, lowShort, scopedPart, sidebarCands, lineCands, lineGroups, lineLayout, fitParts, plain, forecastBlocks, fableForecast, fableLegend, scopedRowText, spokenUsage, shortBarText, scopedModelOf, resetsTogether, stopLeftOf, lowScoped,
   };
   if (W.__T3X_TEST__) {
     W.__T3X_TEST__.core = core;
@@ -4965,7 +5050,7 @@
     const next = pop.el.querySelector(`[data-focus="${CSS.escape(focusKey)}"]`);
     let focus = next;
     const match = /^(prev|next|minus|plus|reset)-(\w+)$/.exec(focusKey);
-    const shelfMatch = /^shelf-(minus|plus|input|unit)-(snoozed|settled)(?:-(rows|min|hours|days|all))?$/.exec(focusKey);
+    const shelfMatch = /^shelf-(minus|plus|input|unit)-([a-z-]+?)(?:-(rows|min|hours|days|all|auto))?$/.exec(focusKey);
     if (match && (!next || next.disabled)) {
       const [, action, role] = match;
       const candidates = action === "minus" ? ["plus", "sel"] : action === "plus" ? ["minus", "sel"] : action === "reset" ? ["plus", "minus", "sel"] : ["sel"];
@@ -4986,6 +5071,10 @@
   }
   function fillPopover(focusOverride, preferForward = false) {
     if (!pop) return;
+    if (pop.kind === "panel" && panelTimeMenuOpen()) {
+      panelRebuildPending = true;
+      return;
+    }
     rowCardHide(); // its row is about to be replaced
     const keep = pop.el.scrollTop;
     const focusKey = focusOverride !== undefined
@@ -5377,24 +5466,80 @@
     },
   };
 
-  // Sidebar footer: one row per lab with data, "Gemini 63% left · 5h 70%" over its B glyph
+  // Sidebar footer: one aligned bar and remaining percentage per lab
   // (a lab with no short window, like Claude since 13 Nov 2026, has no "5h" part).
-  // In a short window (switch on), one line per lab instead: name, a small glyph, "63% · 5h 70%".
+  // A short window uses the same scale with tighter rows.
   const SHORT_WINDOW = 800;
   const barsCompact = () => settings.usageSidebarShort && (W.innerHeight || 1000) < SHORT_WINDOW;
-  function makeMeasure(node) {
-    let probe = node.querySelector(":scope > .t3x-meas");
-    if (!probe) probe = h("span", { class: "t3x-meas", "aria-hidden": "true" });
-    if (!probe.isConnected) node.append(probe);
-    return (text) => {
-      probe.textContent = text ?? "";
-      return probe.getBoundingClientRect().width;
-    };
+  // Whole days of remaining quota, counted back from this specific limit's reset.
+  // No guessed week for an unknown window, or dense comb for a multi-month plan.
+  function sidebarDays(bounds) {
+    if (!bounds) return [];
+    const days = (bounds.end - bounds.start) / DAY;
+    if (!(days > 1 && days <= 31)) return [];
+    return Array.from({ length: Math.ceil(days) - 1 }, (_, i) =>
+      h("span", { class: "t3x-day", style: `left:${(i + 1) / days * 100}%` }));
   }
+
+  function sidebarTime(at, now, label) {
+    if (!Number.isFinite(at) || at <= now || !Number.isFinite(new Date(at).getTime())) return null;
+    const full = fmtWhen(at);
+    const clock = full.replace(/\s?([ap])\.?m\.?$/i, (_, a) => a.toLowerCase());
+    return h("time", { datetime: new Date(at).toISOString(), title: `${label} resets ${full}`, text: clock });
+  }
+
+  function sidebarMeter(v, now, compact) {
+    const label = v.shortName && v.name.endsWith(v.shortName)
+      ? [compact ? null : h("span", { class: "t3x-family", text: v.name.slice(0, -v.shortName.length) }), v.shortName]
+      : v.name;
+    const name = h("span", { class: "t3x-bar-label" }, h("span", { class: "t3x-lab-name" }, label));
+    const row = h("span", { class: `t3x-bar${v.stale ? " t3x-dim" : ""}` }, name);
+    if (!v.hasData) {
+      row.append(h("span", { class: "t3x-unavailable", text: compactParts(v, now)[0]?.t ?? "—" }));
+      return row;
+    }
+
+    const { lp, barScoped: model } = v;
+    row.style.setProperty("--t3x-left", lp.leftExact + "%");
+    row.style.setProperty("--t3x-lab", v.colour);
+    const primary = h("span", { class: "t3x-main-left" }, fmtPct(lp.left), h("span", { text: " left" }));
+    const extra = h("span", { class: "t3x-other-left" });
+    // Keep routine clocks and secondary numbers in the tooltip and popover.
+    // Each urgent time stays with its limit. Shared resets only need one clock.
+    const modelLabel = scopedPart(model, v.stopLeft);
+    const showModel = lowScoped(model) || modelLabel?.low;
+    const sharedReset = model && resetsTogether(v.long.resetsAt, model.resetsAt);
+    if (lp.leftExact <= 15 && !(showModel && sharedReset)) {
+      const clock = sidebarTime(v.long.resetsAt, now, v.longWord);
+      if (clock) extra.append(h("span", { class: "t3x-long-reset" }, clock));
+    }
+    if (showModel) {
+      extra.append(h("span", { class: `t3x-model${modelLabel.low ? " t3x-low" : ""}${model.stale ? " t3x-dim" : ""}` },
+        modelLabel.t.replace(/ left$/, ""), sidebarTime(model.resetsAt, now, model.name)));
+    }
+    if (lowShort(v)) {
+      extra.append(h("span", { class: "t3x-short t3x-low" },
+        `${v.shortTag} ${v.blocked ? "blocked" : fmtPct(v.sp.left)}`,
+        v.blocked ? null : sidebarTime(v.short.resetsAt, now, v.shortTag)));
+    }
+    const rail = h("span", { class: "t3x-rail", "aria-hidden": "true" }, sidebarDays(lp.bounds));
+    if (model) {
+      rail.style.setProperty("--t3x-model-left", model.leftExact + "%");
+      rail.append(h("span", { class: `t3x-model-rail${model.stale ? " t3x-dim" : ""}` },
+        model.leftExact <= 0 ? h("span", { class: model.hasStop === false ? "t3x-model-end" : "t3x-model-end t3x-low" }) : null));
+    }
+    if (Number.isFinite(lp.timeLeftExact)) {
+      rail.append(h("span", { class: `t3x-pace${sharedReset ? " t3x-both" : ""}`, style: `left:${lp.timeLeftExact}%` }));
+    }
+    row.append(rail, primary);
+    if (extra.childElementCount) row.append(extra);
+    return row;
+  }
+
   // Header glyphs and sidebar rows can keep their geometry when only their titles change.
-  function updateUsageTitles(nodes, labs, now) {
+  function updateUsageTitles(nodes, labs, now, sidebar = false) {
     labs.forEach((v, i) => {
-      const title = bTooltip(v, now);
+      const title = bTooltip(v, now, sidebar);
       if (nodes[i].title !== title) nodes[i].title = title;
     });
   }
@@ -5404,13 +5549,6 @@
     find: () => single('[data-slot="sidebar-footer"]'),
     build() {
       const node = h("button", { type: "button", [OWN]: "bars", class: "t3x-bars", "aria-haspopup": "dialog", "aria-expanded": "false", onclick: (e) => openUsage(e.currentTarget) });
-      if (W.ResizeObserver) {
-        const ro = new ResizeObserver(guarded("resize", () => {
-          if (!disposed && node.isConnected) render();
-        }));
-        ro.observe(node);
-        cleanups.push(() => ro.disconnect());
-      }
       const onResize = guarded("resize", () => {
         if (!disposed && node.isConnected && barsCompact() !== node.classList.contains("t3x-bars-c")) render();
       });
@@ -5421,68 +5559,26 @@
     mount: (anchor, node) => anchor.prepend(node),
     update(node, vs, now) {
       const labs = visibleLabs(vs);
-      const width = Math.max(80, Math.round((node.clientWidth || 226) - 16));
       const compact = barsCompact();
       node.classList.toggle("t3x-bars-c", compact);
-      // The 3.6em name column fits "Gemini"; a longer name ("Claude AG") widens it by 1.8em
-      // (about 20 px at 11 px), and the glyphs give up the same width.
-      const wide = compact && labs.some((v) => (v.shortName ?? v.name).length > 6);
-      node.classList.toggle("t3x-bars-wide", wide);
-      let measure = makeMeasure(node);
-      const content = Math.max(80, Math.round((node.clientWidth || 226) - 16));
-      if (sig(node, `${compact ? "c" : ""}${width}#${labs.map((v) => `${viewKey(v)}|${compactLabel(v, now)}`).join(";")}`)) {
-        const fs = parseFloat(getComputedStyle(node).fontSize) || 11;
-        const dotted = (parts) => parts.flatMap((p, i) => [i ? " · " : "", p.low ? h("span", { class: "t3x-low", text: p.t }) : p.t]);
-        // A line with a low per-model limit is never ellipsized, warning colour or not. In one-line
-        // mode, groups that do not fit on one line take a line each (two at most).
-        const lineVal = (v, room) => {
-          const layout = lineLayout(v, now, room, measure);
-          if (layout.compactAt != null) {
-            // Keep a semantic full local time for copying and assistive technology.
-            // The fitted suffix drops the space and M and draws the meridiem in lowercase.
-            const full = fmtClock(layout.compactAt, now);
-            const suffix = /^(.*?)(\s*)([ap])(\.?m\.?)$/i.exec(full);
-            if (suffix) return h("span", { class: "t3x-bar-val" }, layout.text.slice(0, layout.text.lastIndexOf(" · ") + 3),
-              h("time", { datetime: new Date(layout.compactAt).toISOString(), title: full, "aria-label": full }, suffix[1],
-                h("span", { hidden: true, text: suffix[2] }), h("span", { class: "t3x-meridiem", text: suffix[3] }), h("span", { hidden: true, text: suffix[4] })));
-          }
-          if (layout.wrap) return h("span", { class: "t3x-bar-val t3x-wrap" }, layout.lines.map((g) => h("span", { class: "t3x-ph" }, dotted(g))));
-          return h("span", { class: `t3x-bar-val${layout.keep ? " t3x-bar-low" : ""}` }, layout.parts ? dotted(layout.parts) : layout.text);
-        };
-        const sideVal = (v, room) => h("span", { class: `t3x-bar-val${lowScoped(v.barScoped) ? " t3x-bar-low" : ""}` }, dotted(fitParts(sidebarCands(v, now), room, measure)));
-        // Rows are fitted to an estimated width first, then again to the column's real width.
-        const refit = [];
-        node.replaceChildren(...(labs.length
-          ? compact ? labs.map((v) => {
-            const gw = Math.max(28, width - (wide ? 156 : 136));
-            const room = Math.max(0, content - (wide ? 5.4 : 3.6) * fs - gw - 12);
-            const val = v.hasData ? lineVal(v, room) : h("span", { class: "t3x-bar-val", text: shortBarText(v, now) });
-            if (v.hasData) refit.push({ v, val, room, make: lineVal });
-            return h("span", { class: `t3x-bar${v.stale ? " t3x-dim" : ""}` },
-              h("span", { class: "t3x-bar-label" }, h("span", { class: "t3x-lab-name", text: v.shortName ?? v.name })),
-              h("span", { class: "t3x-bar-glyph" }, bSvg(v, gw, 12, "sm")),
-              val);
-          })
-          : labs.map((v) => {
-            const room = Math.max(0, content - measure(v.name) - 8);
-            const val = v.barScoped ? sideVal(v, room) : h("span", { class: "t3x-bar-val" }, compactParts(v, now).map((p) => (p.rw ? h("span", { class: "t3x-rw", text: p.t }) : p.t)));
-            if (v.barScoped) refit.push({ v, val, room, make: sideVal });
-            return h("span", { class: `t3x-bar${v.stale ? " t3x-dim" : ""}` },
-              h("span", { class: "t3x-bar-label" }, h("span", { class: "t3x-lab-name", text: v.name })),
-              val,
-              h("span", { class: "t3x-bar-glyph" }, bSvg(v, width, 17, "md")));
-          })
-          : [h("span", { class: "t3x-bar" }, h("span", { class: "t3x-bar-label", text: "Usage" }), h("span", { class: "t3x-bar-val", text: "—" }))]));
-        if (refit.length) {
-          measure = makeMeasure(node); // replaceChildren took the probe out
-          for (const r of refit) {
-            const real = typeof r.val.getBoundingClientRect === "function" ? r.val.getBoundingClientRect().width : 0;
-            if (real > 0 && Math.abs(real - r.room) > 0.5) r.val.replaceWith(r.make(r.v, real));
-          }
-        }
+      const key = labs.map((v) => [
+        viewKey(v), v.long?.resetsAt, v.short?.resetsAt, v.long?.lengthSec,
+        v.long?.resetsAt > now, v.short?.resetsAt > now, v.barScoped?.resetsAt > now,
+        v.sp?.left, v.lp?.left, lowShort(v), lowScoped(v.barScoped), v.lp?.leftExact <= 15,
+        v.barScoped?.stale, v.barScoped?.hasStop, scopedPart(v.barScoped, v.stopLeft)?.low, v.shortName, v.colour, v.shortTag, v.longWord,
+      ].join("|")).join(";");
+      if (sig(node, `${compact}#${key}`)) {
+        node.replaceChildren(...(labs.length ? labs.map((v) => sidebarMeter(v, now, compact))
+          : [h("span", { class: "t3x-bar" }, h("span", { class: "t3x-bar-label", text: "Usage" }), h("span", { class: "t3x-unavailable", text: "—" }))]));
       }
-      updateUsageTitles(node.querySelectorAll(".t3x-bar"), labs, now);
-      const spoken = (v) => spokenUsage(v) ?? compactLabel(v, now);
+      updateUsageTitles(node.querySelectorAll(".t3x-bar"), labs, now, true);
+      const spoken = (v) => {
+        if (!v.hasData) return compactLabel(v, now);
+        const limits = spokenUsage(v, true);
+        const resets = [[v.longWord, v.long.resetsAt], [v.shortTag, !v.blocked && v.short?.resetsAt],
+          [v.barScoped?.name, v.barScoped?.resetsAt]].filter(([, at]) => Number.isFinite(at) && at > now);
+        return [limits, ...resets.map(([name, at]) => `${name} resets ${fmtWhen(at)}`)].join(", ");
+      };
       node.setAttribute("aria-label", labs.length ? `This Mac: ${labs.map((v) => `${v.name} ${spoken(v)}${v.stale ? " (stale)" : ""}`).join("; ")}. Click for details.` : "Usage: no readings yet. Click for details.");
     },
   };
@@ -5510,7 +5606,7 @@
     if (li.querySelector('[aria-current]:not([aria-current="false"])')) return null; // the open thread
     if (li.contains(D.activeElement)) return null; // focused, or being renamed
     const slot = li.querySelector('[class*="group/sidebar-status-slot"]');
-    return rowAgeHours(slot?.firstElementChild?.textContent);
+    return rowAgeHours(slot?.firstElementChild?.textContent ?? readSettledRowBadgeText(li));
   }
   const ageText = (hrs) => (hrs < 24 ? `${Math.floor(hrs)}h` : `${Math.floor(hrs / 24)}d`);
   // While a row is dragged T3 fills its zero-height markers with hints.
@@ -5637,7 +5733,7 @@
     // (or card's .group/sidebar-status-slot > span:first-child).
     const cardSlot = li.querySelector('[class*="group/sidebar-status-slot"] > span:first-child');
     if (cardSlot) return cardSlot.textContent?.trim() ?? "";
-    const slimSlot = li.querySelector('[data-testid="sidebar-row-slim"] span.ml-auto > span:first-child');
+    const slimSlot = li.querySelector('[data-testid="sidebar-row-slim"] span:is(.ml-auto,.ms-auto) > span:first-child');
     if (slimSlot) return slimSlot.textContent?.trim() ?? "";
     const explicit = li.querySelector("[data-sidebar-age]");
     if (explicit) return explicit.textContent?.trim() ?? "";
@@ -5645,9 +5741,8 @@
   }
   function readShelfRowTimes(li) {
     if (!groupTimes || !groupEnv) return null;
-    const key = li.getAttribute("data-thread-item") || "";
-    if (!key.startsWith(`${groupEnv}:`)) return null;
-    return groupTimes.get(key.slice(groupEnv.length + 1)) ?? null;
+    const id = extractRowThreadId(li, groupEnv);
+    return id ? groupTimes.get(id) ?? null : null;
   }
   function shelfHeaderAnchor(list, headerLi, shelf) {
     const ph = list.querySelector(`:scope > li[data-testid="sidebar-${shelf}-placeholder"]`);
@@ -5705,7 +5800,7 @@
     if (pop?.kind !== "panel") return;
     const el = pop.el.querySelector(`[data-shelf-summary="${shelf}"]`);
     if (!el) return;
-    const cfg = SHELF_LIMITS[shelf];
+    const cfg = SECTION_LIMITS[shelf];
     const next = shelfRuleSummary(shelf, settings[cfg.key], shelfLiveCount[shelf]);
     if (el.textContent !== next) el.textContent = next;
   }
@@ -5755,7 +5850,7 @@
     shelfSyncDeferred = false;
     const now = Date.now();
     const anyOpenTime = Object.entries(SHELF_LIMITS).some(([shelf, cfg]) => {
-      if (!isShelfTimeRule(settings[cfg.key])) return false;
+      if (!isShelfTimeRule(settings[cfg.key]) || settings[cfg.key].clock === "message") return false;
       return findShelfToggle(shelf)?.getAttribute("aria-expanded") === "true";
     });
     if (anyOpenTime) fetchGroupingTimes();
@@ -5776,6 +5871,9 @@
       if (!list || !isOpen) {
         shelfExpandedAll[shelf] = false;
         shelfLiveCount[shelf] = null;
+        st.toggleAnchor = null;
+        st.hiddenThreads = 0;
+        st.loadedThreads = 0;
         shelfHoverDeferred[shelf] = false;
         if (shelf === "settled") {
           shelfPendingNativeMoreFocus = false;
@@ -5833,7 +5931,10 @@
       const userAction = Boolean(opts?.user) || moreLanded;
       // While the pointer hovers a time-mode shelf, defer every non-user sync (30s tick,
       // T3's 1-minute age-badge mutation, and 60s /grouping refreshes) so rows never vanish under the cursor.
-      if (!userAction && isShelfTimeRule(rule) && isShelfHovered(units.flatMap((u) => u.lis), st.toggleNode)) {
+      // If T3 replaced the rows or removed the reveal button, the old layout
+      // is already gone. Restore the saved filter even under a parked pointer.
+      const needsRestore = st.list !== list || (st.toggleNode && !st.toggleNode.hidden && !st.toggleNode.isConnected);
+      if (!userAction && !needsRestore && isShelfTimeRule(rule) && isShelfHovered(units.flatMap((u) => u.lis), st.toggleNode)) {
         shelfHoverDeferred[shelf] = true;
         continue;
       }
@@ -5852,7 +5953,7 @@
       st.list = list;
       st.scope = scope;
       st.keys = keys;
-      if (shelf === "snoozed" && isShelfTimeRule(rule) && keysChanged) {
+      if (shelf === "snoozed" && rule.clock !== "message" && isShelfTimeRule(rule) && keysChanged) {
         fetchGroupingTimes(true); // bounded 5s refresh when Snoozed membership/order changes
       }
       const items = units.map((u) => {
@@ -5860,13 +5961,14 @@
         const times = u.rows.length ? readShelfRowTimes(lead) : null;
         return {
           protected: u.lis.some((li) => shelfRowProtected(li)),
+          messageAt: rule.clock === "message" && isShelfTimeRule(rule) ? unitMessageAt(u, now) : null,
           badgeText: shelf === "settled" && u.rows.length ? readSettledRowBadgeText(lead) : "",
           settledAt: times?.settledAt ?? null,
           snoozedUntil: times?.snoozedUntil ?? null,
         };
       });
       let snapshotFresh = baseSnapshotFresh;
-      if (snapshotFresh && isShelfTimeRule(rule) && !shelfSnapshotOrderValid(shelf, items)) {
+      if (snapshotFresh && rule.clock !== "message" && isShelfTimeRule(rule) && !shelfSnapshotOrderValid(shelf, items)) {
         snapshotFresh = false;
         fetchGroupingTimes(true); // bounded immediate refresh on order disagreement
       }
@@ -5892,7 +5994,7 @@
       let foldedThreadCount = 0;
       units.forEach((u, i) => {
         if (plan.folded[i]) {
-          foldedThreadCount += Math.max(1, u.rows.length);
+          foldedThreadCount += unitThreadCount(u);
           for (const li of u.lis) {
             foldedSet.add(li);
             if (li.getAttribute("data-t3x-shelf-folded") !== shelf) li.setAttribute("data-t3x-shelf-folded", shelf);
@@ -5904,6 +6006,9 @@
         }
       });
       const hiddenCount = foldedThreadCount || plan.hiddenCount;
+      st.toggleAnchor = plan.toggleAfterIndex >= 0 ? units[plan.toggleAfterIndex].lis.at(-1) : null;
+      st.hiddenThreads = hiddenCount;
+      st.loadedThreads = units.reduce((n, unit) => n + unitThreadCount(unit), 0);
       for (const li of D.querySelectorAll(`li[data-t3x-shelf-folded="${shelf}"]`)) {
         if (!foldedSet.has(li)) li.removeAttribute("data-t3x-shelf-folded");
       }
@@ -5924,17 +6029,13 @@
         st.toggleNode ??= buildShelfToggle(shelf);
         const node = st.toggleNode;
         const hadFocus = node.contains(D.activeElement);
-        const anchor = plan.toggleAfterIndex >= 0 ? units[plan.toggleAfterIndex].lis.at(-1) : shelfHeaderAnchor(list, headerLi, shelf);
+        const anchor = st.toggleAnchor || shelfHeaderAnchor(list, headerLi, shelf);
         if (list.hasAttribute("data-t3x-rg-list")) {
           if (node.parentElement !== list) {
             list.append(node);
             if (hadFocus) node.firstElementChild?.focus({ preventScroll: true });
           }
-          const aOrd = Number(anchor?.getAttribute?.("data-t3x-rg-ord"));
-          const hOrd = Number(headerLi?.getAttribute?.("data-t3x-rg-ord"));
-          const ord = Number.isFinite(aOrd)
-            ? (plan.toggleAfterIndex >= 0 ? aOrd + 1 : aOrd + 3)
-            : (Number.isFinite(hOrd) ? hOrd + 5 : null);
+          const ord = shelfToggleOrder(st, headerLi);
           if (ord !== null) setListOrder(node, ord);
         } else if (anchor && (node.parentElement !== list || node.previousElementSibling !== anchor)) {
           anchor.after(node);
@@ -5959,7 +6060,7 @@
         }
       }
     }
-    if (settings.fitSections && !opts?.fromFit) scheduleFitSync();
+    if (!opts?.fromFit) scheduleFitSync();
   }
   function openShelfIfCollapsed(shelf) {
     const toggle = findShelfToggle(shelf);
@@ -6039,7 +6140,7 @@
     }
     render({ user: true });
   }
-  function findNativeWorkingCountSpan(toggleBtn) {
+  function findNativeCountSpan(toggleBtn) {
     if (!toggleBtn) return null;
     const explicit = [...toggleBtn.querySelectorAll("span.tabular-nums:not([data-t3x])")]
       .find((el) => /^\d+$/.test((el.textContent || "").trim()));
@@ -6065,7 +6166,7 @@
       clearNativeWorkingCount(workingHeader);
       return;
     }
-    const orig = findNativeWorkingCountSpan(toggle);
+    const orig = findNativeCountSpan(toggle);
     if (!orig) {
       clearNativeWorkingCount(workingHeader);
       return;
@@ -6277,6 +6378,14 @@
     for (const el of scope.querySelectorAll("[data-t3x-rg-mid]")) el.removeAttribute("data-t3x-rg-mid");
     for (const el of scope.querySelectorAll("[data-t3x-rg-ord]")) clearListOrder(el);
   }
+  // Both the shelf pass and the CSS ordering pass use the same anchor.
+  // Expanded rows no longer have folded attributes, but the anchor stays put.
+  function shelfToggleOrder(st, header) {
+    const ord = st.toggleAnchor?.getAttribute("data-t3x-rg-ord");
+    if (ord != null && st.toggleAnchor.parentElement === header?.parentElement) return Number(ord) + 1;
+    const base = header?.getAttribute("data-t3x-rg-ord");
+    return base != null ? Number(base) + 5 : null;
+  }
   function syncResultGroups() {
     const list = findFitList();
     if (!list) {
@@ -6415,7 +6524,8 @@
               if (!seenMemberIds.has(id)) hiddenIds.add(id);
             }
           }
-          entry.memberCount = Math.max(1, entry.memberLis.length, outline?.members?.length || 0);
+          entry.memberCount = Math.max(entry.memberLis.length + hiddenIds.size,
+            unitThreadCount({ groupKey: entry.groupKey, lis: [entry.headerLi], rows: entry.memberLis }));
           entry.hdrBtn = hdrBtn;
           entry.workingMemberLis = workingMemberLis;
           for (const hid of hiddenIds) {
@@ -6453,8 +6563,8 @@
     }
 
     const rgGroupingOn = Boolean(settings.resultGroups && hasNamedResult);
-    const customOrderOn = !sectionOrderIsDefault(settings.sectionOrder);
-    if (!rgGroupingOn && !customOrderOn) {
+    const flatOrder = ungroupedOrder(settings);
+    if (!rgGroupingOn && UNGROUPED_DEFAULT.every((id, i) => flatOrder[i] === id)) {
       clearResultGroupsDom(list);
       return;
     }
@@ -6507,7 +6617,8 @@
     if (pinnedDivider) assign(pinnedDivider, 9000);
     if (activePlaceholder) assign(activePlaceholder, 9100);
 
-    const orderList = normalizeSectionOrder(settings.sectionOrder);
+    const orderList = rgGroupingOn ? settings.sectionOrder
+      : flatOrder.flatMap(id => id === "active" ? RESULT_GROUP_IDS : [id]);
     let placedUngroupedActive = false;
 
     orderList.forEach((secId, slotIdx) => {
@@ -6690,28 +6801,18 @@
       if (secId === "snoozed") {
         if (snoozedHeader) assign(snoozedHeader, base);
         if (snoozedPlaceholder) assign(snoozedPlaceholder, base + 2);
-        const snoozedFlat = assignZoneEntries(zoneEntries.snoozed, base + 10);
+        assignZoneEntries(zoneEntries.snoozed, base + 10);
         if (snoozedMore && !snoozedMore.hidden) {
-          let lastOrd = null;
-          for (const li of snoozedFlat) {
-            if (!li.hasAttribute("data-t3x-shelf-folded")) lastOrd = Number(li.getAttribute("data-t3x-rg-ord"));
-            else break;
-          }
-          assign(snoozedMore, Number.isFinite(lastOrd) ? lastOrd + 1 : base + 5);
+          assign(snoozedMore, shelfToggleOrder(shelfState.snoozed, snoozedHeader) ?? base + 5);
         }
         return;
       }
       if (secId === "settled") {
         if (settledHeader) assign(settledHeader, base);
         if (settledPlaceholder) assign(settledPlaceholder, base + 2);
-        const settledFlat = assignZoneEntries(zoneEntries.settled, base + 10);
+        assignZoneEntries(zoneEntries.settled, base + 10);
         if (settledMore && !settledMore.hidden) {
-          let lastOrd = null;
-          for (const li of settledFlat) {
-            if (!li.hasAttribute("data-t3x-shelf-folded")) lastOrd = Number(li.getAttribute("data-t3x-rg-ord"));
-            else break;
-          }
-          assign(settledMore, Number.isFinite(lastOrd) ? lastOrd + 1 : base + 5);
+          assign(settledMore, shelfToggleOrder(shelfState.settled, settledHeader) ?? base + 5);
         }
         if (settledNativeMore) assign(settledNativeMore, base + 9900);
       }
@@ -6778,6 +6879,15 @@
   let fitLastList = null;
   let fitLastKeys = [];
 
+  function resetChangedSectionLimits(before) {
+    for (const id of FIT_PRIMARY) {
+      const key = SECTION_LIMITS[id].key;
+      if (!shelfRuleEqual(before[key], settings[key])) {
+        fitExpanded[id] = false;
+        fitState[id].expandAnchorEl = null;
+      }
+    }
+  }
   function resetFitExpandState() {
     for (const id of FIT_SECTIONS) {
       fitExpanded[id] = false;
@@ -6797,6 +6907,10 @@
   }
   function clearFitDom() {
     detachFitResizeObserver();
+    for (const id of FIT_PRIMARY) {
+      shelfLiveCount[id] = null;
+      updateShelfSummaryText(id);
+    }
     for (const li of D.querySelectorAll("li[data-t3x-fit-folded]")) li.removeAttribute("data-t3x-fit-folded");
     for (const u of D.querySelectorAll("ul[data-t3x-fit-shelf]")) u.removeAttribute("data-t3x-fit-shelf");
     for (const u of D.querySelectorAll("ul[data-t3x-fit-hide-settled-more]")) u.removeAttribute("data-t3x-fit-hide-settled-more");
@@ -6990,27 +7104,63 @@
     }
     return h + mt + mb + rowGap;
   }
+  // Prefix the existing total without changing React-owned text or counting group headers.
+  // A paginated shelf's total can exceed the number of loaded threads.
+  function syncShownCounts(list, fitHidden = {}, rawUnits = {}) {
+    const stale = new Set(D.querySelectorAll("[data-t3x-showing]"));
+    const mark = (el, text) => {
+      if (!el) return;
+      stale.delete(el);
+      if (el.getAttribute("data-t3x-showing") !== text) el.setAttribute("data-t3x-showing", text);
+    };
+    if (list) for (const id of FIT_SECTIONS) {
+      const shelf = shelfState[id];
+      const hidden = (fitHidden[id] || 0) + (shelf?.hiddenThreads || 0);
+      if (!hidden) continue;
+      const custom = rgState[id]?.headerNode;
+      const btn = id === "older" ? list.querySelector(".t3x-older-btn")
+        : custom?.isConnected && !custom.hidden ? custom.firstElementChild
+        : SHELF_LIMITS[id] || id === "working" ? findShelfToggle(id) : null;
+      if (btn && btn.getAttribute("aria-expanded") !== "true") continue;
+      const counter = btn?.querySelector('.t3x-rg-count,.t3x-older-count,[data-t3x="work-count"]') || findNativeCountSpan(btn);
+      const total = Number(counter?.textContent);
+      if (counter && total >= hidden) {
+        const loaded = shelf?.loadedThreads || total;
+        mark(counter, String(Math.max(0, Math.min(total, loaded) - hidden)));
+      } else if (id === "pinned" || id === "active") {
+        const loaded = rawUnits[id]?.reduce((n, unit) => n + unitThreadCount(unit), 0) || 0;
+        const marker = id === "pinned" ? list.querySelector('[data-testid="sidebar-pinned-header"]') : null;
+        const text = (loaded - hidden) + " of " + loaded;
+        if (marker && settings.pinnedLabel) mark(marker, text);
+        else mark(fitState[id].toggleNode?.querySelector(".t3x-fit-label"), text + " · ");
+      }
+    }
+    for (const el of stale) el.removeAttribute("data-t3x-showing");
+  }
   function syncFitSections(opts = {}) {
     if (paused || disposed || fitTogglePressed || shelfTogglePressed || sidebarPointerPressed) {
       if (fitTogglePressed || shelfTogglePressed || sidebarPointerPressed) fitSyncDeferred = true;
       return;
     }
     fitSyncDeferred = false;
-    if (!settings.fitSections) {
+    const manualLimits = FIT_PRIMARY.some((id) => settings[SECTION_LIMITS[id].key].unit !== "auto");
+    if (!settings.fitSections && !manualLimits) {
       resetFitExpandState();
       clearFitDom();
+      syncShownCounts(findFitList());
       return;
     }
     const list = findFitList();
     const vp = findFitViewport(list);
-    if (!list || !vp) {
+    if (!list || (!vp && !manualLimits)) {
       clearFitDom();
+      syncShownCounts(list);
       return;
     }
-    observeFitViewport(vp);
-    const vpH = vp.clientHeight;
-    const vpW = vp.clientWidth;
-    if (vpH <= 0) return;
+    observeFitViewport(settings.fitSections ? vp : null);
+    const vpH = vp?.clientHeight || 0;
+    const vpW = vp?.clientWidth || 0;
+    if (vpH <= 0 && !manualLimits) return;
     if (fitLastWidth > 0 && Math.abs(vpW - fitLastWidth) > 2) clearFitHeightCache();
     fitLastWidth = vpW;
     if (shelfDragging(list)) return;
@@ -7044,7 +7194,7 @@
 
     const rawUnits = Object.fromEntries(FIT_SECTIONS.map((id) => [id, []]));
     const fitGroupsByKey = new Map();
-    const extraHidden = { snoozed: 0, settled: 0 };
+    const extraHidden = { snoozed: shelfState.snoozed.hiddenThreads || 0, settled: shelfState.settled.hiddenThreads || 0 };
     const shelfToggleH = { snoozed: 0, settled: 0 };
     let settledNativeMoreH = 0;
     let shelfHeaderCount = 0;
@@ -7168,14 +7318,12 @@
         }
         if (shelfParent === "shelf:snoozed" || sec === "snoozed" || zone === "snoozed") {
           if (!snoozeExpanded) continue;
-          if (li.hasAttribute("data-t3x-shelf-folded")) extraHidden.snoozed++;
-          else pushFitRow("snoozed", li, shelfParent);
+          if (!li.hasAttribute("data-t3x-shelf-folded")) pushFitRow("snoozed", li, shelfParent);
           continue;
         }
         if (shelfParent === "shelf:settled" || sec === "settled" || zone === "settled") {
           if (!settleExpanded) continue;
-          if (li.hasAttribute("data-t3x-shelf-folded")) extraHidden.settled++;
-          else pushFitRow("settled", li, shelfParent);
+          if (!li.hasAttribute("data-t3x-shelf-folded")) pushFitRow("settled", li, shelfParent);
           continue;
         }
         if (sec === "pinned" || zone === "pinned") {
@@ -7225,7 +7373,7 @@
 
     // If only one section exists with no shelf, result group, or older header below it, there is no other section to reveal.
     const presentSections = (rawUnits.pinned.length > 0 ? 1 : 0) + (rawUnits.active.length > 0 ? 1 : 0) + (olderHeaderVisible ? 1 : 0) + rgHeaderCount + shelfHeaderCount;
-    if (presentSections < 2) {
+    if (presentSections < 2 && !manualLimits) {
       for (const li of D.querySelectorAll("li[data-t3x-fit-folded]")) li.removeAttribute("data-t3x-fit-folded");
       for (const u of D.querySelectorAll("ul[data-t3x-fit-shelf]")) u.removeAttribute("data-t3x-fit-shelf");
       for (const u of D.querySelectorAll("ul[data-t3x-fit-hide-settled-more]")) u.removeAttribute("data-t3x-fit-hide-settled-more");
@@ -7238,6 +7386,7 @@
           if (hadFocus) focusFitFallback(id, rawRows[id]);
         }
       }
+      syncShownCounts(list);
       syncResultGroupRowEdges(list);
       return;
     }
@@ -7254,12 +7403,15 @@
 
     // Measure or recall each atomic unit's outer height without forcing layout thrash on hidden rows.
     const sectionsInput = [];
+    const ruleNow = Date.now();
     for (const id of FIT_SECTIONS) {
       const units = rawUnits[id];
+      const rule = settings[SECTION_LIMITS[id].key];
       fitState[id].rows = rawRows[id];
       fitState[id].hasExtraHidden = (id === "snoozed" || id === "settled") && extraHidden[id] > 0;
       if (!units.length) {
-        sectionsInput.push({ id, items: [], expanded: false, extraHidden: 0, shelfToggleH: 0 });
+        sectionsInput.push({ id, rule, items: [], expanded: false, extraHidden: 0,
+          shelfToggleH: shelfToggleH[id] || 0, nativeMoreH: id === "settled" ? settledNativeMoreH : 0 });
         continue;
       }
       let sumVis = 0, countVis = 0;
@@ -7287,12 +7439,14 @@
       const items = units.map((u, i) => ({
         height: measured[i] ?? (u.lis.reduce((acc, li) => acc + (fitRowHeights.get(li) ?? fallbackH), 0) || avgH),
         protected: u.lis.some((li) => shelfRowProtected(li)),
+        messageAt: !SHELF_LIMITS[id] && isShelfTimeRule(rule) ? unitMessageAt(u, ruleNow) : null,
       }));
       const isShelf = id === "snoozed" || id === "settled";
       const anchorEl = fitExpanded[id] ? fitState[id].expandAnchorEl : null;
       const anchorIndex = anchorEl ? units.findIndex((u) => u.lis.includes(anchorEl)) : -1;
       sectionsInput.push({
         id,
+        rule,
         items,
         expanded: fitExpanded[id],
         anchorIndex,
@@ -7317,8 +7471,10 @@
     const primaryOrder = list.hasAttribute("data-t3x-rg-active")
       ? [...normalizeSectionOrder(settings.sectionOrder).filter((id) => id !== "snoozed" && id !== "settled"), "pinned", "active", "older"]
       : null;
-    const plan = fitSectionsPlan(sectionsInput, vpH - chromeH, primaryOrder ? { foldHeight, primaryOrder } : { foldHeight });
+    const available = settings.fitSections && vpH > 0 && presentSections >= 2 ? vpH - chromeH : Infinity;
+    const plan = sectionDisplayPlan(sectionsInput, available, { foldHeight, primaryOrder, now: ruleNow });
     const foldedSet = new Set();
+    const fitHidden = {};
     const overrideShelves = [];
     let hideSettledMore = false;
     let unfoldedActiveOrOlder = false;
@@ -7330,10 +7486,14 @@
       const rows = rawRows[id];
       const sp = plan.sections[id];
       if (!sp) continue;
+      if (!SHELF_LIMITS[id]) {
+        shelfLiveCount[id] = sp.liveCount ?? null;
+        updateShelfSummaryText(id);
+      }
       let foldedThreadCount = 0;
       units.forEach((u, i) => {
         if (sp.folded[i]) {
-          foldedThreadCount += Math.max(1, u.rows.length);
+          foldedThreadCount += unitThreadCount(u);
           for (const li of u.lis) {
             foldedSet.add(li);
             if (li.getAttribute("data-t3x-fit-folded") !== id) li.setAttribute("data-t3x-fit-folded", id);
@@ -7348,11 +7508,14 @@
           }
         }
       });
+      fitHidden[id] = foldedThreadCount;
       if (sp.overridesShelfToggle) overrideShelves.push(id);
       if (sp.hideNativeMore) hideSettledMore = true;
 
       if (!sp.showToggle) {
         st.lastAnchorEl = null;
+        fitExpanded[id] = false;
+        st.expandAnchorEl = null;
         if (st.toggleNode) {
           const hadFocus = st.toggleNode.contains(D.activeElement);
           st.toggleNode.hidden = true;
@@ -7364,18 +7527,20 @@
         const node = st.toggleNode;
         const hadFocus = node.contains(D.activeElement);
         const anchor = sp.toggleAfterIndex >= 0 ? units[sp.toggleAfterIndex].lis.at(-1) : null;
-        if (sp.toggleMode === "more") st.lastAnchorEl = anchor;
+        const first = units[0]?.lis[0];
+        if (sp.toggleMode !== "fewer") st.lastAnchorEl = anchor;
         if (list.hasAttribute("data-t3x-rg-list")) {
           if (node.parentElement !== list) {
             list.append(node);
             if (hadFocus) node.firstElementChild?.focus({ preventScroll: true });
           }
-          const aOrd = Number(anchor?.getAttribute?.("data-t3x-rg-ord"));
-          if (Number.isFinite(aOrd)) setListOrder(node, aOrd + 1);
-        } else if (anchor && (node.parentElement !== list || node.previousElementSibling !== anchor)) {
+          const ord = (anchor || first)?.getAttribute("data-t3x-rg-ord");
+          if (ord != null) setListOrder(node, Number(ord) + (anchor ? 1 : -1));
+        } else {
           clearListOrder(node);
-          anchor.after(node);
-          if (hadFocus) node.firstElementChild?.focus({ preventScroll: true });
+          if (anchor && node.previousElementSibling !== anchor) anchor.after(node);
+          else if (!anchor && first && node.nextElementSibling !== first) first.before(node);
+          if (hadFocus && !node.contains(D.activeElement)) node.firstElementChild?.focus({ preventScroll: true });
         }
         node.hidden = false;
         const btn = node.firstElementChild;
@@ -7391,7 +7556,7 @@
           ? `Show fewer ${secWord} threads`
           : `Show ${shownHidden} more ${secWord} ${shownHidden === 1 ? "thread" : "threads"}`;
         btn.setAttribute("aria-label", ariaLabel);
-        btn.title = isFewer ? `Return ${secWord} threads to auto-fit` : ariaLabel;
+        btn.title = isFewer ? `Return ${secWord} threads to their saved limit` : ariaLabel;
       }
     }
 
@@ -7416,6 +7581,7 @@
     if (hideSettledMore && !list.hasAttribute("data-t3x-fit-hide-settled-more")) {
       list.setAttribute("data-t3x-fit-hide-settled-more", "");
     }
+    syncShownCounts(list, fitHidden, rawUnits);
     syncResultGroupRowEdges(list);
     if (unfoldedActiveOrOlder && settings.timeGaps && !opts?.fromGaps) {
       const tracked = [...rawRows.active, ...rawRows.older, ...RESULT_GROUP_IDS.flatMap((id) => rawRows[id])];
@@ -8578,6 +8744,18 @@
     }
   }
 
+  function unitOutline(unit) {
+    const header = unit.lis[0];
+    return groupOutlineFromFiber(header) || groupOutlineFromFiber(header.querySelector('button[data-sidebar-row^="group:"]'));
+  }
+  function unitThreadCount(unit) {
+    if (!unit.groupKey) return 1;
+    const btn = unit.lis[0].querySelector('button[data-sidebar-row^="group:"]');
+    const badge = btn?.querySelector(".tabular-nums:not([data-t3x]), .cnt")?.textContent?.trim();
+    return Math.max(1, unit.rows.length, unitOutline(unit)?.members?.length || 0,
+      /^\d+$/.test(badge) ? Number(badge) : 0, btn?.getAttribute("data-t3x-group-members")?.split(",").filter(Boolean).length || 0);
+  }
+
   function rowSection(li, row = null) {
     const sec = li?.getAttribute?.("data-sidebar-section") || "";
     if (sec) return sec;
@@ -8903,6 +9081,13 @@
         scheduleShelfSync({ user: true });
         return;
       }
+      const limited = li.getAttribute("data-t3x-fit-folded");
+      if (limited && !fitExpanded[limited]) {
+        fitExpanded[limited] = true;
+        fitState[limited].expandAnchorEl = fitState[limited].lastAnchorEl;
+        scheduleFitSync({ user: true });
+        return;
+      }
       const r = li.getBoundingClientRect();
       if (r.height > 0) {
         const scroller = li.closest('[data-slot="sidebar-content"], [class*="overflow-y-auto"]') || li.parentElement;
@@ -8953,8 +9138,23 @@
     return rec && Number.isFinite(rec.at) ? rec : null;
   }
 
+  function unitMessageAt(unit, now) {
+    const data = threadTimesData;
+    const env = data?.env || lastState?.localEnvironmentId;
+    if (!env || !data?.ok || now - data.at > THREAD_TIMES_STALE_HOLD_MS || data.at > now + 120e3) return null;
+    if (!unit.groupKey) return threadLastMsgInfo(extractRowThreadId(unit.rows[0], env))?.at ?? null;
+    // A native group stays together. Missing timestamps or remote members keep it visible.
+    const outline = unitOutline(unit);
+    const members = outline?.members;
+    const times = members?.length
+      ? members.map((m) => normId(m.environmentId) === normId(env) ? threadLastMsgInfo(m.id)?.at : null)
+      : unit.rows.map((li) => threadLastMsgInfo(extractRowThreadId(li, env))?.at);
+    if (times.length < unitThreadCount(unit) || !times.every(Number.isFinite)) return null;
+    return Math.max(...times);
+  }
+
   function fetchThreadTimes(fresh = false) {
-    if (disposed || !settings.showLastMessageTime || threadTimesInflight) return threadTimesInflight;
+    if (disposed || !needsMessageTimes(settings) || threadTimesInflight) return threadTimesInflight;
     const now = Date.now();
     if (fresh) {
       if (now - threadTimesFreshAt < 6e3) return null;
@@ -11258,30 +11458,42 @@
       panelPointerTarget = e.target;
     }
   }, true);
+  function flushPanelRebuild() {
+    if (!panelRebuildPending) return;
+    // A blur can save the number just before its unit menu opens. Keep the
+    // select mounted until a choice or blur, and let any button click land.
+    later(0, () => {
+      if (disposed || !panelRebuildPending || panelPointerDown) return;
+      if (D.activeElement?.matches(".t3x-shelf-set select") || panelTimeMenuOpen()) return;
+      panelRebuildPending = false;
+      if (pop?.kind === "panel" && !fontSelectOpen()) fillPopover();
+    });
+  }
+  function panelTimeMenuOpen() {
+    try { return !!pop?.el.querySelector(".t3x-shelf-set select:open"); } catch { return false; }
+  }
   const finishPanelPointer = () => {
     if (!panelPointerDown) return;
     panelPointerDown = false;
     panelPointerTarget = null;
-    if (panelRebuildPending) {
-      // Wait one tick so the browser's click event lands on the pressed button before any rebuild.
-      later(0, () => {
-        if (disposed || !panelRebuildPending || panelPointerDown) return;
-        panelRebuildPending = false;
-        if (pop?.kind === "panel" && !fontSelectOpen()) fillPopover();
-      });
-    }
+    flushPanelRebuild();
   };
   listen(W, "pointerup", finishPanelPointer, true);
   listen(W, "pointercancel", finishPanelPointer, true);
 
   function applyShelfRule(shelf, nextRule, focusTarget, { deferFill = false, preferForward = false, allowOpen = true } = {}) {
-    const cfg = SHELF_LIMITS[shelf];
+    const cfg = SECTION_LIMITS[shelf];
     const prevRule = settings[cfg.key];
-    const normalized = normalizeShelfRule(nextRule, null, null, shelf);
+    const normalized = normalizeShelfRule({ ...nextRule, autoCap: false }, null, null, shelf);
     const changed = !shelfRuleEqual(prevRule, normalized);
-    if (changed) shelfExpandedAll[shelf] = false;
+    const patch = { [cfg.key]: normalized };
+    if (changed && allowOpen) {
+      if (RESULT_GROUP_IDS.includes(shelf)) patch.resultGroupOpen = { ...settings.resultGroupOpen, [shelf]: true };
+      if (shelf === "older") patch.olderOpen = true;
+      if (shelf === "working" && !findShelfToggle("working") && !rgWorkingOpen) setWorkingFallbackOpen(true);
+    }
     panelRebuildPending = false;
-    change({ [cfg.key]: normalized }, { deferFill, focusOverride: focusTarget, preferForward });
+    change(patch, { deferFill, focusOverride: focusTarget, preferForward });
     if (changed && allowOpen) {
       const beforeFocus = D.activeElement;
       const opened = openShelfIfCollapsed(shelf);
@@ -11295,9 +11507,9 @@
   }
   function commitShelfInput(shelf, input, fromEnter, blurEvent) {
     if (disposed || suppressShelfCommit || input.dataset.t3xCommitted || !input.isConnected) return;
-    const cfg = SHELF_LIMITS[shelf];
+    const cfg = SECTION_LIMITS[shelf];
     const cur = settings[cfg.key];
-    if (!cur || cur.unit === "all") return;
+    if (!cur || !SHELF_UNITS.includes(cur.unit)) return;
     const rel = blurEvent?.relatedTarget;
     // Reset defaults discards any unsaved draft and never auto-opens a closed shelf.
     if (!fromEnter && (panelPointerTarget?.closest?.('[data-focus="reset"]') || rel?.closest?.('[data-focus="reset"]'))) {
@@ -11305,7 +11517,8 @@
       return;
     }
     const parsed = parseShelfInput(input.value, shelf, cur.unit);
-    if (parsed === null || parsed === cur.value) {
+    const confirmDefault = cur.autoCap && (fromEnter || input.dataset.edited);
+    if (parsed === null || (parsed === cur.value && !confirmDefault)) {
       input.value = String(cur.value);
       return;
     }
@@ -11323,14 +11536,14 @@
     const tabFocusKey = !fromEnter && rel?.closest?.(".t3x-pop") ? rel.getAttribute("data-focus") : null;
     const focusTarget = fromEnter ? `shelf-input-${shelf}` : (panelPointerDown ? null : tabFocusKey);
     applyShelfRule(shelf, nextRule, focusTarget, {
-      deferFill: !fromEnter && panelPointerDown,
+      deferFill: !fromEnter && (panelPointerDown || tabFocusKey === "shelf-time-" + shelf),
       preferForward: !fromEnter && Boolean(tabFocusKey),
     });
   }
-  function shelfLimitRow(shelf, label, clockHint) {
-    const cfg = SHELF_LIMITS[shelf];
+  function shelfLimitRow(shelf, label) {
+    const cfg = SECTION_LIMITS[shelf];
     const rule = settings[cfg.key];
-    const isAll = rule.unit === "all";
+    const isAll = !SHELF_UNITS.includes(rule.unit);
     const activeUnit = isAll ? rule.lastUnit : rule.unit;
     const uCfg = cfg.units[activeUnit];
     const shown = isAll ? rule.last[activeUnit] : rule.value;
@@ -11348,24 +11561,39 @@
           commitShelfInput(shelf, input, true, null);
         } else if (e.key === "Escape") {
           const live = settings[cfg.key];
-          input.value = String(live.unit === "all" ? live.last[live.lastUnit] : live.value);
+          delete input.dataset.edited;
+          input.value = String(!SHELF_UNITS.includes(live.unit) ? live.last[live.lastUnit] : live.value);
         }
       },
+      oninput: () => { input.dataset.edited = "1"; },
       onblur: (e) => commitShelfInput(shelf, input, false, e),
     });
-    const unitChips = [
-      ["rows", "rows", `Show first N ${cfg.label.toLowerCase()} rows`],
-      ["min", "min", shelf === "snoozed" ? "Waking in less than N minutes" : "Settled less than N minutes ago"],
-      ["hours", "hours", shelf === "snoozed" ? "Waking in less than N hours" : "Settled less than N hours ago"],
-      ["days", "days", shelf === "snoozed" ? "Waking in less than N days" : "Settled less than N days ago"],
-      ["all", "No limit", `Show all mounted ${cfg.label.toLowerCase()} rows`],
+    const isNative = Boolean(SHELF_LIMITS[shelf]);
+    const eventLabel = shelf === "snoozed" ? "Wake time" : "Settled time";
+    const modes = [
+      ["auto", "Auto"], ["rows", "Rows"], ["message", "Last message"],
+      ...(isNative ? [["event", eventLabel]] : []), ["all", "All"],
     ];
+    const picked = isShelfTimeRule(rule) ? (isNative && !rule.clock ? "event" : "message") : rule.unit;
     return h("div", { class: "t3x-set t3x-shelf-set", "data-shelf-setting": shelf },
-      h("div", { class: "t3x-shelf-head" },
-        h("span", { class: "t3x-set-label", text: label }),
-        h("span", { class: "t3x-shelf-clock", text: clockHint })),
+      h("div", { class: "t3x-chips t3x-shelf-units", role: "group", "aria-label": label + " limit" },
+        modes.map(([mode, caption]) => {
+          const time = mode === "message" || mode === "event";
+          const key = (time ? "shelf-clock-" + shelf + "-" : "shelf-unit-" + shelf + "-") + mode;
+          return h("button", {
+            type: "button", class: "t3x-chipbtn t3x-shelf-unit", "data-focus": key,
+            "aria-pressed": String(picked === mode),
+            onclick: () => {
+              const cur = settings[cfg.key];
+              const lastUnit = SHELF_UNITS.includes(cur.unit) ? cur.unit : cur.lastUnit;
+              const unit = time ? (lastUnit === "rows" ? "hours" : lastUnit) : mode;
+              const value = cur.last[SHELF_UNITS.includes(unit) ? unit : lastUnit];
+              applyShelfRule(shelf, { ...cur, clock: time ? mode : cur.clock, unit, value, lastUnit }, key);
+            },
+          }, caption);
+        })),
       h("div", { class: "t3x-shelf-summary", "data-shelf-summary": shelf, text: shelfRuleSummary(shelf, rule, shelfLiveCount[shelf]) }),
-      h("div", { class: "t3x-stepper t3x-shelf-stepper" },
+      !isAll ? h("div", { class: "t3x-stepper t3x-shelf-stepper" },
         h("button", {
           type: "button",
           class: "t3x-btn t3x-step",
@@ -11374,7 +11602,7 @@
           disabled: isAll || shown <= uCfg.min ? true : null,
           onclick: () => {
             const cur = settings[cfg.key];
-            if (cur.unit === "all") return;
+            if (!SHELF_UNITS.includes(cur.unit)) return;
             const uc = cfg.units[cur.unit];
             const nextVal = Math.max(uc.min, cur.value - 1);
             applyShelfRule(shelf, { ...cur, value: nextVal, last: { ...cur.last, [cur.unit]: nextVal } }, `shelf-minus-${shelf}`);
@@ -11389,35 +11617,22 @@
           disabled: isAll || shown >= uCfg.max ? true : null,
           onclick: () => {
             const cur = settings[cfg.key];
-            if (cur.unit === "all") return;
+            if (!SHELF_UNITS.includes(cur.unit)) return;
             const uc = cfg.units[cur.unit];
             const nextVal = Math.min(uc.max, cur.value + 1);
             applyShelfRule(shelf, { ...cur, value: nextVal, last: { ...cur.last, [cur.unit]: nextVal } }, `shelf-plus-${shelf}`);
           },
-        }, "+")),
-      h("div", { class: "t3x-chips t3x-shelf-units", role: "group", "aria-label": `${label} unit` },
-        unitChips.map(([u, text, tip]) => h("button", {
-          type: "button",
-          class: "t3x-chipbtn t3x-shelf-unit",
-          "aria-pressed": String(rule.unit === u),
-          "data-focus": `shelf-unit-${shelf}-${u}`,
-          title: tip,
-          onclick: () => {
-            const cur = settings[cfg.key];
-            if (u === "all") {
-              if (cur.unit === "all") {
-                const backUnit = cur.lastUnit;
-                const backVal = cur.last[backUnit];
-                applyShelfRule(shelf, { ...cur, unit: backUnit, value: backVal }, `shelf-unit-${shelf}-all`);
-              } else {
-                applyShelfRule(shelf, { ...cur, unit: "all", lastUnit: cur.unit, value: cur.value, last: { ...cur.last, [cur.unit]: cur.value } }, `shelf-unit-${shelf}-all`);
-              }
-            } else if (cur.unit !== u) {
-              const nextVal = cur.last[u];
-              applyShelfRule(shelf, { ...cur, unit: u, value: nextVal, lastUnit: u }, `shelf-unit-${shelf}-${u}`);
-            }
+        }, "+"),
+        isShelfTimeRule(rule) ? h("select", {
+          class: "t3x-so-limit", "aria-label": label + " time unit", "data-focus": "shelf-time-" + shelf,
+          onblur: flushPanelRebuild,
+          onchange: (e) => {
+            const cur = settings[cfg.key], unit = e.currentTarget.value;
+            applyShelfRule(shelf, { ...cur, unit, value: cur.last[unit] }, "shelf-time-" + shelf);
           },
-        }, text))));
+        }, ["min", "hours", "days"].map((unit) => h("option", { value: unit, selected: rule.unit === unit,
+          text: unit === "min" ? "minutes" : unit }))) : h("span", { text: shelfUnitLabel("rows", shown) })
+      ) : null);
   }
 
   function sw(label, key, note, disabled = false) {
@@ -12144,36 +12359,60 @@
     if (sticky) body.style.scrollPaddingBottom = `${Math.ceil(ui.dockbar.getBoundingClientRect().height)}px`;
     else body.style.removeProperty("scroll-padding-bottom");
   }
-  function sectionOrderControl() {
-    const order = normalizeSectionOrder(settings.sectionOrder);
-    const isDef = sectionOrderIsDefault(order);
+  let openLimitEditor = null;
+  function limitButton(id) {
+    const cfg = SECTION_LIMITS[id];
+    const rule = settings[cfg.key];
+    const value = rule.autoCap ? "Up to " + rule.value : rule.unit === "auto" ? (settings.fitSections ? "Auto" : "Auto (all)")
+      : rule.unit === "all" ? "All" : rule.value + " " + shelfUnitLabel(rule.unit, rule.value);
+    const key = "limit-" + id;
+    return h("button", { type: "button", class: "t3x-so-limit", "data-focus": key,
+      "aria-label": cfg.label + " limit, " + shelfRuleSummary(id, rule), "aria-expanded": String(openLimitEditor === id),
+      title: shelfRuleSummary(id, rule), onclick: () => {
+        openLimitEditor = openLimitEditor === id ? null : id;
+        fillPopover(key);
+        const target = pop?.el.querySelector('[data-shelf-setting="' + id + '"]') || pop?.el.querySelector('[data-focus="' + key + '"]');
+        target?.scrollIntoView({ block: "nearest" });
+      } }, value);
+  }
+  function limitEditor(id) {
+    return openLimitEditor === id ? shelfLimitRow(id, SECTION_LIMITS[id].label) : null;
+  }
+  function fixedLimitRow(id) {
+    return h("div", { role: "listitem" }, h("div", { class: "t3x-so-item t3x-so-fixed" },
+      h("span", { class: "t3x-so-name", text: SECTION_LIMITS[id].label }), limitButton(id)), limitEditor(id));
+  }
+  function sectionOrderControl(grouped) {
+    const orderKey = grouped ? "sectionOrder" : "ungroupedOrder";
+    const order = grouped ? settings.sectionOrder : ungroupedOrder(settings);
+    const defaults = grouped ? SECTION_ORDER_DEFAULT : UNGROUPED_DEFAULT;
+    const isDef = defaults.every((id, i) => order[i] === id);
     const moveRow = (id, idx, delta) => {
-      const next = moveSectionOrder(order, id, delta);
-      const nextIdx = next.indexOf(id);
-      const focusKey = delta < 0
-        ? (nextIdx === 0 ? `sec-down-${id}` : `sec-up-${id}`)
-        : (nextIdx === next.length - 1 ? `sec-up-${id}` : `sec-down-${id}`);
-      change({ sectionOrder: next }, { focusOverride: focusKey });
+      const next = order.slice();
+      const dest = idx + delta;
+      next.splice(dest, 0, ...next.splice(idx, 1));
+      const moveUp = delta < 0 ? dest > 0 : dest === order.length - 1;
+      change({ [orderKey]: next }, { focusOverride: (moveUp ? "sec-up-" : "sec-down-") + id });
     };
     return h("div", { class: "t3x-set t3x-so-box" },
       h("div", { class: "t3x-so-head" },
-        h("span", { class: "t3x-set-label", text: "Section order" }),
+        h("span", { class: "t3x-set-label", text: "Section order & limits" }),
         h("button", {
           type: "button",
           class: "t3x-so-reset",
           "data-focus": "sec-order-reset",
           disabled: isDef,
           title: "Restore default section order",
-          onclick: () => change({ sectionOrder: [...SECTION_ORDER_DEFAULT] }, { focusOverride: "sw-resultGroups" }),
-        }, "Reset"),
+          onclick: () => change({ [orderKey]: defaults }, { focusOverride: "sw-resultGroups" }),
+        }, "Reset order"),
       ),
-      h("div", { class: "t3x-note t3x-so-note", text: "Drag rows or click ↑ ↓ to rearrange sections live. Pinned stays at the top; Other appears only if a thread has no status yet." }),
+      h("div", { class: "t3x-note t3x-so-note", text: "Choose a limit beside each section. Drag or use ↑ ↓ to reorder. Pinned stays first." }),
       h("div", { class: "t3x-so-list", role: "list", "aria-label": "Sidebar section order" },
+        fixedLimitRow("pinned"),
         order.map((id, idx) => {
-          const meta = SECTION_META[id];
+          const meta = SECTION_LIMITS[id];
           const row = h("div", {
             class: "t3x-so-item",
-            role: "listitem",
             draggable: "true",
             "data-sec-id": id,
             ondragstart: (e) => {
@@ -12197,14 +12436,16 @@
               row.classList.remove("t3x-so-over");
               const from = rgDragId || (e.dataTransfer?.getData?.("text/plain") || "");
               rgDragId = null;
-              if (!from || from === id) return;
-              change({ sectionOrder: reorderSectionOrder(order, from, id) });
+              if (!order.includes(from) || from === id) return;
+              const next = order.slice();
+              next.splice(idx, 0, ...next.splice(order.indexOf(from), 1));
+              change({ [orderKey]: next });
             },
           },
             h("span", { class: "t3x-so-grip", "aria-hidden": "true", text: "⠿" }),
             h("span", { class: "t3x-so-dot", "data-sec-dot": id, "aria-hidden": "true" }),
             h("span", { class: "t3x-so-name", text: meta.label }),
-            meta.kind === "native" ? h("span", { class: "t3x-so-tag", text: "native" }) : null,
+            limitButton(id),
             h("span", { class: "t3x-so-btns" },
               h("button", {
                 type: "button",
@@ -12226,13 +12467,17 @@
               }, "↓"),
             ),
           );
-          return row;
+          return h("div", { role: "listitem" }, row, limitEditor(id),
+            id === "active" && settings.foldOlder ? fixedLimitRow("older") : null);
         }),
       ),
+      h("div", { class: "t3x-note t3x-note-flush", text: "Groups stay together. Open and focused threads stay visible. Settled filters loaded threads." }),
     );
   }
   function panelBody() {
     if (!catalog) loadCatalog();
+    const list = findFitList();
+    const grouped = settings.resultGroups && (!list || list.hasAttribute("data-t3x-rg-active") || !activeRows(list).length);
     return [
       h("header", { class: "t3x-pop-head" }, h("strong", { text: "✦ Add-ons" }),
         h("span", { class: "t3x-muted", text: lastState && !lastState.transportFailedAt ? "This Mac · service running" : "service not answering" })),
@@ -12247,7 +12492,7 @@
         sw(addonSettingLabel("usageHeader"), "usageHeader", where("header", "Shows small usage meters at the top right. Click for details.")),
         sw(addonSettingLabel("usageComposer"), "usageComposer", where("composer")),
         sw(addonSettingLabel("usageSidebar"), "usageSidebar", where("bars")),
-        settings.usageSidebar ? sw(addonSettingLabel("usageSidebarShort"), "usageSidebarShort", `One line per lab while the window is under ${SHORT_WINDOW} px tall.`) : null,
+        settings.usageSidebar ? sw(addonSettingLabel("usageSidebarShort"), "usageSidebarShort", `Tighter spacing while the window is under ${SHORT_WINDOW} px tall.`) : null,
         sw(addonSettingLabel("burnTells"), "burnTells", "Antigravity threads (Gemini and Claude AG) aren't measured. Estimated API cost equivalent; not your subscription charge.")),
       h("section", {}, h("h3", { text: "Handover" }),
         sw(addonSettingLabel("handoverButton"), "handoverButton", toolGates(lastState).handover ? "Adds a request to your message. You decide when to send it." : "needs the handover tool"),
@@ -12257,7 +12502,8 @@
         sw("Thread settle states", "settleStates", "Shows Read first and Don't settle. Keep a reply open or mark it done."),
         sw("Closed group previews", "groupPreviews", "Show up to two threads that need attention, plus status counts. Click a name to open it."),
         sw("Result status groups", "resultGroups", "Groups open threads by status. Turn off to use Active and Older instead."),
-        sectionOrderControl(),
+        sw("Auto-fit sections", "fitSections", "Fits sections set to Auto into the remaining space. Manual limits take priority. All shows every loaded row."),
+        sectionOrderControl(grouped),
         sw(addonSettingLabel("compactThreads"), "compactThreads", "Puts the project icon beside the title. Hover for the project and branch."),
         nativeTitles ? h("div", { class: "t3x-note t3x-note-flush", text: "Choose one or two title lines in T3 Settings → Appearance → Sidebar thread rows." })
           : sw(addonSettingLabel("oneRowTitles"), "oneRowTitles", "Long titles end in \u2026 but keep a trailing number like (2). Off: titles wrap only as needed, "
@@ -12267,11 +12513,11 @@
             TITLE_LINES.map((n) => radio("titleLines", n, settings.titleLines, n === "unlimited" ? "No limit" : `${n} lines`, (v) => change({ titleLines: v }))))) : null,
         sw("Pinned label and line", "pinnedLabel", "A small \u201cPinned\u201d label above pinned threads and a line below them."),
         sw("Gaps by time", "timeGaps", "A small gap between threads last active 25+ min apart, instead of lines between rows."),
-        sw(addonSettingLabel("foldOlder"), "foldOlder", (settings.olderAfter === "auto"
+        grouped ? null : sw(addonSettingLabel("foldOlder"), "foldOlder", (settings.olderAfter === "auto"
           ? "Auto: threads idle well past your newest few (by gaps in activity) fold under one \u201cOlder\u201d header."
           : `Threads last active more than ${OLDER_AFTER.find(([v]) => v === settings.olderAfter)[3]} ago fold under one \u201c${olderTitle(settings.olderAfter)}\u201d header. Auto groups by gaps in activity instead.`)
           + " The open thread and rows showing a status (Working, Done\u2026) stay out."),
-        settings.foldOlder ? h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label t3x-indent-label", text: "Older than" }),
+        !grouped && settings.foldOlder ? h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label t3x-indent-label", text: "Older than" }),
           h("div", { class: "t3x-radios", role: "radiogroup", "aria-label": "Older than" },
             OLDER_AFTER.map(([value, , label]) => radio("olderAfter", value, settings.olderAfter, label, (v) => change({ olderAfter: v }))))) : null,
         settings.compactThreads ? null : [
@@ -12283,10 +12529,6 @@
         sw("Christmas hats on snoozed threads", "snoozedHat", "A crooked Santa hat with holly on each snoozed thread's icon; keeps the project icon visible."),
         sw("Checkmarks on settled threads", "settledDone", "A green done section with solid checkmarks and a soft sage tint; hover reveals the project icon with a corner check."),
         sw("Last message time on all threads", "showLastMessageTime", "Even in Settled, 2h means the last message was two hours ago. Hover over the row for exact times. Without local data, T3 keeps its own time."),
-        sw("Auto-fit sections", "fitSections", "Dynamically fits every section header and at least its first thread in view without scrolling. Prioritizes Working; click “N more” to expand."),
-        shelfLimitRow("snoozed", "Snoozed when open", "rows, or waking within"),
-        shelfLimitRow("settled", "Settled when open", "rows, or settled within"),
-        h("div", { class: "t3x-note t3x-note-flush", text: "Applies while a shelf is open (click its header to open or close). Time limits filter Snoozed by time until wake and Settled by when it was settled. Changing a setting opens that shelf once so you can see the result. Settled starts with T3\u2019s first 10 rows; Show 25 more loads older pages." }),
         sw("Double-click to fit titles", "fitTitles", "Double-click the left sidebar edge to show full thread titles. Double-click again for the narrowest width.", D.documentElement.dataset.t3SidebarMode === "native"),
         sw("Auto-hide in narrow windows", "narrowAutoHide", "T3's own behaviour: under 768 px wide, the sidebar hides and opens over the chat. Off: it stays beside the chat, narrowed to keep 640 px for the chat."),
         h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: addonSettingLabel("marker") }),
@@ -12356,6 +12598,7 @@
   }
   panelBody.label = "Add-ons";
   function openPanel(btn) {
+    openLimitEditor = null;
     openPopover(btn, "panel", panelBody, { width: 360 });
   }
   function patchTouchesFonts(patch) {
@@ -12366,9 +12609,12 @@
     return false;
   }
   function change(patch, opts = {}) {
+    const before = settings;
     const wasTeam = settings.footerTeam;
     const prevSnoozed = settings.snoozedRule, prevSettled = settings.settledRule, prevFit = settings.fitSections, prevRg = settings.resultGroups;
     settings = patch === null ? readSettings("{}") : readSettings(JSON.stringify({ ...settings, ...patch }));
+    resetChangedSectionLimits(before);
+    if (patch === null) openLimitEditor = null;
     if (patch === null || prevFit !== settings.fitSections || prevRg !== settings.resultGroups) {
       resetFitExpandState();
       clearFitHeightCache();
@@ -12376,7 +12622,7 @@
         rgWorkingOpen = true;
         try { localStorage.removeItem(WORKING_FALLBACK_OPEN_KEY); } catch {}
       }
-    } else if (patch && (patchTouchesFonts(patch) || ["groupPreviews", "compactThreads", "oneRowTitles", "titleLines", "tighter", "inlineIcon", "projectFull", "timeGaps", "workingHeader", "needsYou", "settleStates", "resultGroups", "sectionOrder", "resultGroupOpen", "snoozedHat", "settledDone", "showLastMessageTime"].some((k) => Object.prototype.hasOwnProperty.call(patch, k)))) {
+    } else if (patch && (patchTouchesFonts(patch) || ["groupPreviews", "compactThreads", "oneRowTitles", "titleLines", "tighter", "inlineIcon", "projectFull", "timeGaps", "workingHeader", "needsYou", "settleStates", "resultGroups", "sectionOrder", "ungroupedOrder", "resultGroupOpen", "snoozedHat", "settledDone", "showLastMessageTime"].some((k) => Object.prototype.hasOwnProperty.call(patch, k)))) {
       clearFitHeightCache();
     }
     if (patch === null || !shelfRuleEqual(prevSnoozed, settings.snoozedRule)) {
@@ -12410,7 +12656,7 @@
     else needsData = null;
     if (settings.settleStates || settings.resultGroups) fetchSettle();
     else settleData = null;
-    if (settings.showLastMessageTime) fetchThreadTimes();
+    if (needsMessageTimes(settings)) fetchThreadTimes();
     else threadTimesData = null;
     render({ user: true });
     // Rebuilding the panel throws away an open font menu. The pill has already updated that row; the
@@ -13406,11 +13652,13 @@
     if (e.key === SETTINGS_KEY) {
       checkCancel("options");
       const prevSnoozed = settings.snoozedRule, prevSettled = settings.settledRule, prevFit = settings.fitSections, prevRg = settings.resultGroups;
+      const before = settings;
       settings = readSettings(e.newValue);
+      resetChangedSectionLimits(before);
       if (prevFit !== settings.fitSections || prevRg !== settings.resultGroups) resetFitExpandState();
       clearFitHeightCache();
       if ((settings.settleStates || settings.resultGroups) && !settleData) fetchSettle();
-      if (settings.showLastMessageTime && !threadTimesData) fetchThreadTimes();
+      if (needsMessageTimes(settings) && !threadTimesData) fetchThreadTimes();
       if (!shelfRuleEqual(prevSnoozed, settings.snoozedRule)) {
         shelfExpandedAll.snoozed = false;
         fitExpanded.snoozed = false;
@@ -14058,6 +14306,7 @@
     for (const el of D.querySelectorAll("[data-t3x-fit-folded]")) el.removeAttribute("data-t3x-fit-folded");
     for (const el of D.querySelectorAll("[data-t3x-fit-shelf]")) el.removeAttribute("data-t3x-fit-shelf");
     for (const el of D.querySelectorAll("[data-t3x-fit-hide-settled-more]")) el.removeAttribute("data-t3x-fit-hide-settled-more");
+    for (const el of D.querySelectorAll("[data-t3x-showing]")) el.removeAttribute("data-t3x-showing");
     clearResultGroupsDom();
     for (const el of D.querySelectorAll("[data-t3x-older]")) el.removeAttribute("data-t3x-older");
     for (const el of D.querySelectorAll("[data-t3x-tailnet]")) el.removeAttribute("data-t3x-tailnet");

@@ -48,11 +48,11 @@ function productionScript() {
   };
   const bars = cut("    update(node, vs, now) {", "\n  };", src.indexOf("  features.bars = {"));
   const chip = cut("    update(node, vs, now) {", "\n  };", src.indexOf("  features.composer = {"));
-  const measure = cut("  function makeMeasure(", "  features.bars = {");
+  const meters = cut("  function sidebarDays(", "  features.bars = {");
   const pieces = cut("  const pieceVisible =", "\n\n  // Header:");
   const key = cut("  const viewKey =", "\n");
   const driver = fs.readFileSync(new URL("./fixtures/fable-production-driver.js", import.meta.url), "utf8");
-  return `<script>\n(() => {\n${driver.replace("/*PIECES*/", () => pieces).replace("/*MEASURE*/", () => measure).replace("/*KEY*/", () => key).replace("/*BARS*/", () => bars).replace("/*CHIP*/", () => chip)}\n})();\n</script>`;
+  return `<script>\n(() => {\n${driver.replace("/*PIECES*/", () => pieces).replace("/*METERS*/", () => meters).replace("/*KEY*/", () => key).replace("/*BARS*/", () => bars).replace("/*CHIP*/", () => chip)}\n})();\n</script>`;
 }
 
 function page() {
@@ -145,67 +145,6 @@ function h(tag, cls, text) {
   if (text != null) node.textContent = text;
   return node;
 }
-function measureOf(host) {
-  let probe = host.querySelector(":scope > .t3x-meas");
-  if (!probe) { probe = h("span", "t3x-meas"); host.append(probe); }
-  return (text) => { probe.textContent = text ?? ""; return probe.getBoundingClientRect().width; };
-}
-function fillParts(val, parts) {
-  parts.forEach((p, i) => {
-    if (i) val.append(document.createTextNode(" · "));
-    if (p.low) val.append(h("span", "t3x-low", p.t));
-    else val.append(document.createTextNode(p.t));
-  });
-}
-function stacked(v) {
-  const host = h("div", "t3x-bars");
-  host.setAttribute("data-t3x", "bars");
-  host.style.width = "226px";
-  const bar = h("span", "t3x-bar");
-  host.append(bar);
-  document.body.append(host);
-  const content = Math.max(80, Math.round(host.clientWidth - 16));
-  const measure = measureOf(host);
-  const valW = Math.max(0, content - measure(v.name) - 8);
-  const parts = C.fitParts(C.sidebarCands(v, NOW), valW, measure);
-  const val = h("span", "t3x-bar-val" + (parts.some((p) => p.low) ? " t3x-bar-low" : ""));
-  fillParts(val, parts);
-  const glyph = h("span", "t3x-bar-glyph");
-  glyph.append(svgBar(v, content, 17, "md"));
-  bar.append(h("span", "t3x-bar-label", v.name), val, glyph);
-  return host;
-}
-function oneLine(v, px) {
-  const host = h("div", "t3x-bars t3x-bars-c");
-  host.setAttribute("data-t3x", "bars");
-  host.style.width = px + "px";
-  const bar = h("span", "t3x-bar");
-  host.append(bar);
-  document.body.append(host);
-  const width = Math.max(80, Math.round(host.clientWidth - 16));
-  const content = width;
-  const fs = parseFloat(getComputedStyle(host).fontSize) || 11;
-  const gw = Math.max(28, width - 136);
-  const room = Math.max(0, content - 3.6 * fs - gw - 12);
-  const measure = measureOf(host);
-  const layout = C.lineLayout(v, NOW, room, measure);
-  const val = h("span", "t3x-bar-val" + (layout.wrap ? " t3x-wrap" : ""));
-  if (layout.wrap) {
-    layout.lines.forEach((g, i) => {
-      if (i) val.append(document.createTextNode(" "));
-      const line = h("span", "t3x-ph");
-      fillParts(line, g);
-      val.append(line);
-    });
-  } else if (layout.parts) fillParts(val, layout.parts);
-  else val.textContent = layout.text;
-  const glyph = h("span", "t3x-bar-glyph");
-  glyph.append(svgBar(v, gw, 12, "sm"));
-  bar.append(h("span", "t3x-bar-label", v.name), glyph, val);
-  val.dataset.room = String(Math.round(room));
-  val.dataset.wrap = layout.wrap ? "1" : "0";
-  return host;
-}
 function popRow(name, row) {
   const val = h("span", "t3x-row-val");
   if (row.plain) val.append(document.createTextNode(row.lead));
@@ -255,7 +194,7 @@ function mount(theme) {
   side.append(h("div", "cap", "Sidebar"));
   const col = h("div", "col");
   for (const key of ["healthy", "low8", "mid14", "zero", "both"]) {
-    const block = stacked(cases[key]);
+    const block = mountMeter(cases[key], false, 226);
     block.dataset.case = key;
     col.append(block);
   }
@@ -264,7 +203,7 @@ function mount(theme) {
   line.dataset.shot = "oneline";
   line.append(h("div", "cap", "One-line mode"));
   const lineCol = h("div", "col");
-  lineCol.append(oneLine(cases.healthy, 226), oneLine(cases.low8, 226), oneLine(cases.zero, 226), oneLine(cases.both, 180));
+  lineCol.append(mountMeter(cases.healthy, true, 226), mountMeter(cases.low8, true, 226), mountMeter(cases.zero, true, 226), mountMeter(cases.both, true, 180));
   lineCol.lastElementChild.dataset.case = "wrap";
   line.append(lineCol);
   const pop = h("div", "shot");
@@ -292,22 +231,15 @@ function mount(theme) {
   pop.append(card);
   root.append(side, line, pop);
 }
+</script>
+${productionScript()}
+<script>
 mount("dark");
 mount("light");
 const nofg = document.getElementById("nofg");
 document.getElementById("dark").append(nofg);
 nofg.style.setProperty("--warning-foreground", "initial");
 nofg.style.setProperty("--warning", "initial");
-function rgb(css) {
-  const cv = document.createElement("canvas");
-  cv.width = cv.height = 1;
-  const cx = cv.getContext("2d");
-  cx.fillStyle = "#000";
-  cx.fillStyle = css || "#000";
-  const hex = cx.fillStyle;
-  const n = parseInt(String(hex).slice(1), 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
 function composite(layers) {
   const cv = document.createElement("canvas");
   cv.width = cv.height = 1;
@@ -326,43 +258,36 @@ function contrastOf(theme) {
   const surface = getComputedStyle(root.querySelector(".col")).backgroundColor;
   const warnCss = getComputedStyle(low).color;
   const fg = getComputedStyle(root.querySelector(".t3x-bars")).color;
-  const zero = root.querySelector("[data-case=zero] .t3x-b-zero");
-  const markCss = getComputedStyle(zero).fill;
+  const zero = root.querySelector("[data-case=zero] .t3x-model-end");
+  const markCss = getComputedStyle(zero).backgroundColor;
   const surf = composite([[surface, 1]]);
-  const track = composite([[surface, 1], [fg, 0.14]]);
+  const track = composite([[surface, 1], [fg, 0.15]]);
   return {
-    text: C.contrast(rgb(warnCss), surf),
-    mark: C.contrast(rgb(markCss), track),
+    text: C.contrast(composite([[warnCss, 1]]), surf),
+    mark: C.contrast(composite([[markCss, 1]]), track),
     warnCss, markCss,
   };
 }
-const cut = [...document.querySelectorAll(".t3x-bar-val")].filter((el) => {
-  const clipped = getComputedStyle(el).overflow !== "visible" && el.scrollWidth > el.clientWidth + 1;
-  return clipped && (el.querySelector(".t3x-low") || el.dataset.wrap === "1");
-}).map((el) => el.textContent);
-const wrap = document.querySelector("#dark [data-case=wrap] .t3x-bar-val");
+const wrap = document.querySelector("#dark [data-case=wrap] .t3x-other-left");
 window.__SHOTS__ = {
-  cut,
-  wrapText: wrap.innerText.replace(/\\s+/g, " ").trim(),
-  wrapFlag: wrap.dataset.wrap,
+  wrapText: wrap.innerText,
+  fits: wrap.scrollWidth <= wrap.clientWidth + 1,
   low8: document.querySelector("#dark [data-case=low8] .t3x-low")?.textContent ?? "",
   mid14low: Boolean(document.querySelector("#dark [data-case=mid14] .t3x-low")),
   sidebarStop: Boolean(document.querySelector("#dark [data-shot=sidebar] .t3x-b-stop")),
   popStop: Boolean(document.querySelector("#dark [data-shot=popover] .t3x-b-stop")),
-  zeroMark: Boolean(document.querySelector("#dark [data-case=zero] .t3x-b-zero")),
-  fableFill: document.querySelector("#dark [data-case=low8] .t3x-b-fill")?.getAttribute("fill") ?? "",
+  zeroMark: Boolean(document.querySelector("#dark [data-case=zero] .t3x-model-end")),
+  fableFill: getComputedStyle(document.querySelector("#dark [data-case=low8] .t3x-model-rail")).getPropertyValue("--t3x-lab"),
   popTracks: document.querySelectorAll("#dark [data-shot=popover] .t3x-b-big .t3x-b-track").length,
-  lines: [...document.querySelectorAll("#dark [data-shot=oneline] .t3x-bar-val")].map((el) => ({ text: el.textContent, wrap: el.dataset.wrap || "0", over: el.scrollWidth > el.clientWidth + 1, overflow: getComputedStyle(el).overflow })),
   contrast: { dark: contrastOf("dark"), light: contrastOf("light") },
   noFg: getComputedStyle(document.querySelector("#nofg .t3x-low")).color,
 };
 </script>
-${productionScript()}
 </body>
 </html>`;
 }
 
-/** The real renderer at the app's font: literal strings from FINAL-d33d65bc.md, and nothing cut. */
+/** The real renderer at the app's font: inline quotas, clocks, warnings and the day scale. */
 function checkProduction(prod) {
   const row = (mode, name, px = 226) => {
     const found = prod.rows.find((r) => r.mode === mode && r.name === name && r.px === px);
@@ -370,61 +295,59 @@ function checkProduction(prod) {
     return found;
   };
   assert.match(prod.font, /11px/, "the fixture draws at the add-ons' 11 px");
-  // At the board's sidebar width no value is cut off or spills out of its column, low or not.
-  for (const r of prod.rows.filter((x) => x.px === 226 && !x.today && !(x.mode === "line" && x.name === "blockedOut"))) {
-    assert.ok(r.scroll <= r.width + 1 && r.textLeft >= -1 && r.textRight <= r.width + 1, `${r.mode} ${r.name}: "${r.text}" ${r.scroll} px in ${r.width} px`);
+  for (const r of prod.rows) {
+    assert.deepEqual(r.overflow, [], `${r.mode} ${r.name} ${r.px}: ${r.text}`);
+    assert.ok(r.width > r.px / 3 && r.left > r.labelEnd && r.right < r.valueStart, "roomy bar between text columns");
+    assert.equal(r.ticks.length, 6);
+    r.ticks.forEach((x, i) => assert.ok(Math.abs(x - (i + 1) / 7) < .001));
+    assert.ok(r.title.includes("resets " + prod.clocks.week));
+    assert.equal(r.primary, r.primaryFill);
+    assert.ok(r.spoken.includes(r.primary + " left"));
+    if (r.px === 226) assert.ok(r.text.includes(r.primary + " left"), "state the direction at the common width");
+    if (r.modelFill) {
+      assert.ok(r.modelGap >= 1, "model and main bars stay separate");
+      if (r.model) assert.equal(r.model, r.modelFill === "0%" ? "Fable out" : "Fable " + r.modelFill);
+      assert.ok(r.spoken.includes("Fable " + r.modelFill + " left"));
+    }
   }
-  // One-line mode (U4).
-  assert.equal(row("line", "healthy").text, "80% · 5h 62%");
-  assert.equal(row("line", "low").text, "Fable 8% left");
-  assert.equal(row("line", "low").warn, true);
-  assert.equal(row("line", "lowNoStop").text, "Fable 14% left");
-  assert.equal(row("line", "lowNoStop").warn, false, "above the stop it is not a warning");
-  for (const px of [226, 160]) {
-    assert.equal(row("line", "lowNoStop", px).overflow, "visible", `a low limit is never ellipsized, warning colour or not (${px} px)`);
-    assert.equal(row("line", "lowNoStop", px).text, "Fable 14% left");
+  for (const mode of ["side", "line"]) for (const px of [160, 226]) {
+    const get = (name) => row(mode, name, px);
+    assert.equal(get("healthy").primary, "80%");
+    assert.equal(get("healthy").details, false, "no clock or secondary text at rest");
+    assert.match(get("healthy").title, /Fable: 70% left/);
+    assert.match(get("healthy").title, /5-hour: 62% left/);
+    assert.equal(get("low").modelReset, "Fable resets " + prod.clocks.week);
+    assert.equal(get("weekAndFable").reset, undefined, "no duplicate shared reset");
+    assert.equal(get("weekAndFable").modelReset, "Fable resets " + prod.clocks.week);
+    assert.equal(get("weekOnlyToday").reset, "Week resets " + prod.clocks.week);
+    assert.equal(get("low").warn, true);
+    assert.equal(get("lowNoStop").warn, false);
+    assert.equal(get("lowNoStop").model, "Fable 14%");
+    assert.equal(get("allThree").primary, "3%");
+    assert.equal(get("allThree").model, "Fable 8%");
+    assert.equal(get("allThree").five, "5h 4%");
+    assert.equal(get("allThree").shortReset, prod.clocks.five);
+    assert.equal(get("fiveOnlyToday").shortReset, prod.clocks.five);
+    assert.equal(get("blockedOut").primary, "0%");
+    assert.equal(get("blockedOut").five, "5h blocked");
+    assert.equal(get("blockedOut").shortReset, undefined);
+    assert.equal(get("blockedOut").model, "Fable out");
+    assert.equal(get("week12").model, "Fable 5%");
+    assert.equal(get("week12").primary, "12%");
+    assert.match(get("fableLowest").title, /Fable: 38% left/);
+    assert.match(get("fiveTighter").title, /5-hour: 48% left/);
   }
-  const both = row("line", "both");
-  assert.deepEqual(both.lines, ["5h 4%", "Fable 8% left"], "two low limits break between the limits");
-  assert.equal(both.text.includes("·"), false, "no dot is left at the end of the first line");
-  assert.equal(both.lineTops.length, 2);
-  assert.ok(both.lineTops[1] > both.lineTops[0], "the second limit is on its own line");
-  assert.equal(row("line", "fiveOnly").text, `55% · 5h 20% · ${prod.clocks.five}`);
-  assert.equal(row("line", "fiveOnly").text, row("line", "fiveOnlyToday").text, "only the 5-hour window low reads exactly as today");
-  assert.equal(row("line", "weekOnly").text, row("line", "weekOnlyToday").text, "only the week low reads exactly as today");
-  // A low week's number never gives way (S1). W4: the week's group first, then Fable's, on one
-  // line when they fit and two lines when they do not, never a third.
-  assert.deepEqual(row("line", "weekAndFable").lines, ["3%", "Fable 8% left"]);
-  assert.deepEqual(row("line", "allThree").lines, ["3% · 5h 4%", "Fable 8% left"]);
-  assert.equal(row("line", "allThree").lineTops.length, 2);
-  assert.deepEqual(row("line", "week12").lines, ["12%", "Fable 5% left"], "Fable lower than the low week: the week's line still first");
-  assert.equal(row("line", "weekFableOut").text, "3% · Fable out");
-  assert.deepEqual(row("line", "weekFableOut").lines, [], "the two groups share the line when they fit");
-  const blockedOut = row("line", "blockedOut");
-  assert.deepEqual(blockedOut.lines, ["0% · 5h blocked", "Fable out"]);
-  assert.equal(blockedOut.overflow, "visible", "the week's group is not cut");
-  assert.ok(blockedOut.scroll - blockedOut.width <= 4 && blockedOut.textLeft >= -4 && blockedOut.textRight <= blockedOut.width + 4, `"0% · 5h blocked" runs at most a few px past its column: ${blockedOut.scroll} in ${blockedOut.width}, ${blockedOut.textLeft} to ${blockedOut.textRight}`);
-  // W1: equal shown numbers go to the broader limit.
-  assert.deepEqual(row("line", "tieLow").lines, ["5h 8%", "Fable 8% left"]);
-  assert.equal(row("line", "tieHealthy").text, "80% · 5h 62%");
+  assert.deepEqual(prod.ruler[0].ticks, [40, 80]);
+  assert.equal(prod.ruler[0].pace, "40%");
+  assert.equal(prod.ruler[1].ticks.length, 29);
+  assert.deepEqual(prod.ruler[2].ticks, []);
+  assert.notEqual(prod.ruler[2].clock, prod.ruler[3].clock);
+  assert.deepEqual(prod.ruler[4], { ticks: [], pace: null, clock: null });
+  assert.equal(prod.ruler[5].clock, null);
+  assert.deepEqual(prod.unknown, { text: "Gemini— · unavailable", fill: false });
+  assert.equal(prod.empty, "Usage—");
   assert.equal(prod.chipTie, "Claude 5h 62%");
   assert.equal(prod.chipTieWeek, "Claude 62%");
-  // W2: one-line mode, healthy, the approved line too wide with Fable second.
-  assert.equal(row("line", "fableLowest").text, "Fable 38%", "Fable lower than the week: the week's number gives way");
-  assert.equal(row("line", "fableLowest").warn, false);
-  assert.equal(row("line", "weekLower").text, "30% · 5h 100%", "the week lower: today's line");
-  assert.equal(row("line", "fiveTighter").text, "60% · 5h 48%");
-  // W3: the two-line sidebar drops one healthy number, the less tight one.
-  assert.equal(row("side", "fableLowest").text, "60% left · Fable 38%");
-  assert.equal(row("side", "weekAndFable").text.startsWith("3% "), true, row("side", "weekAndFable").text);
-  // The two-line sidebar (U3), at the board's width.
-  assert.equal(row("side", "healthy").text, "80% left · Fable 70% · 5h 62%");
-  assert.equal(row("side", "low").text, `55% · Fable 8% · ${prod.clocks.week}`, "V1: the word left gives way, the week's number and the refill time stay");
-  assert.equal(row("side", "low").warn, true);
-  assert.equal(row("side", "both").text, "55% · Fable 8% left · 5h 4%");
-  assert.equal(row("side", "lowNoStop").overflow, "visible");
-  assert.equal(row("side", "fiveOnly").shown, `55% left · 5h 20% · ${prod.clocks.five}`);
-  assert.equal(row("side", "fiveOnly").shown, row("side", "fiveOnlyToday").shown, "only the 5-hour window low reads exactly as today at this width");
   // F6: the hover tooltip follows every per-model reading.
   assert.match(prod.tip.before, /Opus: 70% left/);
   assert.match(prod.tip.after, /Opus: 60% left/);
@@ -514,11 +437,10 @@ test("browser shots of the sidebar, one-line mode and popover", async () => {
     fs.writeFileSync(path.join(OUT, "production.json"), JSON.stringify(prod, null, 2));
     checkProduction(prod);
     const info = await ev("window.__SHOTS__");
-    assert.deepEqual(info.cut, [], "a fitted value is cut off");
-    assert.equal(info.wrapFlag, "1", "both-low one-line wraps");
+    assert.equal(info.fits, true, "both low limits fit in narrow rows");
     assert.equal(info.wrapText.includes("·"), false, info.wrapText);
     assert.match(info.wrapText, /5h 4%/);
-    assert.match(info.wrapText, /Fable 8% left/);
+    assert.match(info.wrapText, /Fable 8%/);
     assert.match(info.low8, /Fable 8%/);
     assert.equal(info.mid14low, false, "14% left is above the stop, so it is not a warning");
     assert.equal(info.sidebarStop, false, "the stop tick is not on the sidebar bar");

@@ -699,6 +699,20 @@ test("dynamic auto-fit sections (Option A): viewport fit, resize, Working priori
     assert.equal(s.hasFitAttr, true);
     assert.equal(s.overflows, false, "switching Auto-fit sections back on restores fit");
 
+    // Pre-existing limits are authoritative even in a crowded 140px panel.
+    await ev(`(() => {
+      window.__FIT__.state.settledOpen = true;
+      window.__FIT__.state.settled = 10;
+      window.__FIT__.render();
+      window.dispatchEvent(new StorageEvent("storage", { key: "t3x:settings:v1",
+        newValue: JSON.stringify({fitSections: true, settledRule: {unit:"rows", value:5}}) }));
+      return 1;
+    })()`);
+    await settle();
+    assert.equal((await snap()).settledVis.length, 5, "saved five-row rule survives Auto-fit");
+    await ev(`document.querySelector('[data-focus="limit-settled"]').click(); document.querySelector('[data-focus="shelf-unit-settled-all"]').click(); 1`);
+    await settle();
+    assert.equal((await snap()).settledVis.length, 10, "No limit restores all mounted rows");
     // 10. Clean t3xTeardown removes all fit attributes & owned toggle nodes.
     await ev(`window.t3xTeardown(); 1`);
     await frames();

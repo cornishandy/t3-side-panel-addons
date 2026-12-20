@@ -319,6 +319,11 @@ test("sidebar result status groups: grouping, zero DOM moves, live reordering, c
     if (name === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); return res.end(PAGE); }
     res.writeHead(200, { "Content-Type": `${mime || "application/json"}; charset=utf-8`, "Cache-Control": "no-store" });
     if (mime) return res.end(fs.readFileSync(path.join(SRC, "public", name.slice(1)), "utf8").replace('const BASE = "http://127.0.0.1:8793/";', 'const BASE = location.origin + "/";'));
+    if (name === "/thread-times") {
+      const now = Date.now();
+      return res.end(JSON.stringify({ ok: true, asOf: now, localEnvironmentId: "env",
+        threads: { w1: { at: now - 16 * 3600e3 }, w2: { at: now - 48 * 3600e3 }, s1: { at: now }, r1: { at: now - 86400e3 }, s2: { at: now - 86400e3 } } }));
+    }
     if (name === "/state") return res.end(JSON.stringify({ localEnvironmentId: "env" }));
     if (name === "/font-catalog") return res.end('{"families":[]}');
     if (name === "/settle") return res.end(JSON.stringify({ ok: true, asOf: Date.now(), threads: settleThreads }));
@@ -472,6 +477,81 @@ test("sidebar result status groups: grouping, zero DOM moves, live reordering, c
     const hdrOrderReset = (await snap()).vis.filter((x) => x.tag.startsWith("HDR:")).map((x) => x.tag.split(":")[1]);
     assert.deepEqual(hdrOrderReset, ["needs-input", "dont-settle", "working", "read-first", "other", "snoozed", "settled"]);
 
+    // Limits persist across settings repaints, work without Auto-fit or age badges,
+    // and survive native DOM order differing from the chosen visual order.
+    const clickKey = async key => {
+      await ev(`document.querySelector('[data-focus="' + ${JSON.stringify(key)} + '"]').click(); 1`);
+      await frames();
+    };
+    const visible = async prefix => (await snap()).vis.filter(x => x.tag.startsWith(prefix)).map(x => x.tag);
+    assert.equal(await ev(`!!document.querySelector('[data-focus="sw-foldOlder"]')`), false, "no ineffective Older switch while grouped");
+    await clickKey("sw-fitSections");
+    await clickKey("sw-showLastMessageTime");
+    await clickKey("limit-working");
+    await clickKey("shelf-clock-working-message");
+    await new Promise(r => setTimeout(r, 100));
+    const shown = selector => ev(`(() => {
+      const el = document.querySelector('${selector} [data-t3x-showing]');
+      if (!el) return null;
+      return [el.getAttribute("data-t3x-showing"), el.textContent, getComputedStyle(el,"::before").content];
+    })()`);
+    assert.deepEqual(await visible("ROW:w"), [], "zero matches hides all working rows");
+    assert.deepEqual((await shown('[data-testid="sidebar-working-header"]')).slice(0,2), ["0","2"]);
+    assert.deepEqual(await visible("MORE:working"), ["MORE:working:2 more"]);
+    const tags = (await snap()).vis.map(x => x.tag);
+    assert.equal(tags.indexOf("MORE:working:2 more"), tags.indexOf("HDR:working") + 1);
+    await ev(`document.querySelector('[data-t3x-fit-toggle="working"]').click(); 1`);
+    await frames();
+    assert.equal((await visible("ROW:w")).length, 2);
+    assert.deepEqual(await visible("MORE:working"), ["MORE:working:Show fewer"]);
+    assert.equal(await shown('[data-testid="sidebar-working-header"]'), null);
+    await clickKey("shelf-unit-working-rows");
+    await clickKey("shelf-minus-working");
+    await clickKey("shelf-minus-working");
+    assert.deepEqual(await visible("ROW:w"), ["ROW:w1"]);
+    assert.equal(await ev(`document.querySelector('[data-focus="shelf-input-working"]').closest("details").open`), true);
+    await clickKey("limit-read-first");
+    assert.equal(await ev(`document.querySelectorAll("[data-shelf-setting]").length`), 1);
+    await clickKey("shelf-clock-read-first-message");
+    assert.deepEqual(await visible("ROW:s"), ["ROW:s1"]);
+    const safe = await shown('[data-t3x="rg-hdr-read-first"]');
+    assert.deepEqual(safe.slice(0,2), ["1","3"]);
+    assert.match(safe[2], /1 of /);
+    await ev(`document.querySelector('[data-t3x-rg-toggle="read-first"]').click(); 1`);
+    await frames();
+    assert.equal(await shown('[data-t3x="rg-hdr-read-first"]'), null, "collapsed headers return to the total");
+    await ev(`document.querySelector('[data-t3x-rg-toggle="read-first"]').click(); 1`);
+    await frames();
+    assert.deepEqual(await visible("ROW:w"), ["ROW:w1"], "other section unaffected");
+    assert.equal(await ev(`document.querySelectorAll("[data-t3x-lm]").length`), 0);
+    assert.equal(await ev(`document.querySelector(".t3x-pop").scrollWidth <= document.querySelector(".t3x-pop").clientWidth`), true);
+    // Membership changes while the editor is closed must be reflected on its first paint.
+    await ev(`document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true}));
+      document.querySelector('li[data-thread-item="env:s1"]').remove(); 1`);
+    // Wait for the sidebar's throttled mutation pass (up to 250 ms), keeping the panel closed.
+    assert.equal(await ev(`(async () => {
+      for (let i = 0; i < 40; i++) {
+        if (document.querySelector('[data-t3x="rg-hdr-read-first"] .t3x-rg-count')?.textContent === "2") return true;
+        await new Promise(r => setTimeout(r, 25));
+      }
+      return false;
+    })()`), true);
+    assert.equal(await ev('!!document.querySelector(".t3x-pop")'), false);
+    assert.equal(await ev(`(() => {
+      window.__T3X_PICK_TEST__.openPanel(document.getElementById("anchor"));
+      document.querySelector('[data-focus="limit-read-first"]').click();
+      return document.querySelector('[data-shelf-summary="read-first"]').textContent;
+    })()`), "Last message within 12 hours · 0 now");
+    await ev("window.__RG__.render(); 1");
+    await frames();
+    await clickKey("shelf-unit-read-first-auto");
+    await clickKey("limit-working");
+    await clickKey("shelf-unit-working-auto");
+    await clickKey("sw-showLastMessageTime");
+    await clickKey("sw-fitSections");
+    assert.equal((await visible("ROW:w")).length, 2);
+    assert.equal((await visible("ROW:s")).length, 2);
+
     // Keep protects the same reply without moving it to another shelf.
     await ev(`document.querySelector('li[data-thread-item="env:s1"] .t3x-st-pill').dispatchEvent(new MouseEvent('mouseenter')); 1`);
     await new Promise(r => setTimeout(r, 570));
@@ -487,9 +567,22 @@ test("sidebar result status groups: grouping, zero DOM moves, live reordering, c
     assert.equal(sOff.vis.some((x) => x.tag.startsWith("HDR:needs-input")), false, "Result group headers vanish when switched off");
     assert.equal(sOff.olderHidden, false, "Older than 2 days restores immediately when Result Groups is off");
     assert.ok(sOff.olderMarked >= 2, "Rows 3d/4d/5d marked older again");
+    const visibleOrder = async () => (await snap()).vis.filter(x => x.tag.startsWith("HDR:")).map(x => x.tag.split(":")[1]);
+    await clickKey("sec-down-snoozed");
+    assert.deepEqual(await visibleOrder(), ["working", "settled", "snoozed"]);
+    await clickKey("sw-resultGroups");
+    assert.deepEqual(await visibleOrder(), hdrOrderReset, "editing the flat list preserves the grouped order");
+    await clickKey("sw-resultGroups");
+    assert.deepEqual(await visibleOrder(), ["working", "settled", "snoozed"], "flat order restored");
+    await clickKey("sec-up-snoozed");
+    await clickKey("sec-down-active");
+    assert.equal((await snap()).vis.find(x => x.tag === "HDR:working").top < (await snap()).vis.find(x => x.tag === "ROW:s1").top, true);
+    await clickKey("sec-order-reset");
+    assert.deepEqual(await visibleOrder(), ["working", "snoozed", "settled"]);
     await ev(`document.querySelector('[data-focus="sw-resultGroups"]').click(); 1`);
     await frames();
     assert.equal((await snap()).olderHidden, true, "Older pauses again when Result Groups turns back on");
+    assert.deepEqual(await visibleOrder(), hdrOrderReset, "Working stays between its original neighbours");
 
     // 6. Auto-Fit integration inside constrained 760px viewport (~1400px natural content -> folds every crowded group so all headers + first rows fit!)
     await ev(`document.getElementById("vp").style.height = "760px"; window.__RG__.state.mode = "autofit"; window.__RG__.render(); 1`);
