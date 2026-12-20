@@ -1,5 +1,5 @@
 /**
- * Unified 4-state sidebar settle status service:
+ * Unified sidebar settle status service:
  *  - Runs one read-only SQLite worker (`settle-sql-worker.mjs`) with single-flight polling.
  *  - Persists explicit user reading overrides ("Keep to read" / "Done reading") in bounded
  *    0600 atomic `read-holds.json` (IDs, modes, timestamps ONLY — never titles or message bodies).
@@ -7,6 +7,7 @@
  *    so the auto-settler and sidebar share the exact same source of truth.
  */
 import fs from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import os from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
@@ -69,17 +70,66 @@ export function createSettle(opts = {}) {
   let rawFacts = {}; // threadId -> facts from worker
   let threads = {}; // threadId -> classified state
   let holds = Object.create(null); // threadId -> { mode: "keep"|"done", replyId, at }
+  let viewAt = 0;
+  let viewValid = false;
+  const views = new Map();
+  const pendingDone = new Map();
+  // A visit time alone does not distinguish a skim. Keep the exact reply seen
+  // on a confirmed departure so neither the timer nor a group can bypass it.
+  const departed = new Map();
+  const previous = readJsonPrivate(statusFile);
+  if (previous?.version === 2 && previous.valid && previous.threads) {
+    for (const [tid,row] of Object.entries(previous.threads)) {
+      if (row?.leftReplyId && row.leftReplyId === row.replyId) departed.set(tid,row.leftReplyId);
+    }
+  }
   let lastOkAt = 0;
+  function updateView(params) {
+    const active = params.get("active") || null;
+    const tab = params.get("tab");
+    const drafts = params.getAll("draft");
+    const valid = id => Boolean(sanitizeReadHoldInput({threadId: id, action: "clear"}));
+    if (!tab || !valid(tab) || (active && !valid(active)) || drafts.length > 50 || drafts.some(id => !valid(id))) return false;
+    const ts = now();
+    for (const [id,v] of views) if (ts - v.at > 180_000) views.delete(id);
+    if (params.has("closed")) {
+      views.delete(tab);
+      viewValid = views.size > 0 && [...views.values()].every(v => v.valid);
+      recomputeAll();
+      return false;
+    }
+    const prev = views.get(tab);
+    const left = prev?.active && prev.active !== active
+      ? { id: prev.active, at: ts, since: prev.since, seen: prev.seen, seenAt: prev.seenAt } : prev?.left;
+    const since = prev?.active === active ? prev.since : ts;
+    views.set(tab, { active, drafts, at: ts, valid: !params.has("unknown"), left, since,
+      seen: active && prev?.active === active ? prev.seen : null, seenAt: prev?.seenAt });
+    if (active) departed.delete(active);
+    viewAt = ts;
+    viewValid = [...views.values()].every(v => v.valid);
+    recomputeAll(lastOkAt);
+    return viewValid;
+  }
+
   let lastError = null;
+  let durable = true;
+  let holdsValid = true;
 
   function loadHolds() {
     const raw = readJsonPrivate(holdsFile);
-    const src = raw?.holds && typeof raw.holds === "object" ? raw.holds : {};
+    const src = raw?.holds;
+    if (holdsFile && fs.existsSync(holdsFile) && (!src || typeof src !== "object" || Array.isArray(src))) {
+      holdsValid = false;
+      return;
+    }
     const clean = Object.create(null);
-    for (const [tid, entry] of Object.entries(src)) {
+    for (const [tid, entry] of Object.entries(src || {})) {
       if (!entry || typeof entry !== "object") continue;
       const check = sanitizeReadHoldInput({ threadId: tid, action: entry.mode, replyId: entry.replyId ?? null });
-      if (!check || check.action === "clear") continue;
+      if (!check || check.action === "clear") {
+        if (entry.mode === "keep") holdsValid = false;
+        continue;
+      }
       clean[check.threadId] = {
         mode: check.action,
         replyId: check.replyId,
@@ -95,22 +145,39 @@ export function createSettle(opts = {}) {
     const trimmed = Object.create(null);
     for (const [k, v] of entries) trimmed[k] = v;
     holds = trimmed;
-    try {
-      writeAtomicPrivate(holdsFile, { version: 1, updatedAt: new Date(now()).toISOString(), holds });
-    } catch (err) {
-      log(`settle holds write failed: ${err.message}`);
-    }
+    writeAtomicPrivate(holdsFile, { version: 1, updatedAt: new Date(now()).toISOString(), holds });
   }
 
-  function recomputeAll(asOf = now()) {
+  function recomputeAll(asOf = lastOkAt) {
+    const open = [...views.values()].map(v => v.active).filter(Boolean);
+    const drafts = new Set([...views.values()].flatMap(v => v.drafts));
+    for (const v of views.values()) {
+      const reply = v.active && rawFacts[v.active]?.lastReplyId;
+      if (reply && v.seen !== reply) { v.seen = reply; v.seenAt = now(); }
+    }
+    if (asOf) for (const [id,reply] of departed) {
+      if (rawFacts[id]?.lastReplyId !== reply) departed.delete(id);
+    }
+    const factsById = {};
     const needsMap = getNeedsThreads() || {};
     const prelim = {};
     for (const [tid, facts] of Object.entries(rawFacts)) {
       const hold = holds[tid] || null;
+      const pending = pendingDone.get(tid);
+      const explicit = Boolean(pending && hold?.mode === "done" && pending.at === hold.at &&
+        pending.replyId === facts.lastReplyId && views.has(pending.tab));
       const needsOverride = needsMap[tid] || null;
-      prelim[tid] = classifyThreadState({ ...facts, needsOverride }, hold);
+      const detail = factsById[tid] = {
+        ...facts, needsOverride, activeView: open.includes(tid), leftReplyId: departed.get(tid),
+        activeElsewhere: explicit && [...views].some(([id,v]) => id !== pending.tab && v.active === tid),
+        hasDraft: drafts.has(tid), explicitDone: explicit,
+      };
+      prelim[tid] = classifyThreadState(detail, hold);
+      // A provisional Done is only eligible for its own manual check.
+      if (pending) prelim[tid].autoSettleAllowed = false;
+      prelim[tid].holdAt = hold?.replyId === facts.lastReplyId ? hold?.at || 0 : 0;
     }
-    const next = applyGroupSettleGate(prelim, rawFacts);
+    const next = applyGroupSettleGate(prelim, factsById);
     const diskThreads = {};
     for (const [tid, cls] of Object.entries(next)) {
       // Non-sensitive status receipt for auto-settlers (no titles, topics, or message text)
@@ -119,10 +186,12 @@ export function createSettle(opts = {}) {
         workingKind: cls.workingKind || null,
         holdKind: cls.holdKind || null,
         autoSettleAllowed: cls.autoSettleAllowed,
+        manualDoneReady: cls.manualDoneReady,
         unread: cls.unread,
         holdMode: cls.holdMode,
         replyId: cls.replyId,
         replyAt: cls.replyAt,
+        leftReplyId: departed.get(tid) || null,
         lastHumanVisitAt: cls.lastHumanVisitAt,
         pinned: cls.pinned,
         groupId: cls.groupId || null,
@@ -130,13 +199,20 @@ export function createSettle(opts = {}) {
     }
     threads = next;
     try {
+      durable = true;
       writeAtomicPrivate(statusFile, {
-        version: 1,
+        version: 2,
+        activeThreadId: open[0] || null,
+        activeThreadIds: [...new Set(open)],
+        activeAt: viewAt,
+        draftThreadIds: [...drafts],
+        valid: viewValid && holdsValid && !lastError && drafts.size <= 50,
         asOf,
         asOfIso: new Date(asOf).toISOString(),
         threads: diskThreads,
       });
     } catch (err) {
+      durable = false;
       log(`settle status write failed: ${err.message}`);
     }
   }
@@ -206,24 +282,105 @@ export function createSettle(opts = {}) {
     return inflight;
   }
 
-  function applyHold(input) {
+  function applyHold(input, tab) {
     const clean = sanitizeReadHoldInput(input);
-    if (!clean) return { ok: false, error: "invalid" };
-    const ts = now();
-    const knownReplyId = clean.replyId ?? rawFacts[clean.threadId]?.lastReplyId ?? null;
-    if (clean.action === "clear") {
-      delete holds[clean.threadId];
+    if (!clean || !holdsValid || lastError || !durable || !viewValid) return { ok: false, error: "invalid" };
+    const {threadId: tid, replyId, action} = clean;
+    const f = rawFacts[tid];
+    if (!f || f.lastMsgRole !== "assistant" || !replyId || f.lastReplyId !== replyId
+        || !["keep", "done"].includes(action)) return { ok: false, error: "changed" };
+    const row = threads[tid];
+    if (row?.state !== "read" && !(action === "keep" && row?.state === "none" &&
+        (row.holdMode === "done" || departed.get(tid) === replyId)))
+      return {ok:false,error:"changed"};
+    if (action === "done" && (pendingDone.has(tid) || row.holdAt !== (input.expectedAt ?? 0)))
+      return {ok:false,error:"changed"};
+    if (action === "done" && [...views].some(([id,v]) => v.drafts.includes(tid) || (id !== tab && v.active === tid)))
+      return {ok: false, error:"draft"};
+    const prior = holds[tid];
+    const at = Math.max(now(), (prior?.at || 0) + 1);
+    if (!replaceHold(tid, {mode:action, replyId, at})) return {ok:false,error:"busy"};
+    if (action === "keep") {
+      pendingDone.delete(tid);
+      departed.delete(tid);
     } else {
-      holds[clean.threadId] = { mode: clean.action, replyId: knownReplyId, at: ts };
+      pendingDone.set(tid,{tab,at,replyId,prior});
     }
-    saveHolds();
-    recomputeAll(ts);
-    return { ok: true, threadId: clean.threadId, thread: threads[clean.threadId] || null, hold: holds[clean.threadId] || null };
+    recomputeAll();
+    if (!durable && action === "done") finishDone(tid,at,false);
+    return {ok:durable && holds[tid]?.at === at,threadId:tid,thread:threads[tid]};
+  }
+
+  function replaceHold(tid, entry) {
+    // The Python dispatcher holds this same private transaction from recheck to T3's reply.
+    // No writes to T3's own database, and no orphaned lock after a process exit.
+    let lock;
+    const previous = holds;
+    try {
+      if (holdsFile) {
+        lock = new DatabaseSync(holdsFile + ".guard", {timeout: 250});
+        lock.exec("BEGIN IMMEDIATE");
+      }
+      holds = Object.assign(Object.create(null), holds);
+      if (entry) holds[tid] = entry;
+      else delete holds[tid];
+      saveHolds();
+      return true;
+    } catch {
+      holds = previous;
+      return false;
+    } finally { lock?.close(); }
+  }
+
+  function finishDone(tid, at, accepted) {
+    const pending = pendingDone.get(tid);
+    // A newer Keep or a different gesture always wins.
+    if (!pending || pending.at !== at || holds[tid]?.mode !== "done" || holds[tid].at !== at) return;
+    if (!accepted && !replaceHold(tid, pending.prior)) {
+      holdsValid = false;
+      log("Could not restore reading protection. Automatic settlement paused.");
+    }
+    pendingDone.delete(tid);
+    recomputeAll();
+  }
+
+  async function fresh() {
+    if (inflight) await inflight;
+    return tick();
+  }
+
+  function confirmDone(tab, tid, holdAt, replies) {
+    if (!viewValid || !snapshot().ok || pendingDone.get(tid)?.tab !== tab ||
+        holds[tid]?.mode !== "done" || holds[tid].at !== holdAt) return false;
+    recomputeAll();
+    const t = threads[tid];
+    if (!durable || !t?.manualDoneReady || t.groupBlocked) return false;
+    const members = Object.entries(threads).filter(([id,r]) =>
+      id === tid || (t.groupId && r.groupId === t.groupId && !r.isSubagent));
+    return members.length === Object.keys(replies).length && members.every(([id,r]) =>
+      replies[id] === r.replyId && (id === tid || r.autoSettleAllowed));
+  }
+
+  function justLeft(tab, tid) {
+    const v = views.get(tab);
+    return v?.valid && v.active !== tid && v.left?.id === tid && now() - v.left.at < 5000 &&
+      v.left.at - v.left.since >= 1400;
+  }
+
+  function confirmLeave(tab, tid, replyId) {
+    const left = views.get(tab)?.left;
+    const row = threads[tid];
+    if (!justLeft(tab,tid) || !viewValid || !row?.onLeave || row.replyId !== replyId ||
+        left.seen !== replyId || [...views.values()].some(v => v.active === tid || v.drafts.includes(tid)) ||
+        (row.unread && !(left.at - left.seenAt >= 2000))) return false;
+    departed.set(tid,replyId);
+    recomputeAll();
+    return durable;
   }
 
   function snapshot() {
     return {
-      ok: lastOkAt > 0 && lastError === null,
+      ok: lastOkAt > 0 && lastError === null && durable && holdsValid,
       asOf: lastOkAt || null,
       error: lastError,
       threads,
@@ -237,5 +394,5 @@ export function createSettle(opts = {}) {
     }
   }
 
-  return { tick, snapshot, applyHold, dispose };
+  return { tick, fresh, updateView, justLeft, confirmLeave, confirmDone, finishDone, snapshot, applyHold, dispose };
 }

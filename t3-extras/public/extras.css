@@ -92,17 +92,6 @@
   background: color-mix(in oklab, var(--success, #15803d) 65%, #042814);
   color: #f0fff6;
 }
-.t3x-read-hdr[data-t3x-hdr-mode="settle"] {
-  background: color-mix(in oklab, var(--success, #15803d) 65%, #042814);
-  color: #f0fff6;
-}
-.t3x-read-hdr[data-t3x-hdr-mode="settle"]:hover {
-  background: color-mix(in oklab, var(--success, #15803d) 78%, #021c0e);
-}
-.t3x-read-hdr[data-t3x-hdr-mode^="undo"] {
-  background: color-mix(in oklab, var(--warning, #92400e) 76%, #2c1000);
-  color: #fff4e6;
-}
 .t3x-read-hdr:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 1px; }
 @media (max-width: 900px) {
   .t3x-read-hdr { padding: 0 7px; }
@@ -1211,7 +1200,7 @@ html[data-t3x-working] .t3x-fit-more-btn[data-t3x-fit-toggle="snoozed"] {
 }
 
 /* ---------- sidebar sections: result status groups & reorderable section order ----------
- * Collapsible semantic section headers (Needs input, Don't settle, Read first, Safe to settle,
+ * Collapsible semantic section headers (Needs input, Don't settle, Read first,
  * and Other when non-empty) styled like T3's Working & Snoozed headers: tinted band, 2px matching
  * rule, tabular count, and chevron. Rows stay untinted so Working keeps its unique blue wash.
  * CSS Flexbox order rearranges sections cleanly without moving T3's React-owned DOM nodes. */
@@ -1220,7 +1209,6 @@ html[data-t3x-working] .t3x-fit-more-btn[data-t3x-fit-toggle="snoozed"] {
   --t3x-rg-needs: #dc2626;
   --t3x-rg-dont: var(--warning, #d97706);
   --t3x-rg-read: var(--sidebar-foreground, #27272a);
-  --t3x-rg-safe: var(--success, #16a34a);
   --t3x-rg-other: var(--sidebar-foreground, currentColor);
   --t3x-rg-band: 13%;
   --t3x-rg-band-hover: 19%;
@@ -1260,40 +1248,6 @@ html[data-t3x-compact]:not([data-t3x-gaps]) ul[data-t3x-rg-list] > li[data-threa
 html[data-t3x-working] .t3x-rg-hdr[data-t3x-rg-sec="working"] { padding-top: 8px; }
 html[data-t3x-working] .t3x-rg-hdr[data-t3x-rg-sec="working"] > .t3x-rg-btn { font-weight: 650; letter-spacing: .02em; }
 .t3x-rg-hdr[data-t3x-rg-sec="read-first"] { --t3x-rg-c: var(--t3x-rg-read); --t3x-rg-ink: var(--sidebar-foreground, var(--foreground)); --t3x-rg-band: 11%; --t3x-rg-band-hover: 17%; --t3x-rg-line: 46%; }
-.t3x-rg-hdr[data-t3x-rg-sec="safe-to-settle"] {
-  --t3x-rg-c: var(--t3x-rg-safe);
-  --t3x-rg-ink: color-mix(in oklab, var(--success, #16a34a) 40%, var(--sidebar-foreground, var(--foreground)));
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.t3x-rg-hdr[data-t3x-rg-sec="safe-to-settle"] > .t3x-rg-btn { flex: 1 1 0; min-width: 0; }
-.t3x-rg-bulk {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 1.5rem;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--success, #15803d) 65%, #042814);
-  color: #f0fff6;
-  font: 700 10.5px/1 var(--font-sans);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: opacity 110ms ease-out, background 110ms ease-out;
-}
-.t3x-rg-bulk svg { width: 11px; height: 11px; flex: none; }
-.t3x-rg-bulk:hover { background: color-mix(in oklab, var(--success, #15803d) 78%, #021c0e); }
-.t3x-rg-bulk:active { opacity: .85; }
-.t3x-rg-bulk:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 1px; }
-.t3x-rg-bulk[data-t3x-bulk-pending="1"] {
-  background: color-mix(in oklab, var(--warning, #92400e) 76%, #2c1000);
-  color: #fff4e6;
-}
-.t3x-rg-bulk[hidden] { display: none; }
 .t3x-rg-hdr[data-t3x-rg-sec="other"] { --t3x-rg-c: var(--t3x-rg-other); --t3x-rg-ink: color-mix(in oklab, var(--sidebar-foreground, var(--foreground)) 82%, transparent); --t3x-rg-band: 7.5%; --t3x-rg-band-hover: 11.5%; --t3x-rg-line: 30%; }
 
 .t3x-rg-btn {
@@ -1354,12 +1308,6 @@ html[data-t3x-working] .t3x-rg-hdr[data-t3x-rg-sec="working"] > .t3x-rg-btn { fo
   &:hover > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-read) 20%, transparent); }
   & > .t3x-fit-rule { background: linear-gradient(90deg, color-mix(in oklab, var(--t3x-rg-read) 34%, transparent), transparent); }
 }
-.t3x-fit-more-btn[data-t3x-fit-toggle="safe-to-settle"] {
-  color: color-mix(in oklab, var(--success, #16a34a) 34%, var(--sidebar-foreground, var(--foreground)));
-  & > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-safe) 13%, transparent); }
-  &:hover > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-safe) 20%, transparent); }
-  & > .t3x-fit-rule { background: linear-gradient(90deg, color-mix(in oklab, var(--t3x-rg-safe) 34%, transparent), transparent); }
-}
 
 /* Section order drag/button control inside ✦ Add-ons -> Settings -> Sidebar */
 .t3x-so-box {
@@ -1410,7 +1358,6 @@ html[data-t3x-working] .t3x-rg-hdr[data-t3x-rg-sec="working"] > .t3x-rg-btn { fo
 .t3x-so-dot[data-sec-dot="dont-settle"] { background: var(--t3x-rg-dont); }
 .t3x-so-dot[data-sec-dot="working"] { background: var(--info, #3b82f6); }
 .t3x-so-dot[data-sec-dot="read-first"] { background: var(--t3x-rg-read); }
-.t3x-so-dot[data-sec-dot="safe-to-settle"] { background: var(--t3x-rg-safe); }
 .t3x-so-dot[data-sec-dot="other"] { background: var(--muted-foreground); }
 .t3x-so-dot[data-sec-dot="snoozed"] { background: var(--warning, #f59e0b); }
 .t3x-so-dot[data-sec-dot="settled"] { background: var(--muted-foreground); }
@@ -1787,12 +1734,12 @@ li[data-thread-item]:has(> [data-t3x="burn"]) { position: relative; }
 .t3x-burn-hdr[data-t3x-burn="blazing"] { --t3x-heat: #ef4444; }
 @media (prefers-reduced-motion: reduce) { .t3x-burn-strip { animation: none !important; } }
 
-/* ---------- D1 zero-extra-row status indicators (Needs you + 4-state settle rail & quiet glyph) ----------
+/* ---------- D1 zero-extra-row status indicators (Needs you + reading status rail & quiet glyph) ----------
  * Adds +0px height to every row (cards, slim, folders, and 6145 thread-group outline rows).
  * - Right-edge 3px color rail (::after on li[data-thread-item]) keeps [data-sidebar-row]::before
  *   free for snoozed Santa hats / settled checkmarks and ::after free for the left selected-thread marker.
  * - 3 semantic color families: Red = Needs you (count), Amber = Don't settle (pause),
- *   Green family = Settle-able (emerald + little open book = Read first, softer green + check = Can settle).
+ *   An open book marks Read first.
  * - Hovering the glyph opens an interactive tooltip card with reason + 1-click Done / Keep button. */
 :root {
   --t3x-needs-bg: #b91c1c;
@@ -1801,7 +1748,6 @@ li[data-thread-item]:has(> [data-t3x="burn"]) { position: relative; }
   --t3x-st-hold-rail: var(--warning, #d97706);
   --t3x-st-work-rail: var(--info, #3b82f6);
   --t3x-st-read-rail: color-mix(in oklab, var(--sidebar-foreground, #27272a) 88%, transparent);
-  --t3x-st-safe-rail: var(--success, #16a34a);
 }
 :root.dark {
   --t3x-needs-bg: #dc2626;
@@ -1815,7 +1761,6 @@ li[data-thread-item][data-t3x-settle="needs"] { --t3x-st-rail: var(--t3x-st-need
 li[data-thread-item][data-t3x-settle="hold"] { --t3x-st-rail: var(--t3x-st-hold-rail); }
 li[data-thread-item][data-t3x-settle="working"] { --t3x-st-rail: var(--t3x-st-work-rail); }
 li[data-thread-item][data-t3x-settle="read"] { --t3x-st-rail: var(--t3x-st-read-rail); }
-li[data-thread-item][data-t3x-settle="settle"] { --t3x-st-rail: var(--t3x-st-safe-rail); }
 
 li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle]) > :is([data-sidebar-row], [data-testid^="sidebar-row-"], [data-testid^="thread-row-"]) {
   position: relative;
@@ -1854,8 +1799,8 @@ li[data-thread-item] button[aria-label="Settle thread"]:has(> svg) {
   padding-right: 5px !important;
 }
 
-/* Stationary 22px action button on Read first and Safe to settle rows: fixed right pocket so titles never collide and the button never slides on hover */
-li[data-thread-item]:is([data-t3x-settle="read"], [data-t3x-settle="settle"]):not([data-t3x-settle-rail-only]) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+/* Stationary 22px action button on Read first rows: fixed right pocket so titles never collide and the button never slides on hover */
+li[data-thread-item][data-t3x-settle="read"]:not([data-t3x-settle-rail-only]) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
   padding-left: 26px;
   min-width: var(--t3x-st-slot-min, 0px);
 }
@@ -2018,7 +1963,7 @@ li:has(> [data-t3x-work-fail-hdr][data-t3x-work-fail-2line]) { height: auto !imp
 li[data-thread-item][data-t3x-settle]:is(:hover, :focus-within) > [data-t3x="settle-lane"] {
   right: var(--t3x-settle-hover-r, var(--t3x-settle-r, 12px));
 }
-li[data-thread-item]:is([data-t3x-settle="read"], [data-t3x-settle="settle"]) > [data-t3x="settle-lane"] {
+li[data-thread-item][data-t3x-settle="read"] > [data-t3x="settle-lane"] {
   height: 22px;
   transition: none;
 }
@@ -2049,44 +1994,15 @@ button.t3x-st-pill.t3x-st-read {
   background: var(--sidebar-foreground, #27272a);
   color: var(--sidebar, #ffffff);
 }
-button.t3x-st-pill.t3x-st-settle {
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
-  border: 1px solid color-mix(in oklab, currentColor 34%, transparent);
-  background: color-mix(in oklab, currentColor 9%, transparent);
-}
-button.t3x-st-pill.t3x-st-read svg,
-button.t3x-st-pill.t3x-st-settle svg { width: 13px; height: 13px; }
-button.t3x-st-pill.t3x-st-read .t3x-ic-check,
-button.t3x-st-pill.t3x-st-read .t3x-ic-undo,
-button.t3x-st-pill.t3x-st-settle .t3x-ic-undo { display: none; }
-button.t3x-st-pill.t3x-st-read:is(:hover, :focus-visible),
-button.t3x-st-pill.t3x-st-settle:not([aria-disabled="true"]):is(:hover, :focus-visible) {
+button.t3x-st-pill.t3x-st-read svg { width: 13px; height: 13px; }
+button.t3x-st-pill.t3x-st-read .t3x-ic-check { display: none; }
+button.t3x-st-pill.t3x-st-read:is(:hover, :focus-visible) {
   background: color-mix(in oklab, var(--success, #15803d) 65%, #042814);
   color: #f0fff6;
   border-color: transparent;
 }
 button.t3x-st-pill.t3x-st-read:is(:hover, :focus-visible) .t3x-ic-book { display: none; }
 button.t3x-st-pill.t3x-st-read:is(:hover, :focus-visible) .t3x-ic-check { display: block; }
-button.t3x-st-pill.t3x-st-settle[aria-disabled="true"] {
-  background: transparent;
-  border-style: dashed;
-  opacity: .72;
-  cursor: default;
-}
-li[data-thread-item]:is([data-t3x-read-pending="1"], [data-t3x-settle-pending="1"]) [data-sidebar-row] :is(span.text-start.text-sm, span.min-w-0.flex-1.text-start, span.truncate) {
-  opacity: .52;
-  text-decoration: line-through;
-  text-decoration-color: color-mix(in oklab, currentColor 55%, transparent);
-}
-li[data-thread-item]:is([data-t3x-read-pending="1"], [data-t3x-settle-pending="1"]) button.t3x-st-pill {
-  background: color-mix(in oklab, var(--warning, #92400e) 76%, #2c1000);
-  color: #fff4e6;
-  border-color: transparent;
-}
-li[data-thread-item]:is([data-t3x-read-pending="1"], [data-t3x-settle-pending="1"]) button.t3x-st-pill :is(.t3x-ic-book, .t3x-ic-check) { display: none; }
-li[data-thread-item]:is([data-t3x-read-pending="1"], [data-t3x-settle-pending="1"]) button.t3x-st-pill .t3x-ic-undo { display: block; }
 .t3x-st-needs {
   width: auto;
   min-width: 16px;
@@ -2104,9 +2020,6 @@ li[data-thread-item]:is([data-t3x-read-pending="1"], [data-t3x-settle-pending="1
 }
 .t3x-st-working {
   color: color-mix(in oklab, var(--info, #2563eb) 52%, var(--sidebar-foreground, var(--foreground)));
-}
-.t3x-st-settle {
-  color: color-mix(in oklab, var(--success, #15803d) 40%, var(--sidebar-foreground, var(--foreground)));
 }
 .t3x-read-toast {
   position: fixed;
@@ -2132,18 +2045,6 @@ li[data-thread-item]:is([data-t3x-read-pending="1"], [data-t3x-settle-pending="1
   color: var(--destructive-foreground, #fff4f4);
 }
 .t3x-read-toast-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.t3x-read-toast-undo {
-  flex: none;
-  padding: 3px 8px;
-  border: 0;
-  border-radius: 5px;
-  background: var(--sidebar, #dca66f);
-  color: var(--sidebar-foreground, #1f1308);
-  font: 700 11px/1.2 var(--font-sans);
-  cursor: pointer;
-}
-.t3x-read-toast-undo:hover { opacity: .9; }
-.t3x-read-toast-undo:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 1px; }
 
 /* Soft tinted pill inside the floating tooltip card */
 .t3x-needs-tip .t3x-st-pill {
@@ -2171,11 +2072,6 @@ li[data-thread-item]:is([data-t3x-read-pending="1"], [data-t3x-settle-pending="1
   background: color-mix(in oklab, var(--info, #3b82f6) 16%, var(--popover, transparent));
   color: color-mix(in oklab, var(--info, #2563eb) 46%, var(--popover-foreground, var(--foreground)));
   border: 1px solid color-mix(in oklab, var(--info, #3b82f6) 40%, transparent);
-}
-.t3x-needs-tip .t3x-st-settle {
-  background: color-mix(in oklab, var(--success, #16a34a) 14%, var(--popover, transparent));
-  color: color-mix(in oklab, var(--success, #15803d) 44%, var(--popover-foreground, var(--foreground)));
-  border: 1px solid color-mix(in oklab, var(--success, #16a34a) 36%, transparent);
 }
 .t3x-st-tip-foot {
   display: flex;
@@ -2276,10 +2172,6 @@ html[data-t3x-last-msg] li[data-thread-item][data-t3x-lm]:is(
 .t3x-st-tip-lock {
   background: color-mix(in oklab, #dc2626 15%, transparent);
   color: color-mix(in oklab, #ef4444 72%, var(--popover-foreground, currentColor));
-}
-.t3x-st-tip-safe {
-  background: color-mix(in oklab, var(--success, #16a34a) 16%, transparent);
-  color: color-mix(in oklab, var(--success, #22c55e) 72%, var(--popover-foreground, currentColor));
 }
 
 /* Action words (<ins>) underline in the browser by default. Quiet them in the reply, then

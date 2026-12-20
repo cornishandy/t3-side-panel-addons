@@ -26,6 +26,9 @@ test("routes: only #/<environment>/<thread> is a thread; drafts and pages are no
   assert.deepEqual(plain(C.parseRoute(`#/${env}/${th}`)), { kind: "thread", environmentId: env, threadId: th });
   assert.equal(C.parseRoute(`#/${env}/${encodeURIComponent("mcp:" + th)}`).threadId, "mcp:" + th);
   assert.equal(C.parseRoute(`#/${env}/${th}?x=1#frag`).threadId, th);
+  const nested = "thread:command%3Amcp%3Asample";
+  assert.equal(C.parseRoute("#/" + env + "/" + encodeURIComponent(nested)).threadId, nested);
+  assert.notEqual(C.parseRoute("#/" + env + "/thread:bad%252Fpath").kind, "thread");
   assert.equal(C.parseRoute("#/draft/abc123456").kind, "draft");
   for (const h of ["#/settings/general", "#/projects/abcdef12", "#/pull-requests", "#/", "", "#/usage/abcdefgh", "#/a/b/c"]) {
     assert.notEqual(C.parseRoute(h).kind, "thread", h);
@@ -1789,26 +1792,26 @@ test("sidebar result status groups & section order: defaults, normalization, mov
   assert.equal(d.resultGroups, true, "resultGroups defaults to on");
   assert.equal(C.rootAttrs(d)["data-t3x-result-groups"], "");
   assert.equal(C.rootAttrs(C.readSettings(JSON.stringify({ resultGroups: false })))["data-t3x-result-groups"], null);
-  assert.deepEqual(plain(d.sectionOrder), ["needs-input", "dont-settle", "working", "read-first", "safe-to-settle", "other", "snoozed", "settled"]);
+  assert.deepEqual(plain(d.sectionOrder), ["needs-input", "dont-settle", "working", "read-first", "other", "snoozed", "settled"]);
   assert.equal(C.sectionOrderIsDefault(d.sectionOrder), true);
-  assert.deepEqual(plain(d.resultGroupOpen), { "needs-input": true, "dont-settle": true, "read-first": true, "safe-to-settle": true, other: true });
+  assert.deepEqual(plain(d.resultGroupOpen), { "needs-input": true, "dont-settle": true, "read-first": true, other: true });
 
   // Corrupted/partial sectionOrder & resultGroupOpen normalize safely without dropping sections or accepting unknown keys.
   const norm = plain(C.readSettings(JSON.stringify({
-    sectionOrder: ["working", "bogus", "working", "settled", "needs-input"],
+    sectionOrder: ["working", "safe-to-settle", "bogus", "working", "settled", "needs-input"],
     resultGroupOpen: { "needs-input": false, "read-first": "no", bogus: false },
   })));
-  assert.deepEqual(norm.sectionOrder, ["working", "settled", "needs-input", "dont-settle", "read-first", "safe-to-settle", "other", "snoozed"]);
+  assert.deepEqual(norm.sectionOrder, ["working", "settled", "needs-input", "dont-settle", "read-first", "other", "snoozed"]);
   assert.equal(C.sectionOrderIsDefault(norm.sectionOrder), false);
-  assert.deepEqual(norm.resultGroupOpen, { "needs-input": false, "dont-settle": true, "read-first": true, "safe-to-settle": true, other: true });
+  assert.deepEqual(norm.resultGroupOpen, { "needs-input": false, "dont-settle": true, "read-first": true, other: true });
 
   // moveSectionOrder & reorderSectionOrder clamp cleanly and stay pure.
   const movedUp = plain(C.moveSectionOrder(d.sectionOrder, "working", -1));
   assert.deepEqual(movedUp.slice(0, 3), ["needs-input", "working", "dont-settle"]);
   assert.deepEqual(plain(C.moveSectionOrder(d.sectionOrder, "needs-input", -1)), plain(d.sectionOrder));
   assert.deepEqual(plain(C.moveSectionOrder(d.sectionOrder, "settled", 1)), plain(d.sectionOrder));
-  const dragged = plain(C.reorderSectionOrder(d.sectionOrder, "safe-to-settle", "needs-input"));
-  assert.equal(dragged[0], "safe-to-settle");
+  const dragged = plain(C.reorderSectionOrder(d.sectionOrder, "other", "needs-input"));
+  assert.equal(dragged[0], "other");
   assert.equal(dragged[1], "needs-input");
 
   // classifyRowResultGroup maps /settle + /needs + DOM fallback deterministically.
@@ -1816,7 +1819,7 @@ test("sidebar result status groups & section order: defaults, normalization, mov
   assert.equal(C.classifyRowResultGroup({ state: "needs" }, null), "needs-input");
   assert.equal(C.classifyRowResultGroup({ state: "hold" }, null), "dont-settle");
   assert.equal(C.classifyRowResultGroup({ state: "read" }, null), "read-first");
-  assert.equal(C.classifyRowResultGroup({ state: "settle" }, null), "safe-to-settle");
+  assert.equal(C.classifyRowResultGroup({ state: "settle" }, null), "other");
   assert.equal(C.classifyRowResultGroup(null, null, "Approval"), "needs-input");
   assert.equal(C.classifyRowResultGroup(null, null, "Failed"), "dont-settle");
   assert.equal(C.classifyRowResultGroup({ state: "none" }, null, "5m"), "other");
@@ -1828,15 +1831,15 @@ test("sidebar result status groups & section order: defaults, normalization, mov
     { id: "dont-settle", items: mkRows(2) },
     { id: "working", items: mkRows(2) },
     { id: "read-first", items: mkRows(5) },
-    { id: "safe-to-settle", items: mkRows(6) },
-  ], 340, { foldHeight: 28, primaryOrder: ["needs-input", "dont-settle", "working", "read-first", "safe-to-settle"] }));
+    { id: "other", items: mkRows(6) },
+  ], 340, { foldHeight: 28, primaryOrder: ["needs-input", "dont-settle", "working", "read-first", "other"] }));
   assert.equal(rgFit.naturalFit, false);
   assert.equal(rgFit.sections["needs-input"].folded[0], false);
   assert.equal(rgFit.sections["read-first"].folded[0], false);
-  assert.equal(rgFit.sections["safe-to-settle"].folded[0], false);
+  assert.equal(rgFit.sections["other"].folded[0], false);
   assert.equal(rgFit.sections["needs-input"].showToggle, true);
 
-  // Working group placement precedence: Needs input > Working > Don't settle > Read first > Safe to settle > Other.
+  // Working group placement precedence: Needs input > Working > Don't settle > Read first > Other.
   assert.equal(C.classifyRowResultGroup({ state: "working", workingKind: "running" }, null), "working");
   assert.equal(C.classifyRowResultGroup({ state: "working", workingKind: "waiting" }, null), "working");
   assert.equal(C.classifyRowResultGroup(null, null, "Working"), "working");
@@ -1844,7 +1847,7 @@ test("sidebar result status groups & section order: defaults, normalization, mov
   assert.ok(C.RESULT_GROUP_RANK["needs-input"] < C.RESULT_GROUP_RANK.working);
   assert.ok(C.RESULT_GROUP_RANK.working < C.RESULT_GROUP_RANK["dont-settle"]);
   assert.ok(C.RESULT_GROUP_RANK["dont-settle"] < C.RESULT_GROUP_RANK["read-first"]);
-  assert.ok(C.RESULT_GROUP_RANK["read-first"] < C.RESULT_GROUP_RANK["safe-to-settle"]);
+  assert.ok(C.RESULT_GROUP_RANK["read-first"] < C.RESULT_GROUP_RANK["other"]);
 
   // Structured failure-hold detection (never confuses red-footer or keep-open with failed/interrupted).
   assert.equal(C.isFailureHold({ state: "hold", holdKind: "failed", reason: "Last run failed" }), true);
@@ -1864,4 +1867,14 @@ test("sidebar result status groups & section order: defaults, normalization, mov
   assert.deepEqual(plain(C.resolveWorkingHysteresis("g1", "read-first", 5000, holdMap, 4000)), { bucket: "read-first", wakeAt: null });
   C.resolveWorkingHysteresis("g2", "working", 1000, holdMap, 4000);
   assert.deepEqual(plain(C.resolveWorkingHysteresis("g2", "needs-input", 1500, holdMap, 4000)), { bucket: "needs-input", wakeAt: null }, "Needs input bypasses grace immediately");
+});
+
+test("leave never treats text, attached files, quoted replies or unreadable drafts as empty", () => {
+  const saved = value => JSON.stringify({ state: { draftsByThreadKey: { "env:thread": value, "else:thread": { prompt: "other" } } } });
+  assert.equal(C.hasDraft(saved({ prompt: " ", files: [], runtimeMode: "auto" }), "env", "thread"), false);
+  for (const draft of [{prompt:"later"}, {files:[{}]}, {persistedAttachments:[{}]}, {replyTo:{}}]) {
+    assert.equal(C.hasDraft(saved(draft), "env", "thread"), true);
+  }
+  assert.equal(C.hasDraft("{broken", "env", "thread"), true);
+  assert.equal(C.hasDraft("{}", "env", "thread"), true);
 });

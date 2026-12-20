@@ -130,9 +130,37 @@ setInterval(() => {
   if (Date.now() - needsAskedAt < ACTIVE_FOR_MS) needsTick();
 }, NEEDS_EVERY_MS).unref();
 
-// ---------- 4-state sidebar settle status: loaded when settle.mjs sits beside this file ----------
+// ---------- Sidebar reading status: loaded when settle.mjs sits beside this file ----------
 const SETTLE_EVERY_MS = Number(process.env.T3X_SETTLE_EVERY_MS || 10_000);
 let settleAskedAt = 0;
+let settleFreshAt = 0;
+
+// Only the installed local service can request a guarded action. A fixture
+// server on another port/home must never connect to the user's T3 session.
+async function dispatchReadingAction(target, replyId, action, snapshot) {
+  const t = snapshot.threads[target];
+  const manual = action === "done";
+  if (!snapshot.ok || !t || !replyId || t.replyId !== replyId || t.groupBlocked ||
+      !(manual ? t.manualDoneReady : t.autoSettleAllowed)) return null;
+  const members = Object.entries(snapshot.threads).filter(([id, row]) =>
+    id === target || (t.groupId && row.groupId === t.groupId && !row.isSubagent));
+  if (members.length > 25 || members.some(([id, row]) => !row.replyId || (id !== target && !row.autoSettleAllowed))) return null;
+  const replies = Object.fromEntries(members.map(([id,row]) => [id,row.replyId]));
+  if (DIR !== path.join(os.homedir(), ".local/share/t3-extras") || HOME_DIR !== os.homedir() ||
+      LISTEN_PORT !== PORT || process.env.T3X_STATEV2 || process.env.T3X_READ_HOLDS || process.env.T3X_SETTLE_STATUS) return null;
+  const folder = path.join(HOME_DIR, "Library/Caches/settle-sweep");
+  const args = ["-IB", path.join(folder, "sweep.py"), "--event", manual ? "--check-done" : "--apply"];
+  const ok = await new Promise(resolve => {
+    const child = execFile(path.join(folder, "venv/bin/python"), args,
+      {timeout: 30000, maxBuffer: 32768}, (error, out) => {
+        const result = manual ? "verified" : "settled " + members.length + " of " + members.length;
+        resolve(!error && out.trim() === result);
+      });
+    child.stdin?.on("error", () => resolve(false));
+    child.stdin?.end(JSON.stringify({target, replies}));
+  });
+  return ok ? replies : null;
+}
 let settleTicking = null;
 let settleLoad = null;
 let latestNeedsThreads = null;
@@ -844,12 +872,14 @@ export function handler(req, res) {
   if (p === "/settle") {
     const first = settleAskedAt === 0;
     settleAskedAt = Date.now();
-    const answer = () => settleSnapshot().then((snap) => {
-      if (!res.headersSent) send(res, 200, JSON.stringify(snap), { ...cors, "Content-Type": "application/json" });
-    }, () => {
-      if (!res.headersSent) send(res, 200, JSON.stringify({ ok: false, asOf: null, error: "read", threads: {} }), { ...cors, "Content-Type": "application/json" });
-    });
-    return first ? Promise.race([settleTick(), new Promise((r) => setTimeout(r, 2_500))]).then(answer, answer) : answer();
+    const fresh = url.searchParams.get("fresh") === "1" && settleAskedAt - settleFreshAt >= 1000;
+    if (fresh) settleFreshAt = settleAskedAt;
+    return loadSettle().then(async api => {
+      if (url.searchParams.has("tab")) api?.updateView(url.searchParams);
+      if (first || fresh) await settleTick();
+      return settleSnapshot();
+    }).then(snap => send(res, 200, JSON.stringify(snap), { ...cors, "Content-Type": "application/json" }),
+      () => send(res, 503, "unavailable", cors));
   }
   if (p === "/thread-times") {
     const nowMs = Date.now();
@@ -868,15 +898,50 @@ export function handler(req, res) {
   }
   if (p === "/read-hold") {
     const q = url.searchParams;
-    return loadSettle().then((api) => {
-      if (!api) return send(res, 503, JSON.stringify({ ok: false, error: "missing" }), { ...cors, "Content-Type": "application/json" });
-      const out = api.applyHold({
-        threadId: q.get("thread"),
-        action: q.get("action"),
-        replyId: q.get("reply") || null,
-      });
-      return send(res, out.ok ? 200 : 400, JSON.stringify(out), { ...cors, "Content-Type": "application/json" });
-    }, () => send(res, 500, JSON.stringify({ ok: false, error: "read" }), { ...cors, "Content-Type": "application/json" }));
+    const answer = (code, body) => send(res, code, JSON.stringify(body), { ...cors, "Content-Type": "application/json" });
+    return loadSettle().then(async api => {
+      const tid = q.get("thread"), replyId = q.get("reply"), action = q.get("action");
+      if (!api || !tid || !replyId || !["keep","done","leave"].includes(action) || !api.updateView(q))
+        return answer(400, {ok:false, error:"invalid"});
+      if (action === "leave" && !api.justLeft(q.get("tab"),tid)) return answer(409, {ok:false, error:"changed"});
+      if (action !== "keep") {
+        const needs = await needsTick();
+        if (!needs?.ok) return answer(503, {ok:false, error:"unavailable"});
+      }
+      const fresh = await api.fresh();
+      const row = fresh.threads?.[tid];
+      if (!fresh.ok || !row || row.replyId !== replyId || row.isSubagent)
+        return answer(400, {ok:false, error:"changed"});
+      if (action === "leave" && !api.confirmLeave(q.get("tab"),tid,replyId)) return answer(409, {ok:false,error:"changed"});
+      const out = action === "leave" ? {ok:true, thread:api.snapshot().threads[tid]}
+        : api.applyHold({threadId:tid,replyId,action,expectedAt:Number(q.get("expectedAt"))}, q.get("tab"));
+      if (!out.ok) return answer(400, out);
+      if (action === "done") {
+        let accepted = false;
+        try {
+          // If the group is waiting, save only the reading decision.
+          if (out.thread.manualDoneReady) {
+            const replies = await dispatchReadingAction(tid, replyId, action, api.snapshot());
+            if (!replies) return answer(409, {ok:false, error:"deferred"});
+            const needs = await needsTick();
+            await api.fresh();
+            if (!needs?.ok || !api.confirmDone(q.get("tab"),tid,out.thread.holdAt,replies))
+              return answer(409, {ok:false, error:"changed"});
+            out.manual = replies;
+          }
+          accepted = out.thread.manualDoneReady || out.thread.groupBlocked;
+          if (!accepted) return answer(409, {ok:false,error:"changed"});
+        } finally {
+          api.finishDone(tid,out.thread.holdAt,accepted);
+        }
+      } else if (action === "leave") {
+        if (await dispatchReadingAction(tid, replyId, action, api.snapshot())) {
+          await api.fresh();
+          out.thread = {state:"none", replyId};
+        }
+      }
+      return answer(200, out);
+    }).catch(() => answer(503, {ok:false, error:"unavailable"}));
   }
   if (p === "/font-catalog") return send(res, 200, FONT_CATALOG, { ...cors, "Content-Type": "application/json" });
   if (p === "/font-about") return send(res, 200, FONT_ABOUT, { ...cors, "Content-Type": "application/json" });

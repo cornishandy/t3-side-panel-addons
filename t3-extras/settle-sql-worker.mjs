@@ -1,5 +1,5 @@
 /**
- * Read-only SQLite worker for 4-state sidebar thread settle status.
+ * Read-only SQLite worker for sidebar thread settle status.
  * Opens T3's statev2.sqlite strictly read-only (`file:...?mode=ro` + `PRAGMA query_only = ON`),
  * inspects only unsettled, non-archived, non-deleted top-level threads (~30-80 rows, ~150-250 ms),
  * and closes immediately before replying. Never writes to T3's database and never returns raw
@@ -71,9 +71,10 @@ export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
           )
         )
       ORDER BY updated_at DESC
-      LIMIT 400
+      LIMIT 401
     `).all();
 
+    if (threadRows.length > 400) return { ok: false, error: "incomplete", facts: {} };
     const stmtMsgs = db.prepare(`
       SELECT message_id, role, created_at, payload_json
       FROM orchestration_v2_projection_messages
@@ -130,7 +131,8 @@ export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
 
     for (const row of threadRows) {
       const tid = row.thread_id;
-      const p = safeJson(row.payload_json) || {};
+      const p = safeJson(row.payload_json);
+      if (!p) return { ok: false, error: "invalid", facts: {} };
       const snoozedUntilMs = isoMs(p.snoozedUntil);
       const snoozed = snoozedUntilMs !== null && snoozedUntilMs > nowMs;
       const settled = Boolean(p.settledAt) || p.settledOverride === "settled";
@@ -213,6 +215,9 @@ export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
         lastHumanVisitAtMs,
         keepOpenAsked,
         movieCompanionFinish,
+        protectedWork: Boolean(p.guestShare?.messages?.some(m => m?.status === "pending")
+          || p.pullRequests?.some(pr => pr?.watch != null)
+          || (latestRunStatus && latestRunStatus !== "completed" && !activeRun)),
         footer,
         updatedAtMs: isoMs(p.updatedAt || row.updated_at),
       };

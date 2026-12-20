@@ -1,5 +1,5 @@
 // Real headless-Chrome verification for routing active working groups & helper-waiting rows into Working:
-// 1. Precedence: Needs input > Working > Don't settle > Read first > Safe to settle > Other
+// 1. Precedence: Needs input > Working > Don't settle > Read first > Other
 // 2. Mixed {working + failed} group lands in Working WITH AA-safe "N failed" pill on header (expanded & collapsed)
 //    while individual failed member keeps amber rail & working member gets blue Working wash
 // 3. Fallback Working header renders when 0 native shelf:working rows exist (blue band, count, collapse, WCAG AA across 6 themes + 140px)
@@ -159,7 +159,7 @@ ul { list-style: none; margin: 0; padding: 0; }
     // 5. Ungrouped active thread waiting on helpers -> Working
     ul.appendChild(makeSlimRow("u-wait", "active", "active", "Lone helper waiter"));
 
-    // 6. Loose safe thread -> Safe to settle
+    // 6. Finished thread remains readable until it leaves
     ul.appendChild(makeSlimRow("u-safe", "active", "active", "Finished loose task"));
 
     // Optional native Working shelf
@@ -192,7 +192,7 @@ test("Working group placement: precedence, fallback & native header sync, failur
     "gh-fail": { state: "hold", holdKind: "failed", reason: "Last run failed", unread: false, autoSettleAllowed: false, groupId: "g-hold" },
     "gh-read": { state: "read", reason: "Unread", unread: true, autoSettleAllowed: false, groupId: "g-hold" },
     "u-wait": { state: "working", workingKind: "waiting", activeChildCount: 2, reason: "Waiting on 2 running helpers", unread: false, autoSettleAllowed: false },
-    "u-safe": { state: "settle", reason: "Opened & ready", unread: false, autoSettleAllowed: true },
+    "u-safe": { state: "read", reason: "Opened & ready", unread: false, autoSettleAllowed: true },
   };
   let needsThreads = {
     "gn-ask": { n: 1, topics: ["1. Approve push"], more: 0, shelf: "main", countsOnHidden: true },
@@ -286,7 +286,7 @@ test("Working group placement: precedence, fallback & native header sync, failur
     assert.equal(s1.gNeeds, "needs-input", "{needs + working} group stays in Needs input");
     assert.equal(s1.gHold, "dont-settle", "{failed + read} group without working stays in Don't settle");
     assert.equal(s1.uWait, "working", "Ungrouped waiting-on-helpers thread routes to Working");
-    assert.equal(s1.uSafe, "safe-to-settle", "Loose safe row stays in Safe to settle");
+    assert.equal(s1.uSafe, "read-first", "Finished row stays readable until leaving");
     assert.equal(s1.fallbackCount, "5", "Fallback Working header counts 2 + 2 + 1 = 5 threads");
     assert.equal(s1.nativeHdrCount, 0);
     assert.equal(s1.failPillOnWorking, "1 failed", "Mixed working+failed group header shows 1 failed warning pill");

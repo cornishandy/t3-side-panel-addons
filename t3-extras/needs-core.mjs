@@ -1137,7 +1137,7 @@ function extractTopic(cell) {
   return head;
 }
 
-const VERDICT_PLAIN_RE = /^(?:[^\p{L}\p{N}]*\s*)?(?:Safe to settle|Don['’]t settle yet)[.!]?$/iu;
+const VERDICT_PLAIN_RE = /^(?:[^\p{L}\p{N}]*\s*)?(?:Done|Safe to settle|Don['’]t settle yet)[.!]?$/iu;
 
 function isVerdictHeader(headerCells) {
   if (!headerCells || headerCells.length < 3) return false;

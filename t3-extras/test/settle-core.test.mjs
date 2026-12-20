@@ -4,7 +4,7 @@ import { applyGroupSettleGate, KEEP_OPEN_RE, parseReplyFooter, classifyThreadSta
 import { parseNeedsFooter } from "../needs-core.mjs";
 
 test("parseReplyFooter parses lean 3-line footers for all 3 statuses and Needs you items", () => {
-  const green = `Done — refreshed the playlist.\n\n---\n- **Status:** \`🟢 Safe to settle\`\n- **Needs you:** none\n- **Meta:** Written by Gemini 4 Neon high · Made: none`;
+  const green = `Done — refreshed the playlist.\n\n---\n- **Status:** \`🟢 Done\`\n- **Needs you:** none\n- **Meta:** Written by Gemini 4 Neon high · Made: none`;
   assert.deepEqual(parseReplyFooter(green), {
     format: "lean", verdict: "green", reason: null, needsItems: [], needsCount: 0,
   });
@@ -81,9 +81,18 @@ test("classifyThreadState guarantees zero false positives and enforces unread + 
 
   // 2. Opened after reply + green footer -> Can settle & auto-settle allowed!
   const openedGreen = classifyThreadState({ ...baseFacts, lastHumanVisitAtMs: tReply + 15_000 }, null);
-  assert.equal(openedGreen.state, "settle");
+  assert.equal(openedGreen.state, "read");
   assert.equal(openedGreen.unread, false);
-  assert.equal(openedGreen.autoSettleAllowed, true);
+  assert.equal(openedGreen.onLeave, true);
+  const current = classifyThreadState({...baseFacts, lastHumanVisitAtMs:tReply + 15_000, activeView:true});
+  assert.equal(current.state,"read");
+  assert.equal(current.autoSettleAllowed,false);
+  assert.equal(current.onLeave,true);
+  assert.equal(openedGreen.autoSettleAllowed, false, "a visit is not proof of leaving after reading");
+  const left = classifyThreadState({...baseFacts,leftReplyId:"msg-1"});
+  assert.equal(left.autoSettleAllowed,true);
+  assert.equal(left.state,"none");
+  assert.equal(classifyThreadState({...baseFacts,leftReplyId:"old"}).autoSettleAllowed,false);
 
   // 3. Glance-proof protection: Read first stays protected EVEN AFTER Andy clicks into it!
   const glancedReadFirst = classifyThreadState({
@@ -113,7 +122,7 @@ test("classifyThreadState guarantees zero false positives and enforces unread + 
     },
     { mode: "done", replyId: "msg-1", at: tReply + 30_000 },
   );
-  assert.equal(doneRead.state, "settle");
+  assert.equal(doneRead.state, "none");
   assert.equal(doneRead.autoSettleAllowed, true);
 
   // 6. Newer reply invalidates old Done/Keep hold!
@@ -138,7 +147,7 @@ test("classifyThreadState guarantees zero false positives and enforces unread + 
     { ...baseFacts, pinned: true, lastHumanVisitAtMs: tReply + 20_000 },
     null,
   );
-  assert.equal(pinnedGreen.state, "settle");
+  assert.equal(pinnedGreen.state, "hold");
   assert.equal(pinnedGreen.autoSettleAllowed, false);
 
   // 9. Needs you beats everything (even activeRun waiting on a pending card!)
@@ -195,7 +204,7 @@ test("classifyThreadState guarantees zero false positives and enforces unread + 
   // 12. Finished movie companions/podcasts go straight to Can settle (even unread or flagged read-first),
   //     while still honoring Needs you, red/failed/running holds, and explicit Keep to read!
   const finishedMovieUnread = classifyThreadState({ ...baseFacts, movieCompanionFinish: true }, null);
-  assert.equal(finishedMovieUnread.state, "settle");
+  assert.equal(finishedMovieUnread.state, "none");
   assert.equal(finishedMovieUnread.autoSettleAllowed, true);
 
   const finishedMovieReadFooter = classifyThreadState({
@@ -203,7 +212,7 @@ test("classifyThreadState guarantees zero false positives and enforces unread + 
     movieCompanionFinish: true,
     footer: { format: "lean", verdict: "read", reason: "Companion & podcast live", needsItems: [], needsCount: 0 },
   }, null);
-  assert.equal(finishedMovieReadFooter.state, "settle");
+  assert.equal(finishedMovieReadFooter.state, "none");
   assert.equal(finishedMovieReadFooter.autoSettleAllowed, true);
 
   const finishedMovieKept = classifyThreadState(
@@ -244,6 +253,7 @@ test("sanitizeReadHoldInput rejects bad thread ids, actions, and reply ids", () 
 test("applyGroupSettleGate blocks auto-settling any member of a T3 thread group until the whole group is settle-able", () => {
   const tReply = 1_700_000_000_000;
   const readyFact = (groupId) => ({
+    leftReplyId: "msg-1",
     groupId,
     pinned: false,
     snoozed: false,
@@ -265,16 +275,17 @@ test("applyGroupSettleGate blocks auto-settling any member of a T3 thread group 
   // Group G1: t1 is ready, t2 is still Read first (unread) -> NEITHER may auto-settle!
   const factsMixed = {
     t1: readyFact("g1"),
-    t2: { ...readyFact("g1"), lastHumanVisitAtMs: tReply - 5_000 },
+    t2: { ...readyFact("g1"), leftReplyId:null },
     solo: readyFact(null),
   };
   const prelimMixed = Object.fromEntries(Object.entries(factsMixed).map(([k, f]) => [k, classifyThreadState(f, null)]));
   const gatedMixed = applyGroupSettleGate(prelimMixed, factsMixed);
-  assert.equal(gatedMixed.t1.state, "settle");
+  assert.equal(gatedMixed.t1.state, "none");
   assert.equal(gatedMixed.t1.autoSettleAllowed, false, "ready sub-thread blocked while sibling isn't settle-able");
   assert.equal(gatedMixed.t1.groupBlocked, true);
   assert.equal(gatedMixed.t2.state, "read");
   assert.equal(gatedMixed.t2.autoSettleAllowed, false);
+  assert.equal(gatedMixed.t2.groupBlocked, undefined, "a skimmed reply never calls itself ready");
   assert.equal(gatedMixed.solo.autoSettleAllowed, true, "ungrouped ready thread stays auto-settleable");
 
   // Group G2: BOTH members ready + completed grouped subagent -> whole group allowed to auto-settle!
@@ -327,7 +338,7 @@ test("footer-less replies honor exact-replyId Done & Keep holds and reject stale
 
   // Exact matching replyId Done hold -> transitions cleanly to Safe to settle!
   const doneExact = classifyThreadState(footerless, { mode: "done", replyId: "reply-1", at: tReply + 5_000 });
-  assert.equal(doneExact.state, "settle");
+  assert.equal(doneExact.state, "none");
   assert.equal(doneExact.unread, false);
   assert.equal(doneExact.holdMode, "done");
   assert.equal(doneExact.autoSettleAllowed, true);
@@ -337,7 +348,7 @@ test("footer-less replies honor exact-replyId Done & Keep holds and reject stale
     { ...footerless, lastHumanVisitAtMs: tReply + 10_000 },
     { mode: "done", replyId: "reply-1", at: tReply + 12_000 },
   );
-  assert.equal(doneOpened.state, "settle");
+  assert.equal(doneOpened.state, "none");
   assert.equal(doneOpened.autoSettleAllowed, true);
 
   // Stale replyId (newer reply arrived) -> fails closed back to Read first!
@@ -418,5 +429,112 @@ test("KEEP_OPEN_RE matches explicit keep-open commands without false-positiving 
     "should it not settle automatically?",
   ]) {
     assert.equal(KEEP_OPEN_RE.test(no), false, `must not match: ${no}`);
+  }
+});
+
+test("an open, missing or stale reading action cannot dismiss the current reply", () => {
+  const facts = { lastMsgRole: "assistant", lastReplyId: "current", latestRunStatus:"completed",
+    lastReplyAtMs: 10000, lastHumanVisitAtMs: 20000, footer: { verdict: "green" } };
+  for (const hold of [null, {mode:"done",replyId:null}, {mode:"done",replyId:"old"}, {mode:"keep",replyId:"current"}]) {
+    assert.equal(classifyThreadState({...facts,activeView:true}, hold).autoSettleAllowed, false);
+    assert.equal(classifyThreadState({...facts, footer:{ verdict:"read" }}, hold).autoSettleAllowed, false);
+  }
+  const done = {mode:"done",replyId:"current",at:21000};
+  assert.equal(classifyThreadState(facts,done).autoSettleAllowed,true);
+  const reopened = {...facts,activeView:true,settledOverride:"active"};
+  assert.equal(classifyThreadState(reopened,done).manualDoneReady,false);
+  assert.equal(classifyThreadState({...reopened,explicitDone:true},done).manualDoneReady,true);
+  for (const key of ["activeElsewhere","hasDraft","pinned","snoozed","protectedWork"]) {
+    assert.equal(classifyThreadState({...reopened,explicitDone:true,[key]:true},done).manualDoneReady,false);
+  }
+  assert.equal(classifyThreadState({...facts,settledOverride:"active"},done).autoSettleAllowed,false);
+  for (const extra of [{pinned:true},{pendingRequestCount:1},{activeRun:true},{activeChildRun:true},
+                       {latestRunStatus:"failed"},{autoSettleDisabled:true},{needsOverride:{n:1}},{keepOpenAsked:true}]) {
+    assert.equal(classifyThreadState({...facts,...extra},done).autoSettleAllowed,false);
+  }
+});
+
+test("leaving one reply cannot clear a skimmed peer, supersede Keep or silence new needs", async () => {
+  const { createSettle } = await import("../settle.mjs");
+  const { mkdtempSync, rmSync, readFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(tmpdir() + "/t3-reading-");
+  let now = 20000, needs = {};
+  const facts = Object.fromEntries(["a","b","reopened"].map(id => [id,{
+    lastMsgRole:"assistant",lastReplyId:"msg-"+id,lastReplyAtMs:1000,lastHumanVisitAtMs:12000,
+    latestRunStatus:"completed",footer:{verdict:"green"},settledOverride:id==="reopened" ? "active" : null,
+    groupId:id==="reopened" ? null : "pair",
+  }]));
+  const source = `import {parentPort} from "node:worker_threads";
+    parentPort.on("message",({id})=>parentPort.postMessage({ok:true,id,facts:${JSON.stringify(facts)}}));`;
+  const api = createSettle({statev2:dir, holdsFile:dir+"/holds.json", statusFile:dir+"/view.json",
+    now:()=>now, getNeedsThreads:()=>needs, workerUrl:new URL("data:text/javascript," + encodeURIComponent(source))});
+  const open = id => api.updateView(new URLSearchParams({tab:"one",active:id}));
+  try {
+    open("a");
+    assert.ok((await api.tick()).ok);
+    now+=400; open("b");
+    assert.equal(api.confirmLeave("one","a","msg-a"),false);
+    now+=2000; open("reopened");
+    assert.ok(api.confirmLeave("one","b","msg-b"));
+    assert.equal(api.snapshot().threads.b.autoSettleAllowed,false);
+    now+=2000; open("a");
+    now+=2000; open("reopened");
+    assert.ok(api.confirmLeave("one","a","msg-a"));
+    assert.equal(api.snapshot().threads.b.autoSettleAllowed,true);
+    // Even after leaving a finished group, an in-flight Keep must take priority.
+    const lateKeep = api.applyHold({threadId:"a",replyId:"msg-a",action:"keep"},"one");
+    assert.ok(lateKeep.ok);
+    const disk = () => JSON.parse(readFileSync(dir+"/view.json","utf8"));
+    const held = () => JSON.parse(readFileSync(dir+"/holds.json","utf8")).holds;
+    assert.equal(held().a.mode,"keep");
+    assert.equal(disk().threads.a.leftReplyId,null);
+    assert.equal(api.snapshot().threads.b.autoSettleAllowed,false);
+    const input = {threadId:"reopened",replyId:"msg-reopened",action:"done"};
+    const members = {reopened:input.replyId};
+    const done = api.applyHold(input,"one");
+    assert.ok(done.thread.manualDoneReady);
+    assert.equal(done.thread.autoSettleAllowed,false);
+    open("reopened");
+    await api.fresh();
+    assert.equal(disk().threads.reopened.manualDoneReady,true,"refresh preserves pending gesture");
+    assert.equal(disk().threads.reopened.autoSettleAllowed,false);
+    const valid = () => api.confirmDone("one",input.threadId,done.thread.holdAt,members);
+    assert.ok(valid());
+    needs = {reopened:{n:1}};
+    assert.equal(valid(),false);
+    needs = {};
+    now++; open("reopened");
+    assert.ok(api.applyHold({...input,action:"keep"},"one").ok);
+    assert.equal(valid(),false);
+    assert.equal(api.applyHold(input,"one").ok,false,"stale Done cannot supersede a fresher Keep");
+    api.finishDone(input.threadId,done.thread.holdAt,false);
+    const prior = held().reopened;
+    assert.equal(prior.mode,"keep","a superseding Keep survives rollback");
+    const attempt = api.applyHold({...input,expectedAt:prior.at},"one");
+    assert.ok(attempt.thread.manualDoneReady);
+    api.finishDone(input.threadId,attempt.thread.holdAt,false);
+    assert.deepEqual(held().reopened,prior,"failed Done restores prior Keep exactly");
+    assert.equal(disk().threads.reopened.manualDoneReady,false);
+    const second = active => api.updateView(new URLSearchParams({tab:"two",active}));
+    second("reopened");
+    now+=100000;
+    open("a");
+    assert.ok(disk().activeThreadIds.includes("reopened"),"hidden tab cannot expire in 90 seconds");
+    assert.equal(api.applyHold({...input,expectedAt:prior.at},"one").ok,false);
+    second("reopened");
+    now+=120000; open("a");
+    assert.ok(disk().activeThreadIds.includes("reopened"),"heartbeat keeps hidden view protected");
+    api.updateView(new URLSearchParams({tab:"two",closed:"1"}));
+    assert.deepEqual(disk().activeThreadIds,["a"]);
+    const success = api.applyHold({...input,expectedAt:prior.at},"one");
+    assert.ok(api.confirmDone("one",input.threadId,success.thread.holdAt,members));
+    api.finishDone(input.threadId,success.thread.holdAt,true);
+    assert.equal(held().reopened.mode,"done");
+    assert.equal(disk().threads.reopened.manualDoneReady,false,"a click is never reusable");
+    assert.equal(disk().threads.reopened.autoSettleAllowed,false);
+  } finally {
+    api.dispose();
+    rmSync(dir,{recursive:true,force:true});
   }
 });

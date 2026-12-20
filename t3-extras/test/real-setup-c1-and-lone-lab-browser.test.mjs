@@ -8,13 +8,7 @@
 //   - C1 combined flow:
 //     1. Stationary book button at fixed right X (identical at rest & hover, zero displacement)
 //     2. 500ms hover tooltip delay on Read first rows (fast hover does not pop tooltip)
-//     3. Batched 5s Undo (clicking 2 books holds rows in place, resets shared timer, Undo all cancels cleanly)
-//     4. Commit moves eligible rows UP into Safe to settle (above Read first) while preserving scroll anchor,
-//        and NEVER prematurely clicks native Settle
-//     5. Open-thread header evolving pill: Done & read -> Undo -> Settle
-//     6. Safe to settle header `Settle N` bulk button counts ONLY eligible rows (skips pinned & group-blocked),
-//        settles all eligible after Undo window
-//     7. Full Orange Dusk AA contrast >= 4.5:1 on buttons, header pill, bulk pill, and toast!
+//     3. One click on either Done control sends the exact reply, without a second action.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -230,19 +224,19 @@ ul { list-style: none; margin: 0; padding: 0; }
 <script src="/extras.js"></script>
 </body></html>`;
 
-test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 stationary book, evolving header pill, Settle N bulk, group safety & AA contrast", { timeout: 60_000 }, async () => {
+test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 stationary book, reading controls, group safety & AA contrast", { timeout: 60_000 }, async () => {
   const chromePath = newestHeadlessChrome();
   assert.ok(fs.existsSync(chromePath), `headless Chrome missing: ${chromePath}`);
 
   const now = Date.now();
   const holdRequests = [];
   const settleThreads = {
-    "safe-1": { state: "settle", autoSettleAllowed: true, unread: false, pinned: false, replyId: "r-s1", reason: "Opened & ready · safe to auto-settle" },
-    "safe-pin": { state: "settle", autoSettleAllowed: false, unread: false, pinned: true, replyId: "r-sp", reason: "Done & opened · pinned (won't auto-settle)" },
+    "safe-1": { state: "read", onLeave:true, autoSettleAllowed: true, unread: false, pinned: false, replyId: "r-s1", reason: "Finished" },
+    "safe-pin": { state: "hold", autoSettleAllowed: false, unread: false, pinned: true, replyId: "r-sp", reason: "Done & opened · pinned (won't auto-settle)" },
     "read-open": { state: "read", autoSettleAllowed: false, unread: true, pinned: false, replyId: "r-ro", reason: "Not opened since latest reply" },
     "read-2": { state: "read", autoSettleAllowed: false, unread: true, pinned: false, replyId: "r-r2", reason: "Not opened since latest reply" },
     "g-read": { state: "read", autoSettleAllowed: false, unread: true, pinned: false, groupId: "g1", replyId: "r-gr", reason: "Not opened since latest reply" },
-    "g-safe-blk": { state: "settle", autoSettleAllowed: false, groupBlocked: true, groupBlockingCount: 1, unread: false, pinned: false, groupId: "g1", replyId: "r-gsb", reason: "Ready, waiting on 1 other thread in this group" },
+    "g-safe-blk": { state: "hold", autoSettleAllowed: false, groupBlocked: true, groupBlockingCount: 1, unread: false, pinned: false, groupId: "g1", replyId: "r-gsb", reason: "Ready, waiting on 1 other thread in this group" },
   };
 
   const server = http.createServer((req, res) => {
@@ -272,14 +266,15 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
         const cur = settleThreads[tid];
         settleThreads[tid] = {
           ...cur,
-          state: "settle",
+          state: "none",
           unread: false,
           holdMode: "done",
+          manualDoneReady: true,
           autoSettleAllowed: !cur.pinned && !cur.groupBlocked,
           reason: "Marked done reading · ready to settle",
         };
       }
-      return res.end(JSON.stringify({ ok: true, threadId: tid, thread: settleThreads[tid] }));
+      return res.end(JSON.stringify({ ok: true, threadId: tid, thread: settleThreads[tid], manual: act === "done" ? {[tid]:rep} : null }));
     }
     res.end("{}");
   });
@@ -319,7 +314,7 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
 
     const ready = await ev(`(async () => {
       for (let i = 0; i < 100; i++) {
-        if (document.querySelector('[data-t3x="rg-bulk-settle"]') && document.querySelector('[data-t3x="read-hdr"]:not([hidden])')) return "ready";
+        if (document.querySelector('[data-t3x="read-hdr"]:not([hidden])')) return "ready";
         await new Promise(r => setTimeout(r, 50));
       }
       return "timeout";
@@ -396,61 +391,34 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
     assert.equal(statCheck.snoozeWidth, 0, "Hidden Snooze button must take 0px");
     assert.ok(statCheck.settleWidth <= 30, `Card Settle button collapses to compact icon-only width (<=30px), got ${statCheck.settleWidth}`);
     assert.ok(parseInt(statCheck.laneRight, 10) <= 50, `Stationary book button sits snug near right edge (<=50px), got ${statCheck.laneRight}`);
-    assert.equal(statCheck.blkDisabled, "true", "Group-blocked Safe-to-settle row stays non-clickable");
-    assert.equal(statCheck.blkBorderStyle, "dashed", "Group-blocked Safe-to-settle row renders soft dashed check border");
-    assert.equal(statCheck.blkHasLockRect, false, "Group-blocked Safe-to-settle row must NOT render a lock icon");
+    assert.equal(statCheck.blkBorderStyle, null, "Blocked group has no extra settle action");
+    assert.equal(await ev(`document.querySelectorAll('[data-t3x="rg-bulk-settle"], [data-t3x-rg-sec="safe-to-settle"]').length`), 0);
+    assert.equal(await ev(`document.querySelector('[data-t3x="read-hdr"]').textContent`), "Done & read");
+    await ev(`document.querySelector('[data-t3x="read-hdr"]').click();
+      document.querySelector('[data-thread-item="env-local-1:read-2"] button.t3x-st-read').click(); 1`);
+    await new Promise(r => setTimeout(r, 210));
+    assert.deepEqual(holdRequests.map(r=>r.tid).sort(), ["read-2","read-open"]);
+    assert.ok(holdRequests.every(r => r.act==="done" && r.rep));
+    assert.deepEqual(await ev("window.__SETTLED_CLICKS.slice().sort()"), ["read-2","read-open"]);
+    assert.equal(await ev(`!!document.querySelector('[data-t3x="read-hdr"]:not([hidden])')`),false);
 
-    // 3. Verify Safe to settle bulk button counts ONLY eligible rows (safe-1 = 1; skips safe-pin & g-safe-blk!)
-    const initialBulk = await ev(`({
-      bulkText: document.querySelector('[data-t3x="rg-bulk-settle"]')?.textContent || null,
-      hdrMode: document.querySelector('[data-t3x="read-hdr"]')?.getAttribute("data-t3x-hdr-mode") || null,
-      hdrText: document.querySelector('[data-t3x="read-hdr"]')?.textContent || null,
-    })`);
-    assert.equal(initialBulk.bulkText, "Settle 1", "Only safe-1 is eligible (pinned & group-blocked excluded)");
-    assert.equal(initialBulk.hdrMode, "read");
-    assert.equal(initialBulk.hdrText, "Done & read");
-
-    // 4. Click header pill on open thread + book on read-2 -> BOTH enter shared pending batch; header flips to Undo; rows stay in Read first!
-    await ev(`document.querySelector('[data-t3x="read-hdr"]').click(); document.querySelector('[data-thread-item="env-local-1:read-2"] button.t3x-st-read').click(); 1`);
-    await new Promise((r) => setTimeout(r, 40));
-    const midBatch = await ev(`({
-      hdrMode: document.querySelector('[data-t3x="read-hdr"]')?.getAttribute("data-t3x-hdr-mode") || null,
-      toastText: document.querySelector('[data-t3x="read-toast"]')?.textContent || null,
-      p1: document.querySelector('[data-thread-item="env-local-1:read-open"]').getAttribute("data-t3x-read-pending"),
-      p2: document.querySelector('[data-thread-item="env-local-1:read-2"]').getAttribute("data-t3x-read-pending"),
-      rg1: document.querySelector('[data-thread-item="env-local-1:read-open"]').getAttribute("data-t3x-rg"),
-    })`);
-    assert.equal(midBatch.hdrMode, "undo-read", "Header pill evolves to Undo in same spot");
-    assert.ok(midBatch.toastText?.includes("2 marked done"), `Shared toast counts 2: ${midBatch.toastText}`);
-    assert.equal(midBatch.p1, "1");
-    assert.equal(midBatch.p2, "1");
-    assert.equal(midBatch.rg1, "read-first", "Rows stay put in Read first during Undo countdown");
-
-    // 5. Let batch commit -> BOTH move to Safe to settle (NOT settled!), header pill evolves to Settle, bulk becomes Settle 3!
-    await new Promise((r) => setTimeout(r, 320));
-    const afterCommit = await ev(`({
-      rgOpen: document.querySelector('[data-thread-item="env-local-1:read-open"]').getAttribute("data-t3x-rg"),
-      rg2: document.querySelector('[data-thread-item="env-local-1:read-2"]').getAttribute("data-t3x-rg"),
-      hdrMode: document.querySelector('[data-t3x="read-hdr"]')?.getAttribute("data-t3x-hdr-mode") || null,
-      hdrText: document.querySelector('[data-t3x="read-hdr"]')?.textContent || null,
-      bulkText: document.querySelector('[data-t3x="rg-bulk-settle"]')?.textContent || null,
-      settledClicks: window.__SETTLED_CLICKS,
-    })`);
-    assert.equal(afterCommit.rgOpen, "safe-to-settle");
-    assert.equal(afterCommit.rg2, "safe-to-settle");
-    assert.equal(afterCommit.hdrMode, "settle", "Header pill evolves to Settle once in Safe to settle");
-    assert.equal(afterCommit.hdrText, "Settle");
-    assert.equal(afterCommit.bulkText, "Settle 3", "Bulk button now counts safe-1 + read-open + read-2 (still skips pinned & group-blocked!)");
-    assert.deepEqual(afterCommit.settledClicks, [], "Book/header Done & read never auto-settles");
-    assert.equal(holdRequests.length, 2);
-
-    // 6. Click `Settle 3` bulk button -> after Undo window, settles ONLY the 3 eligible threads!
-    await ev(`document.querySelector('[data-t3x="rg-bulk-settle"]').click(); 1`);
-    await new Promise((r) => setTimeout(r, 40));
-    assert.equal(await ev(`document.querySelector('[data-t3x="rg-bulk-settle"]').getAttribute("data-t3x-bulk-pending")`), "1");
-    await new Promise((r) => setTimeout(r, 320));
-    const settledAfterBulk = await ev(`window.__SETTLED_CLICKS`);
-    assert.deepEqual([...settledAfterBulk].sort(), ["read-2", "read-open", "safe-1"], "Settle 3 settles ONLY the 3 eligible threads (skips pinned & group-blocked!)");
+    // A focus change or an unsent draft does not count as leaving a finished thread.
+    const changeRoute = async tid => {
+      await ev(`location.hash = "#/env-local-1/" + ` + JSON.stringify(tid));
+      await new Promise(r => setTimeout(r, tid === "safe-1" ? 1850 : 1000));
+    };
+    await changeRoute("safe-1");
+    await ev(`window.dispatchEvent(new Event("blur"));
+      localStorage.setItem("t3code:composer-drafts:v1", JSON.stringify({state:{draftsByThreadKey:{"env-local-1:safe-1":{prompt:"still typing"}}}}));
+      document.querySelector('[data-t3x="read-hdr"]').click(); 1`);
+    await changeRoute("read-open");
+    assert.equal(holdRequests.length, 2, "Draft blocks Done and leaving");
+    await ev(`localStorage.removeItem("t3code:composer-drafts:v1"); 1`);
+    await changeRoute("safe-1");
+    assert.equal(holdRequests.length, 2, "Opening the thread cannot settle it");
+    await changeRoute("read-open");
+    assert.deepEqual(holdRequests.slice(2), [{tid:"safe-1", act:"leave", rep:"r-s1"}]);
+    assert.deepEqual(await ev("window.__SETTLED_CLICKS.slice().sort()"), ["read-2","read-open"], "No Settle clicks on departure");
 
     // 7. Regular Dark, Regular Light, and Orange Dusk AA contrast >= 4.5:1 + neutral crisp ink/paper Read first (Option A)!
     const themeSpecs = [
@@ -477,19 +445,15 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
         };
         const book = document.querySelector('[data-thread-item="env-local-1:g-read"] button.t3x-st-read');
         const hdr = document.querySelector('[data-t3x="read-hdr"]');
-        const bulk = document.querySelector('[data-t3x="rg-bulk-settle"]');
         const bcs = getComputedStyle(book);
         const hcs = getComputedStyle(hdr);
-        const kcs = getComputedStyle(bulk);
         return {
           book: { fg: rgb("${th.sidebar}", bcs.color), bg: rgb("${th.sidebar}", bcs.backgroundColor) },
           hdr: { fg: rgb("${th.hdrBg}", hcs.color), bg: rgb("${th.hdrBg}", hcs.backgroundColor) },
-          bulk: { fg: rgb("${th.sidebar}", kcs.color), bg: rgb("${th.sidebar}", kcs.backgroundColor) },
         };
       })()`);
       assert.ok(cr(contrast.book.fg, contrast.book.bg) >= 7.0, `${th.name} Option A book contrast ${cr(contrast.book.fg, contrast.book.bg).toFixed(2)}`);
       assert.ok(cr(contrast.hdr.fg, contrast.hdr.bg) >= 4.5, `${th.name} header pill contrast ${cr(contrast.hdr.fg, contrast.hdr.bg).toFixed(2)}`);
-      assert.ok(cr(contrast.bulk.fg, contrast.bulk.bg) >= 4.5, `${th.name} Settle N pill contrast ${cr(contrast.bulk.fg, contrast.bulk.bg).toFixed(2)}`);
       if (th.name !== "orangeDusk") {
         const spread = Math.max(...contrast.book.bg) - Math.min(...contrast.book.bg);
         assert.ok(spread <= 20, `${th.name} Read-first book must be neutral ink/paper (zero hue clash), got rgb(${contrast.book.bg})`);

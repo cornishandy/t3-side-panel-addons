@@ -1,18 +1,5 @@
-/**
- * Pure core for unified 4-state sidebar thread settle status & auto-settle protection.
- * Zero I/O, deterministic, fail-closed:
- *   1. `needs`  ("Needs you")    — open card/approval or footer Needs you items -> auto-settle NEVER
- *   2. `hold`   ("Don't settle") — red footer, failed/child run, keep-open, no verdict -> auto-settle NEVER
- *   3. `read`   ("Read first")   — done, but agent flagged read-first, unread since reply,
- *                                  protected via Keep to read, or manually unsettled -> auto-settle NEVER
- *   4. `settle` ("Can settle")   — green footer, zero blockers, opened after reply (or marked Done)
- *                                  -> auto-settle ALLOWED (when not pinned/snoozed/disabled)
- *   5. `none`                    — active run (Working shelf), Snoozed, Settled, or empty thread
- *
- * Parses BOTH the Zero-Cruft lean 3-line footer (`- **Status:**` / `- **Needs you:**`)
- * and legacy 3-column markdown tables (`itemprop="settle-yes|no"`).
- */
-
+// Keep the visible status separate from permission to settle.
+// Both lean replies and historical table footers are supported.
 const SAFE_ID_RE = /^[A-Za-z0-9:%._-]{1,200}$/;
 const SAFE_REPLY_ID_RE = /^[A-Za-z0-9:%._-]{1,240}$/;
 
@@ -164,7 +151,7 @@ function classifyStatusText(raw) {
   }
   if (
     /itemprop\s*=\s*["'][^"']*\bsettle-yes\b/i.test(s)
-    || /🟢/.test(s)
+    || /^(?:🟢\s*)?done[.!]?$/i.test(plain)
     || /\bsafe\s+to\s+settle\b/i.test(plain)
     || /^wrapped\s+up[.!]?$/i.test(plain)
   ) {
@@ -190,7 +177,7 @@ function splitNeedsList(raw) {
 
 /**
  * Parse the lean 3-line footer starting after the last top-level `---`:
- *   - **Status:** `🟢 Safe to settle` | `📖 Read first` — <note> | `🔴 Don't settle yet` — <reason>
+ *   - **Status:** `🟢 Done` | `📖 Read first` — <note> | `🔴 Don't settle yet` — <reason>
  *   - **Needs you:** <numbered asks> | none
  *   - **Meta:** ...
  */
@@ -381,11 +368,12 @@ export function sanitizeReadHoldInput(raw) {
   if (!SAFE_ID_RE.test(threadId) || FORBIDDEN_KEYS.has(threadId)) return null;
   if (!["keep", "done", "clear"].includes(action)) return null;
   if (replyId === false || (replyId !== null && !SAFE_REPLY_ID_RE.test(replyId))) return null;
+  if (action !== "clear" && !replyId) return null;
   return { threadId, action, replyId };
 }
 
 /**
- * Single Source of Truth 4-state classifier shared by the T3 sidebar and auto-settlers.
+ * Classify a reply and apply reading protections before the group check.
  * Fail-closed on every ambiguity: autoSettleAllowed is true ONLY when every safety invariant holds.
  */
 export function classifyThreadState(facts, hold = null) {
@@ -413,6 +401,8 @@ export function classifyThreadState(facts, hold = null) {
     reason: null,
     unread: false,
     autoSettleAllowed: false,
+    manualDoneReady: false,
+    isSubagent: Boolean(f.isSubagent),
     replyId: lastReplyId,
     replyAt: lastReplyAtMs,
     lastHumanVisitAt: lastHumanVisitAtMs,
@@ -494,16 +484,16 @@ export function classifyThreadState(facts, hold = null) {
     && lastReplyAtMs !== null
     && lastHumanVisitAtMs > lastReplyAtMs + 2000
   );
-  const unread = !visitedAfterReply;
+  const leftRead = Boolean(lastReplyId && f.leftReplyId === lastReplyId);
+  const unread = !visitedAfterReply && !leftRead;
 
   // Does Andy's explicit Keep/Done override apply to THIS exact reply?
   const exactReplyMatch = Boolean(hold?.replyId && lastReplyId && hold.replyId === lastReplyId);
-  const holdMatches = Boolean(
-    hold
-    && (hold.mode === "keep" || hold.mode === "done")
-    && (!hold.replyId || !lastReplyId || hold.replyId === lastReplyId)
-  );
-  const activeHoldMode = holdMatches ? hold.mode : null;
+  const activeHoldMode = exactReplyMatch ? hold.mode : null;
+  if (f.protectedWork) return { ...base, state: "hold", reason: "Still waiting on work" };
+  if (f.hasDraft || f.activeElsewhere) {
+    return { ...base, state: "read", unread, reason: f.hasDraft ? "Unsent draft" : "Still open" };
+  }
 
   // Priority 3 (explicit Keep always wins, even on footer-less replies):
   if (activeHoldMode === "keep") {
@@ -534,13 +524,14 @@ export function classifyThreadState(facts, hold = null) {
     && (footer.verdict === "green" || footer.verdict === "read")
   );
 
-  // If Andy explicitly clicked "Done reading" on this exact reply, or a movie companion finished, skip read-first gates -> Can settle!
+  // If Andy explicitly clicked "Done reading" on this exact reply, or a movie companion finished, skip the read-first gate.
   if (activeHoldMode !== "done" && !companionSettleReady) {
     if (unread) {
       return {
         ...base,
         state: "read",
         unread: true,
+        onLeave: footer.verdict === "green" && !pinned && !settledOverride,
         reason: footer.verdict === "read"
           ? (footer.reason || "Unread takeaway — read first")
           : "Not opened since latest reply",
@@ -564,28 +555,22 @@ export function classifyThreadState(facts, hold = null) {
     }
   }
 
-  // Priority 4: Can settle (done AND opened/cleared, or finished movie companion, zero blockers!)
-  const autoSettleAllowed = Boolean(
-    !pinned
-    && !snoozed
-    && !settled
-    && !autoSettleDisabled
-    && (settledOverride !== "active" || activeHoldMode === "done")
-    && (footer.verdict === "green" || activeHoldMode === "done" || companionSettleReady)
-  );
+  // A manual reopen is a native veto. Only a new, exact Done click can override it.
+  const finished = footer.verdict === "green" || activeHoldMode === "done" || companionSettleReady;
+  const clear = Boolean(lastReplyId && lastMsgRole === "assistant" && finished && !pinned && !f.isSubagent);
+  const manualDoneReady = clear && activeHoldMode === "done" && f.explicitDone === true;
+  const autoSettleAllowed = clear && !settledOverride && !f.activeView &&
+    (leftRead || activeHoldMode === "done" || companionSettleReady);
+  const onLeave = clear && !settledOverride && activeHoldMode !== "done";
   return {
     ...base,
-    state: "settle",
+    state: pinned ? "hold" : f.activeView || settledOverride || (onLeave && !autoSettleAllowed) ? "read" : "none",
     unread: false,
     holdMode: activeHoldMode,
     autoSettleAllowed,
-    reason: pinned
-      ? (companionSettleReady ? "Movie companion finished · pinned (won't auto-settle)" : "Done & opened · pinned (won't auto-settle)")
-      : activeHoldMode === "done"
-        ? "Marked done reading · ready to settle"
-        : companionSettleReady
-          ? "Movie companion finished · ready to settle"
-          : "Opened & ready · safe to auto-settle",
+    manualDoneReady,
+    onLeave,
+    reason: pinned ? "Pinned" : settledOverride ? "Reopened by you" : onLeave ? "Finished" : "Done reading",
   };
 }
 
@@ -618,7 +603,8 @@ export function applyGroupSettleGate(classifiedById, factsById = {}) {
         // A delegated subagent blocks the group while running, pending, failed/interrupted, or pinned/snoozed,
         // but once cleanly completed it does not permanently block the finished group.
         return Boolean(
-          !f.activeRun
+          !f.activeView && !f.activeElsewhere && !f.hasDraft && !f.protectedWork
+          && !f.activeRun
           && !f.activeChildRun
           && !(Number(f.pendingRequestCount) > 0)
           && f.latestRunStatus !== "failed"
@@ -627,13 +613,14 @@ export function applyGroupSettleGate(classifiedById, factsById = {}) {
           && !f.snoozed
         );
       }
-      return out[tid]?.autoSettleAllowed === true;
+      return out[tid]?.autoSettleAllowed === true || out[tid]?.manualDoneReady === true;
     };
     const blockingCount = tids.reduce((n, tid) => n + (memberReady(tid) ? 0 : 1), 0);
     if (blockingCount === 0) continue;
     for (const tid of tids) {
       const cls = out[tid];
-      if (!cls || !cls.autoSettleAllowed) continue;
+      if (!cls || !(cls.autoSettleAllowed || cls.manualDoneReady)) continue;
+      cls.manualDoneReady = false;
       cls.autoSettleAllowed = false;
       cls.groupBlocked = true;
       cls.groupBlockingCount = blockingCount;

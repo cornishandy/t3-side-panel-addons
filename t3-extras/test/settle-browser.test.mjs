@@ -1,6 +1,6 @@
-// Unified 4-state sidebar settle lane (Placement A) headless Chrome test:
-// Verifies Read first (book & unread dot), Don't settle, Can settle, Needs you precedence (no double pills),
-// 1-click Keep to read -> Read first, 1-click Done reading -> native Settle thread click,
+// Sidebar reading controls (Placement A) headless Chrome test:
+// Verifies Read first (book & unread dot), Don't settle, Needs you precedence (no double pills),
+// 1-click Keep to read -> Read first, immediate Done & read, no intermediate action,
 // Working/Snoozed/Settled exclusion, Orange Dusk + Stock Dark + Stock Light AA contrast,
 // Settings toggle, and t3xTeardown cleanup.
 import test from "node:test";
@@ -60,7 +60,7 @@ ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: col
 <script src="/extras.js"></script>
 </body></html>`;
 
-test("4-state settle lane: pills, Keep/Done hover actions, Needs you precedence, 3-theme AA contrast & teardown", { timeout: 60_000 }, async () => {
+test("Reading controls: Keep to read, immediate Done, Needs you precedence, 3-theme AA contrast & teardown", { timeout: 60_000 }, async () => {
   const chromePath = newestHeadlessChrome();
   assert.ok(fs.existsSync(chromePath), `headless Chrome missing: ${chromePath}`);
 
@@ -69,9 +69,9 @@ test("4-state settle lane: pills, Keep/Done hover actions, Needs you precedence,
     "t-needs": { state: "needs", n: 2, topics: ["1. Approve push"], more: 0, reason: "1. Approve push", unread: false, autoSettleAllowed: false, replyId: "r-needs" },
     "t-read": { state: "read", reason: "Agent flagged: read before settling", unread: true, autoSettleAllowed: false, replyId: "r-read" },
     "t-hold": { state: "hold", reason: "PR review running", unread: false, autoSettleAllowed: false, replyId: "r-hold" },
-    "t-settle": { state: "settle", reason: "Opened & ready · safe to auto-settle", unread: false, autoSettleAllowed: true, replyId: "r-settle" },
-    "t-working": { state: "settle", reason: "Should be skipped on working shelf", unread: false, autoSettleAllowed: false, replyId: "r-w" },
-    "t-settled": { state: "settle", reason: "Should be skipped on settled shelf", unread: false, autoSettleAllowed: false, replyId: "r-s" },
+    "t-settle": { state: "read", reason: "Opened & ready · safe to auto-settle", unread: false, autoSettleAllowed: true, replyId: "r-settle" },
+    "t-working": { state: "read", reason: "Should be skipped on working shelf", unread: false, autoSettleAllowed: false, replyId: "r-w" },
+    "t-settled": { state: "read", reason: "Should be skipped on settled shelf", unread: false, autoSettleAllowed: false, replyId: "r-s" },
   };
 
   const server = http.createServer((req, res) => {
@@ -91,7 +91,7 @@ test("4-state settle lane: pills, Keep/Done hover actions, Needs you precedence,
       const rep = u.searchParams.get("reply");
       holdRequests.push({ tid, act, rep });
       if (act === "keep") settleThreads[tid] = { ...settleThreads[tid], state: "read", holdMode: "keep", autoSettleAllowed: false, reason: "Protected by you — stays until done" };
-      if (act === "done") settleThreads[tid] = { ...settleThreads[tid], state: "settle", holdMode: "done", unread: false, autoSettleAllowed: true, reason: "Marked done reading · ready to settle" };
+      if (act === "done") settleThreads[tid] = { ...settleThreads[tid], state: "none", holdMode: "done", unread: false, autoSettleAllowed: true, reason: "Marked done reading · ready to settle" };
       return res.end(JSON.stringify({ ok: true, threadId: tid, thread: settleThreads[tid] }));
     }
     res.end("{}");
@@ -179,22 +179,20 @@ test("4-state settle lane: pills, Keep/Done hover actions, Needs you precedence,
     assert.ok(snap.read.pillAria?.startsWith("Read first"), `aria-label: ${snap.read.pillAria}`);
     assert.equal(snap.hold.settle, "hold");
     assert.equal(snap.hold.hasSvg, true, "Don't settle renders pause SVG");
-    assert.equal(snap.settle.settle, "settle");
-    assert.equal(snap.settle.pillTag, "BUTTON", "Safe to settle renders a real focusable <button>");
-    assert.equal(snap.settle.hasSvg, true, "Can settle renders checkmark SVG");
+    assert.equal(snap.settle.settle, "read");
     assert.equal(snap.working.settle, null, "Working shelf excluded");
     assert.equal(snap.settled.settle, null, "Settled shelf excluded");
     // Zero extra height invariant: marked rows match unmarked shelf rows exactly (+0px!)
     assert.equal(snap.needs.rowHeight, snap.working.rowHeight, "Needs row adds +0px height");
     assert.equal(snap.read.rowHeight, snap.working.rowHeight, "Read first row adds +0px height");
     assert.equal(snap.hold.rowHeight, snap.working.rowHeight, "Don't settle row adds +0px height");
-    assert.equal(snap.settle.rowHeight, snap.working.rowHeight, "Can settle row adds +0px height");
+    assert.equal(snap.settle.rowHeight, snap.working.rowHeight, "Opened row adds +0px height");
     assert.equal(snap.read.railWidth, 3, "Right-edge 3px color rail drawn on marked row");
     assert.equal(snap.working.railWidth, 0, "No rail on excluded Working row");
 
-    // 2. Hover Can settle glyph -> opens interactive tooltip with "Keep to read"; click flips to Read first
+    // 2. Hover the book -> opens interactive tooltip with "Keep to read"; click flips to Read first
     await ev(`document.querySelector('[data-thread-item="env:t-settle"] .t3x-st-pill').dispatchEvent(new MouseEvent('mouseenter', { bubbles: false })); 1`);
-    await new Promise((r) => setTimeout(r, 40));
+    await new Promise((r) => setTimeout(r, 580));
     const keepTip = await ev(`({
       interactive: Boolean(document.querySelector('.t3x-needs-tip.t3x-tip-interactive')),
       actText: document.querySelector('.t3x-needs-tip .t3x-st-act')?.textContent || null,
@@ -208,37 +206,29 @@ test("4-state settle lane: pills, Keep/Done hover actions, Needs you precedence,
     assert.equal(holdRequests[0].tid, "t-settle");
     assert.equal(holdRequests[0].act, "keep");
 
-    // 3. One-click stationary Read first book -> pending Undo batch -> after batch commits /read-hold?action=done
-    //    and moves to Safe to settle WITHOUT clicking native Settle; then clicking Safe to settle ✓ settles after Undo!
-    await ev(`window.__T3X_BATCH_MS__ = 180; document.querySelector('[data-thread-item="env:t-read"] button.t3x-st-read').click(); 1`);
-    await new Promise((r) => setTimeout(r, 40));
-    const pendingSnap = await ev(`({
-      pending: document.querySelector('[data-thread-item="env:t-read"]').getAttribute("data-t3x-read-pending"),
-      toast: document.querySelector('[data-t3x="read-toast"]')?.textContent || null,
-      settledNow: window.__SETTLED_CLICKS.length,
-    })`);
-    assert.equal(pendingSnap.pending, "1", "Clicking book marks row pending in place");
-    assert.ok(pendingSnap.toast?.includes("1 marked done"), `toast text: ${pendingSnap.toast}`);
-    assert.equal(pendingSnap.settledNow, 0, "Does not prematurely settle during Undo window");
-    // Second click cancels pending cleanly (zero HTTP request sent!)
-    await ev(`document.querySelector('[data-thread-item="env:t-read"] button.t3x-st-read').click(); 1`);
-    await new Promise((r) => setTimeout(r, 40));
-    assert.equal(await ev(`document.querySelector('[data-thread-item="env:t-read"]').getAttribute("data-t3x-read-pending")`), null);
-    assert.equal(holdRequests.length, 1, "Canceling pending sends zero /read-hold request");
-    // Click again and let batch timer commit -> moves t-read to Safe to settle (still no native Settle click!)
-    await ev(`document.querySelector('[data-thread-item="env:t-read"] button.t3x-st-read').click(); 1`);
-    await new Promise((r) => setTimeout(r, 320));
-    assert.equal(holdRequests.length, 2);
-    assert.equal(holdRequests[1].tid, "t-read");
-    assert.equal(holdRequests[1].act, "done");
-    assert.equal(await ev(`document.querySelector('[data-thread-item="env:t-read"]').getAttribute("data-t3x-settle")`), "settle");
-    assert.deepEqual(await ev(`window.__SETTLED_CLICKS`), [], "Book click moves to Safe to settle without auto-settling");
-    // Now click the Safe to settle ✓ button on t-read -> after Undo batch, clicks native Settle!
-    await ev(`document.querySelector('[data-thread-item="env:t-read"] button.t3x-st-settle').click(); 1`);
-    await new Promise((r) => setTimeout(r, 320));
-    assert.deepEqual(await ev(`window.__SETTLED_CLICKS`), ["t-read"]);
-    // Restore t-read to read for the 3-theme AA contrast check below
-    await ev(`document.querySelector('[data-thread-item="env:t-settle"] button.t3x-st-read') ? 1 : 0`);
+    // Observe dispatch inside the click itself, before Chrome can run any timer.
+    const book = await ev(`(() => {
+      const li = document.querySelector('[data-thread-item="env:t-read"]');
+      const button = li.querySelector('button.t3x-st-read');
+      const original = window.fetch;
+      let sent = 0;
+      window.fetch = (...args) => {
+        if (String(args[0]).includes('/read-hold?')) sent++;
+        return original(...args);
+      };
+      try {
+        button.click();
+        button.click(); // one write even with a duplicate click before the response
+        return { sent, toast: !!document.querySelector('[data-t3x="read-toast"]'), settled: window.__SETTLED_CLICKS };
+      } finally {
+        window.fetch = original;
+      }
+    })()`);
+    assert.deepEqual(book, { sent: 1, toast: false, settled: [] });
+    await new Promise(r => setTimeout(r, 150));
+    assert.deepEqual(holdRequests.slice(1), [{ tid: "t-read", act: "done", rep: "r-read" }]);
+    assert.equal(await ev(`document.querySelectorAll('[data-thread-item="env:t-read"] .t3x-st-pill').length`), 0);
+    assert.deepEqual(await ev("window.__SETTLED_CLICKS"), [], "No automatic DOM click");
 
     // 4. Verify WCAG AA contrast >= 4.5:1 across Stock Dark, Stock Light, and Orange Dusk!
     const themes = [
@@ -261,7 +251,7 @@ test("4-state settle lane: pills, Keep/Done hover actions, Needs you precedence,
           x.fillStyle = str; x.fillRect(0, 0, 1, 1);
           return [...x.getImageData(0, 0, 1, 1).data.slice(0, 3)];
         };
-        return ["t-settle", "t-hold", "t-read"].map((id) => {
+        return ["t-settle", "t-hold"].map((id) => {
           const pill = document.querySelector('[data-thread-item="env:' + id + '"] .t3x-st-pill');
           const cs = getComputedStyle(pill);
           return { id, fg: rgb(cs.color), bg: rgb(cs.backgroundColor) };

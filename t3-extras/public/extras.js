@@ -58,10 +58,10 @@
     usageSidebarShort: true, // one line per lab while the window is under SHORT_WINDOW px tall
     burnTells: true,
     needsYou: true,
-    settleStates: true, // shows Read first / Don't settle / Can settle in the unified bottom lane with Keep / Done actions
-    resultGroups: true, // splits open threads into collapsible Needs input / Don't settle / Read first / Safe to settle groups
-    sectionOrder: Object.freeze(["needs-input", "dont-settle", "working", "read-first", "safe-to-settle", "other", "snoozed", "settled"]),
-    resultGroupOpen: Object.freeze({ "needs-input": true, "dont-settle": true, "read-first": true, "safe-to-settle": true, other: true }),
+    settleStates: true, // shows Read first / Don't settle in the unified bottom lane with Keep / Done actions
+    resultGroups: true, // splits open threads into collapsible Needs input / Don't settle / Read first groups
+    sectionOrder: Object.freeze(["needs-input", "dont-settle", "working", "read-first", "other", "snoozed", "settled"]),
+    resultGroupOpen: Object.freeze({ "needs-input": true, "dont-settle": true, "read-first": true, other: true }),
     handoverButton: true,
     chainPill: true,
     tighter: true,
@@ -133,19 +133,17 @@
     Object.freeze({ id: "needs-input", label: "Needs input", short: "Needs input" }),
     Object.freeze({ id: "dont-settle", label: "Don't settle", short: "Don't settle" }),
     Object.freeze({ id: "read-first", label: "Read first", short: "Read first" }),
-    Object.freeze({ id: "safe-to-settle", label: "Safe to settle", short: "Safe to settle" }),
     Object.freeze({ id: "other", label: "Other", short: "Other" }),
   ]);
   const RESULT_GROUP_IDS = Object.freeze(RESULT_GROUPS.map((g) => g.id));
-  const RESULT_GROUP_RANK = Object.freeze({ "needs-input": 0, working: 1, "dont-settle": 2, "read-first": 3, "safe-to-settle": 4, other: 5 });
+  const RESULT_GROUP_RANK = Object.freeze({ "needs-input": 0, working: 1, "dont-settle": 2, "read-first": 3, other: 4 });
   const WORKING_GRACE_MS = 4000;
-  const SECTION_ORDER_DEFAULT = Object.freeze(["needs-input", "dont-settle", "working", "read-first", "safe-to-settle", "other", "snoozed", "settled"]);
+  const SECTION_ORDER_DEFAULT = Object.freeze(["needs-input", "dont-settle", "working", "read-first", "other", "snoozed", "settled"]);
   const SECTION_META = Object.freeze({
     "needs-input": Object.freeze({ id: "needs-input", label: "Needs input", kind: "result" }),
     "dont-settle": Object.freeze({ id: "dont-settle", label: "Don't settle", kind: "result" }),
     working: Object.freeze({ id: "working", label: "Working", kind: "native" }),
     "read-first": Object.freeze({ id: "read-first", label: "Read first", kind: "result" }),
-    "safe-to-settle": Object.freeze({ id: "safe-to-settle", label: "Safe to settle", kind: "result" }),
     other: Object.freeze({ id: "other", label: "Other", kind: "result" }),
     snoozed: Object.freeze({ id: "snoozed", label: "Snoozed", kind: "native" }),
     settled: Object.freeze({ id: "settled", label: "Settled", kind: "native" }),
@@ -207,7 +205,6 @@
     if (st === "working") return "working";
     if (st === "hold") return "dont-settle";
     if (st === "read") return "read-first";
-    if (st === "settle") return "safe-to-settle";
     const dom = String(domStatusText ?? "").trim();
     if (/^(?:input|approval|question|waiting\s+on\s+you)\b/i.test(dom)) return "needs-input";
     if (/^(?:working|running|preparing|starting|waiting)\b/i.test(dom)) return "working";
@@ -1042,10 +1039,31 @@
       return { kind: "unknown" };
     }
     if (parts[0] === "draft") return { kind: "draft" };
-    if (parts.length === 2 && !NOT_THREADS.has(parts[0]) && /^[A-Za-z0-9:_-]{6,}$/.test(parts[0]) && /^[A-Za-z0-9:_-]{6,}$/.test(parts[1])) {
+    if (parts.length === 2 && !NOT_THREADS.has(parts[0]) && /^[A-Za-z0-9:_-]{6,}$/.test(parts[0]) && /^(?:[A-Za-z0-9:_-]|%3[Aa]){6,}$/.test(parts[1])) {
       return { kind: "thread", environmentId: parts[0], threadId: parts[1] };
     }
     return { kind: parts.length ? "other" : "home" };
+  }
+
+  // Read composer data only in the renderer. Share IDs, never draft text.
+  function draftIds(raw, env) {
+    const ids = new Set();
+    if (raw == null) return ids;
+    const state = JSON.parse(raw)?.state;
+    const map = state?.draftsByThreadKey ?? state?.draftsByThreadId;
+    if (!map || typeof map !== "object" || Array.isArray(map)) throw Error("Unknown draft store");
+    for (const [key,d] of Object.entries(map)) {
+      if (d == null) continue;
+      if (typeof d !== "object" || (d.prompt != null && typeof d.prompt !== "string")) throw Error("Unknown draft");
+      if (d.prompt?.trim() || d.replyTo || Object.values(d).some(v => Array.isArray(v) && v.length)) {
+        if (key.startsWith(env + ":")) ids.add(key.slice(env.length + 1));
+        else if (!state.draftsByThreadKey || !key.includes(":")) ids.add(key);
+      }
+    }
+    return ids;
+  }
+  function hasDraft(raw, env, tid) {
+    try { return draftIds(raw, env).has(tid); } catch { return true; }
   }
 
   const known = (v) => typeof v === "number" && Number.isFinite(v);
@@ -2463,12 +2481,8 @@
   let settleTipOwner = null;
   let settleTipShowTimer = 0;
   const settleNodes = new Map(); // li -> { lane, pill, act, threadId, state }
-  const pendingReadDone = new Map(); // threadId -> { threadId, replyId, queuedAt }
-  const pendingBulkSettle = new Map(); // threadId -> { threadId, replyId, queuedAt }
-  let pendingBatchTimer = 0;
-  let pendingBatchTick = 0;
-  let pendingBatchDeadline = 0;
-  let pendingBatchToast = null;
+  const savingReadHolds = new Map(); // Keep may supersede a pending action.
+  let readErrorToast = null;
   let pendingErrTimer = 0;
   const lastMsgNodes = new Map(); // li -> { el, threadId, sig, mode, pad, hasPos }
   // Capture before T3's delegated handlers: preventing activation keeps the panel mounted
@@ -3781,8 +3795,8 @@
    *    Active, Working, Pinned and open Older, then Snoozed and Settled.
    *  - Expanding a section keeps its toggle anchored at the unexpanded cut (P6) and flips to
    *    "Show fewer"; if everything fits naturally, stale "Show fewer" toggles vanish. */
-  const FIT_SECTIONS = Object.freeze(["pinned", "active", "older", "needs-input", "dont-settle", "read-first", "safe-to-settle", "other", "working", "snoozed", "settled"]);
-  const FIT_PRIMARY = Object.freeze(["active", "working", "pinned", "older", "needs-input", "dont-settle", "read-first", "safe-to-settle", "other"]);
+  const FIT_SECTIONS = Object.freeze(["pinned", "active", "older", "needs-input", "dont-settle", "read-first", "other", "working", "snoozed", "settled"]);
+  const FIT_PRIMARY = Object.freeze(["active", "working", "pinned", "older", "needs-input", "dont-settle", "read-first", "other"]);
   const FIT_SECONDARY = Object.freeze(["snoozed", "settled"]);
   function fitSectionsPlan(sections, availableHeight, opts = {}) {
     const list = Array.isArray(sections) ? sections : [];
@@ -4028,7 +4042,7 @@
     rowAgeHours, olderCutoff, olderRows, olderTitle, OLDER_AFTER, TITLE_LINES, titleSuffix, gapsBefore,
     SHELF_UNITS, SHELF_UNIT_MS, SHELF_LIMITS, defaultShelfRule, normalizeShelfRule, shelfRuleEqual, isShelfTimeRule, shelfRuleSummary, parseShelfInput, parseSettledBadgeInterval, shelfSnapshotOrderValid, evaluateShelfRowTime, shelfFoldPlan, shelfScopeChanged, FIT_SECTIONS, fitSectionsPlan,
     RESULT_GROUPS, RESULT_GROUP_IDS, RESULT_GROUP_RANK, WORKING_GRACE_MS, SECTION_ORDER_DEFAULT, SECTION_META, normalizeSectionOrder, sectionOrderIsDefault, moveSectionOrder, reorderSectionOrder, normalizeResultGroupOpen, classifyRowResultGroup, isFailureHold, workFailHeaderPillText, workFailHeaderAriaSuffix, resolveWorkingHysteresis,
-    DEFAULTS, POP_KINDS, readSpots, spotFrom, clearSpot, LEGACY_PRESETS, INTERFACE_TARGETS, FONT_ROLES, HIST, bLegend, readSettings, fontVisible, fontUserHidden, fontListed, fontOptions, fontNeighbor, fontTags, T3_FONTS, parseRoute, widthPct, widthLines, screenBlock, storyBlock, fontMenuMark, fontMenuMarkAfterPill, hideFootCopy, fitSwapKeep,
+    DEFAULTS, POP_KINDS, readSpots, spotFrom, clearSpot, LEGACY_PRESETS, INTERFACE_TARGETS, FONT_ROLES, HIST, bLegend, readSettings, fontVisible, fontUserHidden, fontListed, fontOptions, fontNeighbor, fontTags, T3_FONTS, parseRoute, hasDraft, widthPct, widthLines, screenBlock, storyBlock, fontMenuMark, fontMenuMarkAfterPill, hideFootCopy, fitSwapKeep,
     FONT_GROUPS, normalizeCatalog, FONT_TEXT, BOLD_SAME_CHECKED, firstFamily, usageSentence, fontAbout, creditText, besideSpot, normId, fmtPct, fmtAge, fmtReset, fmtWhen,
     HUB_STALE_MS, fmtClockCompact, collectScoped, figureStale, hubCarrierStale, mergeHubClaude, withProjections, passed, future, exhausted, hubRead, hubAccountEval, hubChipCandidate, hubSummaryLine, hubTierLine, hubAccountTags, hubSourceText, effectiveClaudeRoute, windowForecast, fableForecastSuppressed, multiForecast,
     effectiveFontPick, resolveFontGraph, fontLinkWouldCycle, FONT_SIMILAR_GROUPS, similarFontAreas, usagePageHash, usageContainerMatches,
@@ -4054,6 +4068,9 @@
   let lastState = null; // last /state response (shared by every surface)
   let route = parseRoute(location.hash);
   let routeToken = 0;
+  let enteredAt = Date.now();
+  let composerHasText = false;
+  const readingTab = "tab-" + Date.now() + "-" + Math.random().toString(36).slice(2);
   let paused = false;
   let observer = null;
   const errors = [];
@@ -4328,7 +4345,9 @@
       .then((st) => {
         if (!current()) return; // a response for the previous thread, or for a torn-down copy
         const priorBuild = lastState?.t3Build?.full, priorMain = lastState?.t3MainJs;
+        const firstLocalView = st.localEnvironmentId && st.localEnvironmentId !== lastState?.localEnvironmentId;
         lastState = { ...st, claudeRoute: effectiveClaudeRoute(st, sentRoute, parseRoute(location.hash)), receivedAt: Date.now() };
+        if (firstLocalView) fetchSettle(true);
         if (priorBuild !== st.t3Build?.full || priorMain !== st.t3MainJs) checkCancel("build");
         checkVersionReady.then(() => checkWake());
         render();
@@ -4366,13 +4385,59 @@
       if (!wanted.has(el)) el.removeAttribute("data-t3x-usage-page");
     }
   }
+  // T3 saves drafts after an input debounce. Only signal a local departure,
+  // never focus loss, an open tab, a settings refresh, or a changed reply.
+  function hasUnsentDraft(env, tid) {
+    try {
+      return hasDraft(localStorage.getItem("t3code:composer-drafts:v1"), env, tid);
+    } catch { return true; }
+  }
+  function readingView() {
+    const q = new URLSearchParams({tab: readingTab});
+    const env = lastState?.localEnvironmentId;
+    const current = parseRoute(location.hash);
+    if (!env || current.kind === "unknown") { q.set("unknown","1"); return q; }
+    const active = current.kind === "thread" && normId(current.environmentId) === normId(env) && current.threadId;
+    if (active) q.set("active", active);
+    try {
+      const ids = draftIds(localStorage.getItem("t3code:composer-drafts:v1"), env);
+      for (const marker of D.querySelectorAll('[data-testid^="sidebar-draft-indicator-"]')) {
+        const tid = extractRowThreadId(marker.closest("li"), env) || marker.dataset.testid.slice("sidebar-draft-indicator-".length);
+        if (tid) ids.add(tid);
+      }
+      if (active && D.querySelector('[data-testid="composer-editor"]')?.textContent?.trim()) ids.add(active);
+      if (ids.size > 50 || [...ids].some(id => !/^[A-Za-z0-9:%._-]{1,200}$/.test(id))) q.set("unknown","1");
+      else for (const id of ids) q.append("draft", id);
+    } catch { q.set("unknown","1"); }
+    return q;
+  }
+  function leaveReply(previous, next) {
+    if (!isLocalThread() || previous.threadId === next.threadId || !settleData?.ok) return;
+    const { threadId: tid, environmentId: env } = previous;
+    const info = settleData.threads[tid];
+    if (!info?.replyId || !info.onLeave || info.holdMode === "keep" || info.pinned) return;
+    const now = Date.now();
+    if (D.visibilityState !== "visible" || !D.hasFocus() || now - enteredAt < 1500 ||
+        (info.replyAt && now - info.replyAt < 2000)) return;
+    const token = routeToken + 1;
+    later(750, () => {
+      if (disposed || token !== routeToken || parseRoute(location.hash).threadId === tid || hasUnsentDraft(env, tid)) return;
+      const latest = settleData?.threads?.[tid];
+      if (latest?.replyId !== info.replyId || !latest.onLeave || latest.holdMode === "keep") return;
+      applyReadHold(tid, "leave", info.replyId);
+    });
+  }
   function checkRoute() {
     if (disposed) return false;
     syncUsageMarker();
     const next = parseRoute(location.hash);
     if (JSON.stringify(next) === JSON.stringify(route)) return false;
+    leaveReply(route, next);
     route = next;
+    composerHasText = false;
+    enteredAt = Date.now();
     routeToken++;
+    fetchSettle(true);
     checkCancel("hash");
     checkVersionReady.then(() => checkWake(true));
     if (lastState) lastState = { ...lastState, claudeRoute: "hub", claudeRouteFor: null, claudeRouteEnv: null, handover: { ...(lastState.handover ?? {}), chain: null } }; // clear on navigation
@@ -5127,7 +5192,7 @@
     older: (list, ages = activeRows(list).map(rowAge)) => !rgActiveForList(list) && settings.foldOlder && olderRows(ages, settings.olderAfter).some(Boolean),
   };
 
-  // Header: the chain pill, one compact B glyph per lab, and the evolving Done & read / Settle pill.
+  // Header: the chain pill, one compact B glyph per lab, and the Done & read pill.
   const HEADER_ANCHOR = "[data-workspace-titlebar-controls]";
   features.header = {
     on: () => settings.usageHeader || settings.chainPill || settings.burnTells || settings.settleStates,
@@ -5849,7 +5914,7 @@
 
   // ---------- sidebar sections: result status groups & reorderable section order ----------
   // Splits open (active) threads into collapsible semantic sections matching T3's Working/Snoozed
-  // shelves (Needs input, Don't settle, Working, Read first, Safe to settle, and Other when non-empty),
+  // shelves (Needs input, Don't settle, Working, Read first, and Other when non-empty),
   // driven by the live /settle + /needs single source of truth. Uses CSS Flexbox `order` on the
   // sidebar <ul> so every section (result groups + Working/Snoozed/Settled) rearranges live in
   // Andy's chosen order WITHOUT ever moving or removing a React-owned DOM node.
@@ -6073,20 +6138,7 @@
         change({ resultGroupOpen: { ...settings.resultGroupOpen, [gid]: nextOpen } });
       },
     }, label, rule, count, chev);
-    const bulk = gid === "safe-to-settle"
-      ? h("button", {
-        type: "button",
-        class: "t3x-rg-bulk",
-        [OWN]: "rg-bulk-settle",
-        hidden: true,
-        onclick: guarded("rg-bulk-settle", (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          handleBulkSettleClick();
-        }),
-      })
-      : null;
-    return h("li", { [OWN]: `rg-hdr-${gid}`, class: "t3x-rg-hdr list-none", "data-t3x-rg-sec": gid, hidden: true }, btn, ...(bulk ? [bulk] : []));
+    return h("li", { [OWN]: `rg-hdr-${gid}`, class: "t3x-rg-hdr list-none", "data-t3x-rg-sec": gid, hidden: true }, btn);
   }
   function syncResultGroupRowEdges(list) {
     if (!list) return;
@@ -6218,7 +6270,7 @@
 
     // Classify every active entry; keep native T3 thread groups unified under their highest-urgency member
     // (checking both visible DOM members and hidden members in React fiber when collapsed).
-    // Precedence: Needs input > Working > Don't settle > Read first > Safe to settle > Other.
+    // Precedence: Needs input > Working > Don't settle > Read first > Other.
     const buckets = Object.fromEntries([...RESULT_GROUP_IDS, "working"].map((id) => [id, []]));
     let hasNamedResult = false;
     const nowMs = Date.now();
@@ -6431,7 +6483,6 @@
           const nText = countNum === 1 ? "1 thread" : `${countNum} threads`;
           btn.setAttribute("aria-label", `${meta.label}: ${nText}`);
           btn.title = `${meta.label}: ${nText}. Click to ${open ? "collapse" : "expand"}.`;
-          if (secId === "safe-to-settle") updateSafeBulkButton(hdr);
         } else {
           // Result groups turned off (or no status data), but user customized section order:
           // place ungrouped Active (+ Older) rows at the first result-group slot.
@@ -6615,7 +6666,6 @@
     "needs-input": "needs input",
     "dont-settle": "don't settle",
     "read-first": "read first",
-    "safe-to-settle": "safe to settle",
     other: "other",
     working: "working",
     snoozed: "snoozed",
@@ -8218,7 +8268,7 @@
       if (ths.length < 3) return false;
       const h0 = ths[0];
       if (h0.matches('[itemprop~="settle-yes"], [itemprop~="settle-no"]') || h0.querySelector('[itemprop~="settle-yes"], [itemprop~="settle-no"]')) return true;
-      return /^(?:[^\p{L}\p{N}]*\s*)?(?:Safe to settle|Don['’]t settle yet)[.!]?$/iu.test((h0.textContent || "").trim());
+      return /^(?:[^\p{L}\p{N}]*\s*)?(?:Done|Safe to settle|Don['’]t settle yet)[.!]?$/iu.test((h0.textContent || "").trim());
     };
     const FOOTER_TABLE_CAND = ".chat-markdown > hr:last-of-type + .chat-markdown-table-container";
     const findFooterCards = (root) => {
@@ -8817,20 +8867,36 @@
     tryRevealFromHeader();
   }
 
-  // ---------- 4-state sidebar settle lane: /settle every 10 s while visible (Placement A) ----------
+  // ---------- Reading controls and status indicators ----------
   let settleData = null;
   let settleInflight = null;
+  let lastViewReport = 0;
+  let viewClosed = false;
   let settleSeq = 0;
   const settleBaseCache = new WeakMap(); // li -> { key, base, pb, card }
   const SETTLE_STALE_HOLD_MS = 60e3;
   const SETTLE_SKIP_SHELVES = new Set(["shelf:working", "shelf:snoozed", "shelf:settled"]);
 
-  function fetchSettle() {
-    if (disposed || (!settings.settleStates && !settings.resultGroups) || settleInflight) return settleInflight;
+  function closeReadingView() {
+    if (viewClosed || !lastViewReport) return;
+    viewClosed = true;
+    const q = new URLSearchParams({tab:readingTab, closed:"1"});
+    fetch(`${BASE}settle?${q}`, {cache:"no-store",keepalive:true}).catch(() => {});
+  }
+
+  function fetchSettle(fresh = false) {
+    if (disposed || viewClosed || (!settings.settleStates && !settings.resultGroups)) return;
+    if (settleInflight) {
+      if (fresh) settleInflight.then(() => fetchSettle(true));
+      return settleInflight;
+    }
+    const q = readingView();
+    lastViewReport = Date.now();
+    if (fresh) q.set("fresh","1");
     const ctrl = new AbortController();
     requests.add(ctrl);
     const kill = setTimeout(() => ctrl.abort(), 10e3);
-    settleInflight = fetch(`${BASE}settle`, { cache: "no-store", signal: ctrl.signal })
+    settleInflight = fetch(`${BASE}settle?${q}`, { cache: "no-store", signal: ctrl.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then(guarded("settle", (j) => {
         if (disposed) return;
@@ -8895,7 +8961,6 @@
     if (info.state === "read") return "Read first";
     if (info.state === "hold") return "Don't settle";
     if (info.state === "working") return info.workingKind === "waiting" ? "Waiting" : "Working";
-    if (info.state === "settle") return "Can settle";
     return "";
   }
 
@@ -8910,19 +8975,6 @@
       s("path", { d: "M2.5 6.3 5 8.8 9.5 3.6" }),
     ]);
   }
-  function makeUndoSvg(cls = "") {
-    return s("svg", { class: cls || undefined, viewBox: "0 0 14 14", fill: "none", stroke: "currentColor", "stroke-width": "1.8", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, [
-      s("path", { d: "M4.2 5.2H2.2V3.2" }),
-      s("path", { d: "M2.6 5.2a4.6 4.6 0 1 1 .8 4.9" }),
-    ]);
-  }
-  function makeSettleCircleSvg(cls = "") {
-    return s("svg", { class: cls || undefined, viewBox: "0 0 14 14", fill: "none", stroke: "currentColor", "stroke-width": "1.7", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, [
-      s("circle", { cx: "7", cy: "7", r: "5.2" }),
-      s("path", { d: "M4.7 7.1 6.3 8.7 9.4 5.3" }),
-    ]);
-  }
-
   function makeSettleGlyph(info) {
     if (info.state === "needs") return null;
     if (info.state === "read") return makeBookSvg();
@@ -8943,90 +8995,22 @@
         s("path", { d: "M6 1.7a4.3 4.3 0 1 1-3.4 1.7" }),
       ]);
     }
-    if (info.state === "settle") return makeCheckSvg();
     return null;
   }
 
-  function isThreadSettleEligible(tid, info = settleData?.threads?.[tid]) {
-    if (!tid || !info || info.state !== "settle") return false;
-    if (info.autoSettleAllowed !== true || info.pinned || info.groupBlocked) return false;
-    if (info.groupId && settleData?.threads) {
-      for (const [otherId, other] of Object.entries(settleData.threads)) {
-        if (otherId === tid || !other || other.groupId !== info.groupId) continue;
-        if (other.autoSettleAllowed !== true) return false;
-      }
-    }
-    return true;
-  }
-
-  function findLiveLiByThreadId(tid) {
-    const localEnv = lastState?.localEnvironmentId || null;
-    if (!tid) return null;
-    for (const li of D.querySelectorAll("li[data-thread-item]")) {
-      const item = parseThreadItem(li.getAttribute("data-thread-item"));
-      if (item) {
-        if (localEnv && normId(item.env) !== normId(localEnv)) continue;
-        if (item.threadId === tid) return li;
-      } else {
-        const cr = li.querySelector('[data-testid^="thread-row-"]');
-        if (cr?.getAttribute("data-testid")?.slice("thread-row-".length) === tid) return li;
-      }
-    }
-    return null;
-  }
-
-  function eligibleSafeToSettleIds() {
-    const localEnv = lastState?.localEnvironmentId || null;
-    const threads = settleData?.threads || null;
-    if (!localEnv || !threads) return [];
-    const seen = new Set();
-    const out = [];
-    for (const li of (rgState["safe-to-settle"]?.rows || [])) {
-      if (!li?.isConnected) continue;
-      const item = parseThreadItem(li.getAttribute("data-thread-item"));
-      const tid = item && normId(item.env) === normId(localEnv) ? item.threadId : null;
-      if (!tid || seen.has(tid)) continue;
-      const info = threads[tid];
-      if (!isThreadSettleEligible(tid, info)) continue;
-      const nativeSettle = li.querySelector('button[aria-label="Settle thread"]');
-      if (!nativeSettle || nativeSettle.disabled) continue;
-      seen.add(tid);
-      out.push(tid);
-    }
-    return out;
-  }
-
-  function batchDelayMs() {
-    return Number.isFinite(W.__T3X_BATCH_MS__) && W.__T3X_BATCH_MS__ >= 50 ? W.__T3X_BATCH_MS__ : 5000;
-  }
-
-  function clearPendingBatchTimers() {
-    if (pendingBatchTimer) {
-      clearTimeout(pendingBatchTimer);
-      timers.delete(pendingBatchTimer);
-      pendingBatchTimer = 0;
-    }
-    if (pendingBatchTick) {
-      clearInterval(pendingBatchTick);
-      timers.delete(pendingBatchTick);
-      pendingBatchTick = 0;
-    }
-    pendingBatchDeadline = 0;
-  }
-
-  function hidePendingBatchToast() {
+  function hideReadErrorToast() {
     if (pendingErrTimer) {
       clearTimeout(pendingErrTimer);
       timers.delete(pendingErrTimer);
       pendingErrTimer = 0;
     }
-    if (pendingBatchToast) {
-      pendingBatchToast.remove();
-      pendingBatchToast = null;
+    if (readErrorToast) {
+      readErrorToast.remove();
+      readErrorToast = null;
     }
   }
 
-  function positionBatchToast(el) {
+  function positionReadToast(el) {
     const side = D.querySelector('[data-slot="sidebar-content"], [data-slot="sidebar-inner"]');
     const sr = side?.getBoundingClientRect?.();
     if (sr && sr.width >= 160) {
@@ -9038,187 +9022,25 @@
     }
   }
 
-  function showPendingBatchError(msg) {
-    hidePendingBatchToast();
+  function showReadingError(msg) {
+    hideReadErrorToast();
     const el = h("div", { [OWN]: "read-toast", class: "t3x-read-toast", role: "status", "data-t3x-toast-err": "1" },
       h("span", { class: "t3x-read-toast-txt", text: msg }),
     );
     D.body.append(el);
-    positionBatchToast(el);
-    pendingBatchToast = el;
+    positionReadToast(el);
+    readErrorToast = el;
     pendingErrTimer = later(3200, () => {
       pendingErrTimer = 0;
-      if (pendingBatchToast === el) hidePendingBatchToast();
+      if (readErrorToast === el) hideReadErrorToast();
     });
   }
 
-  function updatePendingBatchToast() {
-    const nRead = pendingReadDone.size;
-    const nSettle = pendingBulkSettle.size;
-    if (nRead === 0 && nSettle === 0) {
-      clearPendingBatchTimers();
-      hidePendingBatchToast();
-      updateHeaderReadPill(features.header.node?.querySelector?.(".t3x-read-hdr"));
-      return;
-    }
-    const secLeft = pendingBatchDeadline ? Math.max(1, Math.ceil((pendingBatchDeadline - Date.now()) / 1000)) : Math.ceil(batchDelayMs() / 1000);
-    const parts = [];
-    if (nRead > 0) parts.push(`${nRead} marked done & read`);
-    if (nSettle > 0) parts.push(`Settling ${nSettle}`);
-    const label = `${parts.join(" · ")} · ${secLeft}s`;
-    const undoLabel = (nRead + nSettle) > 1 ? "Undo all" : "Undo";
-
-    if (!pendingBatchToast || pendingBatchToast.getAttribute("data-t3x-toast-err") === "1") {
-      hidePendingBatchToast();
-      const txtEl = h("span", { class: "t3x-read-toast-txt", text: label });
-      const undoBtn = h("button", {
-        type: "button",
-        class: "t3x-read-toast-undo",
-        text: undoLabel,
-        onclick: guarded("read-batch-undo-all", () => {
-          pendingReadDone.clear();
-          pendingBulkSettle.clear();
-          clearPendingBatchTimers();
-          hidePendingBatchToast();
-          render();
-        }),
-      });
-      pendingBatchToast = h("div", { [OWN]: "read-toast", class: "t3x-read-toast", role: "status" }, txtEl, undoBtn);
-      D.body.append(pendingBatchToast);
-    } else {
-      const txtEl = pendingBatchToast.querySelector(".t3x-read-toast-txt");
-      const undoBtn = pendingBatchToast.querySelector(".t3x-read-toast-undo");
-      if (txtEl && txtEl.textContent !== label) txtEl.textContent = label;
-      if (undoBtn && undoBtn.textContent !== undoLabel) undoBtn.textContent = undoLabel;
-    }
-    positionBatchToast(pendingBatchToast);
-    updateHeaderReadPill(features.header.node?.querySelector?.(".t3x-read-hdr"));
-  }
-
-  function schedulePendingBatchCommit() {
-    clearPendingBatchTimers();
-    const delay = batchDelayMs();
-    pendingBatchDeadline = Date.now() + delay;
-    updatePendingBatchToast();
-    pendingBatchTimer = later(delay, () => {
-      pendingBatchTimer = 0;
-      commitPendingBatches();
-    });
-    const tickId = setInterval(guarded("read-batch-tick", () => {
-      if (disposed || (pendingReadDone.size === 0 && pendingBulkSettle.size === 0)) {
-        clearPendingBatchTimers();
-        return;
-      }
-      updatePendingBatchToast();
-    }), 500);
-    timers.add(tickId);
-    pendingBatchTick = tickId;
-  }
-
-  function togglePendingReadDone(threadId, info) {
+  function handleThreadAction(threadId, info) {
     if (disposed || !threadId) return;
     hideSettleTip();
-    if (pendingReadDone.has(threadId)) {
-      pendingReadDone.delete(threadId);
-      if (pendingReadDone.size === 0 && pendingBulkSettle.size === 0) {
-        clearPendingBatchTimers();
-        hidePendingBatchToast();
-      } else {
-        schedulePendingBatchCommit();
-      }
-      render();
-      return;
-    }
-    pendingReadDone.set(threadId, {
-      threadId,
-      replyId: info?.replyId || null,
-      queuedAt: Date.now(),
-    });
-    schedulePendingBatchCommit();
-    render();
-  }
-
-  function togglePendingSettle(threadId, info) {
-    if (disposed || !threadId) return;
-    hideSettleTip();
-    if (pendingBulkSettle.has(threadId)) {
-      pendingBulkSettle.delete(threadId);
-      if (pendingReadDone.size === 0 && pendingBulkSettle.size === 0) {
-        clearPendingBatchTimers();
-        hidePendingBatchToast();
-      } else {
-        schedulePendingBatchCommit();
-      }
-      render();
-      return;
-    }
-    if (!isThreadSettleEligible(threadId, info)) return;
-    pendingBulkSettle.set(threadId, {
-      threadId,
-      replyId: info?.replyId || null,
-      queuedAt: Date.now(),
-    });
-    schedulePendingBatchCommit();
-    render();
-  }
-
-  function handleBulkSettleClick() {
-    if (disposed) return;
-    const eligible = eligibleSafeToSettleIds();
-    if (!eligible.length) {
-      if (pendingBulkSettle.size > 0) {
-        pendingBulkSettle.clear();
-        updatePendingBatchToast();
-        render();
-      }
-      return;
-    }
-    const allQueued = eligible.every((id) => pendingBulkSettle.has(id));
-    if (allQueued) {
-      for (const id of eligible) pendingBulkSettle.delete(id);
-      if (pendingReadDone.size === 0 && pendingBulkSettle.size === 0) {
-        clearPendingBatchTimers();
-        hidePendingBatchToast();
-      } else {
-        schedulePendingBatchCommit();
-      }
-      render();
-      return;
-    }
-    for (const tid of eligible) {
-      const info = settleData?.threads?.[tid];
-      if (isThreadSettleEligible(tid, info)) {
-        pendingBulkSettle.set(tid, { threadId: tid, replyId: info?.replyId || null, queuedAt: Date.now() });
-      }
-    }
-    schedulePendingBatchCommit();
-    render();
-  }
-
-  function updateSafeBulkButton(hdr) {
-    const bulk = hdr?.querySelector?.(".t3x-rg-bulk");
-    if (!bulk) return;
-    const eligible = eligibleSafeToSettleIds();
-    if (!eligible.length && pendingBulkSettle.size === 0) {
-      bulk.hidden = true;
-      return;
-    }
-    const allQueued = eligible.length > 0 && eligible.every((id) => pendingBulkSettle.has(id));
-    const sigKey = allQueued ? "undo" : `settle:${eligible.length}`;
-    bulk.hidden = false;
-    if (allQueued) bulk.setAttribute("data-t3x-bulk-pending", "1");
-    else bulk.removeAttribute("data-t3x-bulk-pending");
-    if (sig(bulk, sigKey)) {
-      if (allQueued) {
-        bulk.replaceChildren(makeUndoSvg(), D.createTextNode("Undo"));
-        bulk.setAttribute("aria-label", "Cancel settling safe threads");
-        bulk.title = "Cancel settling safe threads";
-      } else {
-        bulk.replaceChildren(makeSettleCircleSvg(), D.createTextNode(`Settle ${eligible.length}`));
-        const nLabel = eligible.length === 1 ? "1 eligible thread" : `${eligible.length} eligible threads`;
-        bulk.setAttribute("aria-label", `Settle ${nLabel} (5-second Undo)`);
-        bulk.title = `Settle ${nLabel} (5-second Undo; skips pinned and blocked groups)`;
-      }
+    if (info?.state === "read" && info.replyId) {
+      applyReadHold(threadId, "done", info.replyId || null);
     }
   }
 
@@ -9226,41 +9048,22 @@
     if (disposed || !settings.settleStates || !isLocalThread() || !route.threadId) return;
     const tid = route.threadId;
     const info = settleData?.threads?.[tid] || null;
-    if (pendingReadDone.has(tid)) return togglePendingReadDone(tid, info);
-    if (pendingBulkSettle.has(tid)) return togglePendingSettle(tid, info);
-    if (info?.state === "read") return togglePendingReadDone(tid, info);
-    if (isThreadSettleEligible(tid, info)) return togglePendingSettle(tid, info);
+    if (info?.replyId && features.header.node?.querySelector(".t3x-read-hdr")?.dataset.replyId === info.replyId) handleThreadAction(tid, info);
   }
 
   function updateHeaderReadPill(btn) {
     if (!btn) return;
     const tid = settings.settleStates && isLocalThread() ? route.threadId : null;
     const info = tid ? settleData?.threads?.[tid] : null;
-    const secLeft = pendingBatchDeadline ? Math.max(1, Math.ceil((pendingBatchDeadline - Date.now()) / 1000)) : Math.ceil(batchDelayMs() / 1000);
     let mode = "";
     let label = "";
     let title = "";
     let icon = null;
-    if (tid && pendingReadDone.has(tid)) {
-      mode = "undo-read";
-      label = `Undo · ${secLeft}s`;
-      title = "Cancel marking this thread done & read";
-      icon = () => makeUndoSvg();
-    } else if (tid && pendingBulkSettle.has(tid)) {
-      mode = "undo-settle";
-      label = `Undo · ${secLeft}s`;
-      title = "Cancel settling this thread";
-      icon = () => makeUndoSvg();
-    } else if (tid && info?.state === "read") {
+    if (tid && info?.state === "read" && info.replyId) {
       mode = "read";
       label = "Done & read";
-      title = "Mark done & read (moves to Safe to settle after 5s)";
+      title = "Finish reading and settle when unblocked";
       icon = () => makeBookSvg();
-    } else if (tid && isThreadSettleEligible(tid, info)) {
-      mode = "settle";
-      label = "Settle";
-      title = "Settle this thread (5-second Undo)";
-      icon = () => makeSettleCircleSvg();
     }
     if (!mode) {
       btn.hidden = true;
@@ -9268,6 +9071,7 @@
       return;
     }
     btn.hidden = false;
+    btn.dataset.replyId = info.replyId;
     btn.setAttribute("data-t3x-hdr-mode", mode);
     btn.setAttribute("aria-label", `${label}: ${title}`);
     btn.title = title;
@@ -9276,7 +9080,7 @@
     }
   }
 
-  function captureSidebarScrollAnchor(excludeTids) {
+  function captureSidebarScrollAnchor(excludeTid) {
     const scroller = D.querySelector('[data-slot="scroll-area-viewport"]') || D.querySelector('[data-slot="sidebar-content"]');
     if (!scroller) return null;
     const sr = scroller.getBoundingClientRect();
@@ -9284,7 +9088,7 @@
     for (const li of scroller.querySelectorAll("li[data-thread-item]")) {
       const item = parseThreadItem(li.getAttribute("data-thread-item"));
       const tid = item && (!localEnv || normId(item.env) === normId(localEnv)) ? item.threadId : null;
-      if (tid && excludeTids.has(tid)) continue;
+      if (tid === excludeTid) continue;
       const r = li.getBoundingClientRect();
       if (r.height > 0 && r.bottom > sr.top + 2 && r.top < sr.bottom) {
         return { scroller, li, topBefore: r.top };
@@ -9301,106 +9105,16 @@
     if (Math.abs(delta) >= 1) anchor.scroller.scrollTop += delta;
   }
 
-  function flushPendingReadDone({ keepalive = false } = {}) {
-    if (pendingReadDone.size === 0) return [];
-    const items = [...pendingReadDone.values()];
-    pendingReadDone.clear();
-    const valid = [];
-    for (const item of items) {
-      const live = settleData?.threads?.[item.threadId];
-      // Re-validate click-time replyId: skip if a newer reply arrived while pending
-      if (live?.replyId && item.replyId && live.replyId !== item.replyId) continue;
-      const replyId = item.replyId || live?.replyId || null;
-      valid.push({ threadId: item.threadId, replyId });
-      if (keepalive) {
-        const qs = new URLSearchParams({ thread: item.threadId, action: "done" });
-        if (replyId) qs.set("reply", replyId);
-        try { fetch(`${BASE}read-hold?${qs}`, { cache: "no-store", keepalive: true }).catch(() => {}); } catch {}
-      }
-    }
-    return valid;
-  }
 
-  async function commitPendingBatches() {
-    clearPendingBatchTimers();
-    hidePendingBatchToast();
-    const readItems = flushPendingReadDone({ keepalive: false });
-    const settleItems = [...pendingBulkSettle.values()];
-    pendingBulkSettle.clear();
-    if (!readItems.length && !settleItems.length) {
-      render();
-      return;
-    }
-
-    // 1. Commit queued Done & read items -> moves to Safe to settle (NEVER auto-clicks native Settle)
-    if (readItems.length) {
-      const committedIds = new Set(readItems.map((x) => x.threadId));
-      const anchor = captureSidebarScrollAnchor(committedIds);
-      let anyFailed = false;
-      const results = await Promise.all(readItems.map(async ({ threadId, replyId }) => {
-        const qs = new URLSearchParams({ thread: threadId, action: "done" });
-        if (replyId) qs.set("reply", replyId);
-        try {
-          const r = await fetch(`${BASE}read-hold?${qs}`, { cache: "no-store", keepalive: true });
-          if (!r.ok) return { threadId, ok: false };
-          const j = await r.json();
-          return { threadId, ok: Boolean(j?.ok && j.thread), thread: j?.thread || null };
-        } catch {
-          return { threadId, ok: false };
-        }
-      }));
-      if (disposed) return;
-      for (const res of results) {
-        if (res.ok && res.thread && settleData?.threads) {
-          settleData.threads[res.threadId] = res.thread;
-        } else {
-          anyFailed = true;
-        }
-      }
-      render();
-      restoreSidebarScrollAnchor(anchor);
-      if (anyFailed) {
-        showPendingBatchError("Couldn't save done & read — retrying status");
-        fetchSettle();
-      }
-    }
-
-    // 2. Commit queued Safe-to-settle items -> re-validate eligibility & group gate, re-find DOM row, click native Settle
-    if (settleItems.length) {
-      let skipped = 0;
-      for (const item of settleItems) {
-        const live = settleData?.threads?.[item.threadId];
-        if (!isThreadSettleEligible(item.threadId, live)) { skipped++; continue; }
-        if (live?.replyId && item.replyId && live.replyId !== item.replyId) { skipped++; continue; }
-        const li = findLiveLiByThreadId(item.threadId);
-        const nativeSettle = li?.querySelector?.('button[aria-label="Settle thread"]');
-        if (nativeSettle && !nativeSettle.disabled) {
-          nativeSettle.click();
-        } else {
-          skipped++;
-        }
-      }
-      render();
-      if (skipped === settleItems.length) {
-        showPendingBatchError("Couldn't settle — row unavailable or protected");
-      }
-    }
-  }
-
-  listen(W, "pagehide", guarded("read-batch-pagehide", () => {
-    if (pendingReadDone.size > 0) flushPendingReadDone({ keepalive: true });
-  }));
-
-  function showSettleTip(anchorEl, info, threadId = null, li = null) {
+  function showSettleTip(anchorEl, info, threadId = null) {
     if (!anchorEl || !info || !info.state || info.state === "none") return hideSettleTip();
     hideSettleTip();
     const label = settleStateLabel(info);
-    const safe = Boolean(info.autoSettleAllowed);
-    const guardText = safe ? "Auto-settle: SAFE" : "Auto-settle: NEVER";
+    const guardText = info.onLeave ? "Settles on leaving" : "Stays open";
     const topics = info.state === "needs" && Array.isArray(info.topics) ? info.topics.slice(0, 5) : [];
     const tipGlyph = makeSettleGlyph(info);
     let actBtn = null;
-    if (threadId && info.state === "settle") {
+    if (threadId && info.state === "read" && info.replyId && info.holdMode !== "keep") {
       actBtn = h("button", {
         type: "button",
         class: "t3x-st-act",
@@ -9410,7 +9124,7 @@
         onclick: guarded("settle-tip-act", (e) => {
           e.preventDefault();
           e.stopPropagation();
-          applyReadHold(threadId, "keep", info.replyId || null, li);
+          applyReadHold(threadId, "keep", info.replyId || null);
         }),
       });
     }
@@ -9419,7 +9133,7 @@
     const tip = h("div", { [OWN]: "settle-tip", class: `t3x-needs-tip${actBtn ? " t3x-tip-interactive" : ""}`, role: actBtn ? "dialog" : "tooltip" },
       h("div", { style: "display:flex;align-items:center;margin-bottom:4px" },
         h("span", { class: `t3x-st-pill t3x-st-${info.state}` }, ...(tipGlyph ? [tipGlyph] : []), D.createTextNode(label)),
-        h("span", { class: `t3x-st-tip-guard ${safe ? "t3x-st-tip-safe" : "t3x-st-tip-lock"}`, text: guardText }),
+        h("span", { class: "t3x-st-tip-guard t3x-st-tip-lock", text: guardText }),
       ),
       topics.length
         ? topics.map((t, i) => h("div", { class: "t3x-needs-tip-row", text: /^\d+\.\s/.test(t) ? t : `${i + 1}. ${t}` }))
@@ -9444,8 +9158,49 @@
     settleTipOwner = anchorEl;
   }
 
-  function applyReadHold(threadId, action, replyId, li) {
-    if (disposed || !threadId || !action) return;
+  // Only the user's explicit Done gesture may invoke T3's manual action.
+  // Validate every group member before the first click.
+  function finishReading(replies, tid, replyId, token, start, prev, accepted) {
+    if (token !== routeToken || Date.now() - start > 10000 || replies[tid] !== replyId ||
+        JSON.stringify(route) !== JSON.stringify(parseRoute(location.hash))) return false;
+    const view = readingView();
+    if (view.has("unknown") || !settleData?.ok || !accepted?.manualDoneReady || accepted.groupBlocked ||
+        accepted.replyId !== replyId || accepted.holdMode !== "done") return false;
+    const drafts = new Set(view.getAll("draft"));
+    const buttons = new Map();
+    for (const li of D.querySelectorAll('li[data-thread-item], li:has([data-testid^="thread-row-"])')) {
+      const id = extractRowThreadId(li, lastState?.localEnvironmentId);
+      if (!id || !Object.hasOwn(replies,id)) continue;
+      const btn = li.querySelector('button[aria-label="Settle thread"]');
+      if (btn && !btn.disabled && btn.getAttribute("aria-disabled") !== "true") buttons.set(id,btn);
+    }
+    const members = Object.keys(replies);
+    for (const id of members) {
+      const current = settleData.threads[id];
+      if (!buttons.has(id) || drafts.has(id) || savingReadHolds.has(id) || !current ||
+          current.replyId !== replies[id] || current.pinned || current.n || needsData?.threads?.[id]?.n ||
+          !["read","none"].includes(current.state)) return false;
+      if (id === tid) {
+        const unchanged = current.holdMode === prev?.holdMode && current.holdAt === prev?.holdAt;
+        const saved = current.holdMode === "done" && current.holdAt === accepted.holdAt;
+        if (!unchanged && !saved) return false;
+      } else if (current.holdMode === "keep" || view.get("active") === id) return false;
+    }
+    for (const id of members) buttons.get(id).click();
+    return true;
+  }
+
+  async function applyReadHold(threadId, action, replyId) {
+    if (disposed || !threadId || !replyId) return;
+    const pending = savingReadHolds.get(threadId);
+    if (pending && (action !== "keep" || pending.action === "keep")) return;
+    if (action === "done") {
+      const editor = route.threadId === threadId && D.querySelector('[data-testid="composer-editor"]');
+      if (editor?.textContent?.trim() || hasUnsentDraft(lastState?.localEnvironmentId, threadId)) {
+        showReadingError("Send or clear your draft first");
+        return;
+      }
+    }
     hideSettleTip();
     const prev = settleData?.threads?.[threadId] ? { ...settleData.threads[threadId] } : null;
     if (action === "keep" && prev) {
@@ -9458,27 +9213,49 @@
       };
       render();
     }
-    const qs = new URLSearchParams({ thread: threadId, action });
+    const start = Date.now(), token = routeToken;
+    const qs = readingView();
+    qs.set("thread",threadId);
+    qs.set("action",action);
     if (replyId) qs.set("reply", replyId);
-    fetch(`${BASE}read-hold?${qs}`, { cache: "no-store", keepalive: true })
-      .then((r) => (r.ok ? r.json() : null))
-      .then(guarded("read-hold", (j) => {
-        if (disposed) return;
-        if (j?.ok && j.thread && settleData?.threads) {
-          settleData.threads[threadId] = j.thread;
-          render();
-        } else if (prev && settleData?.threads) {
-          settleData.threads[threadId] = prev;
-          render();
-          showPendingBatchError("Couldn't save reading status");
+    if (action === "done") qs.set("expectedAt", String(prev?.holdAt || 0));
+    const request = {action};
+    savingReadHolds.set(threadId,request);
+    let result;
+    try {
+      const r = await fetch(`${BASE}read-hold?${qs}`, { cache: "no-store", keepalive: true });
+      if (r.ok || r.status === 409) result = await r.json();
+    } catch {
+      // Handle network errors and rejected saves identically below.
+    }
+    if (savingReadHolds.get(threadId) !== request) return;
+    savingReadHolds.delete(threadId);
+    if (disposed) return;
+    const live = settleData?.threads?.[threadId];
+    if (!live || (replyId && live.replyId && live.replyId !== replyId)) return;
+    if (result?.ok && result.thread) {
+      const anchor = action === "done" ? captureSidebarScrollAnchor(threadId) : null;
+      if (action === "done" && result.manual) {
+        if (!finishReading(result.manual,threadId,replyId,token,start,prev,result.thread)) {
+          showReadingError("Still open. Check the thread and try Done again.");
+          fetchSettle(true);
+          return;
         }
-      }), () => {
-        if (!disposed && prev && settleData?.threads) {
-          settleData.threads[threadId] = prev;
-          render();
-          showPendingBatchError("Couldn't save reading status");
-        }
-      });
+        later(1100, () => fetchSettle(true));
+      }
+      settleData.threads[threadId] = result.thread;
+      render();
+      restoreSidebarScrollAnchor(anchor);
+    } else {
+      if (action === "keep" && prev) settleData.threads[threadId] = prev;
+      render();
+      if (action !== "leave") {
+        showReadingError(result?.error === "deferred" ? "Still open. Try Done again when the thread is ready."
+          : result?.error === "changed" ? "Thread changed. Check the latest reply."
+          : "Couldn't save reading status");
+      }
+      fetchSettle(true);
+    }
   }
 
   function hasNativeWorkingIcon(row) {
@@ -9495,8 +9272,6 @@
     li.removeAttribute("data-t3x-settle");
     li.removeAttribute("data-t3x-settle-card");
     li.removeAttribute("data-t3x-settle-rail-only");
-    li.removeAttribute("data-t3x-read-pending");
-    li.removeAttribute("data-t3x-settle-pending");
     li.style.removeProperty("--t3x-settle-base");
     li.style.removeProperty("--t3x-settle-pb");
     li.style.removeProperty("--t3x-settle-x");
@@ -9534,7 +9309,7 @@
         }
         if (!tid) continue;
         const info = threads[tid];
-        if (!info || !info.state || info.state === "none") continue;
+        if (!info || !["read", "hold", "needs", "working"].includes(info.state)) continue;
         if (info.state === "needs" && !settings.needsYou) continue;
         targets.push({ li, row, threadId: tid, info });
       }
@@ -9556,7 +9331,7 @@
           continue;
         }
 
-        const wantsButton = info.state === "read" || info.state === "settle";
+        const wantsButton = info.state === "read" && Boolean(info.replyId);
         let entry = settleNodes.get(li);
         if (!entry || !entry.lane || entry.isButton !== wantsButton) {
           if (entry?.lane) {
@@ -9580,10 +9355,10 @@
                 settleTipShowTimer = 0;
                 const live = settleNodes.get(li);
                 const liveInfo = live && settleData?.threads?.[live.threadId];
-                if (liveInfo && pill.isConnected) showSettleTip(pill, liveInfo, live.threadId, li);
+                if (liveInfo && pill.isConnected) showSettleTip(pill, liveInfo, live.threadId);
               });
             } else {
-              showSettleTip(pill, curInfo, cur.threadId, li);
+              showSettleTip(pill, curInfo, cur.threadId);
             }
           }));
           pill.addEventListener("mouseleave", guarded("settle-leave", () => {
@@ -9596,16 +9371,8 @@
             hideSettleTip();
             const cur = settleNodes.get(li);
             const curInfo = cur && settleData?.threads?.[cur.threadId];
-            if (cur && curInfo?.state === "read") {
-              togglePendingReadDone(cur.threadId, curInfo);
-              return;
-            }
-            if (cur && curInfo?.state === "settle") {
-              if (isThreadSettleEligible(cur.threadId, curInfo) || pendingBulkSettle.has(cur.threadId)) {
-                togglePendingSettle(cur.threadId, curInfo);
-              } else {
-                showSettleTip(pill, curInfo, cur.threadId, li);
-              }
+            if (curInfo?.state === "read" && curInfo.replyId && curInfo.replyId === cur.replyId) {
+              handleThreadAction(cur.threadId, curInfo);
               return;
             }
             if (cur && curInfo?.state === "needs") {
@@ -9629,19 +9396,12 @@
           settleNodes.set(li, entry);
         }
         entry.threadId = threadId;
+        entry.replyId = info.replyId;
         if (entry.lane.parentElement !== li) li.append(entry.lane);
-
-        const isReadPending = info.state === "read" && pendingReadDone.has(threadId);
-        const isSettlePending = info.state === "settle" && pendingBulkSettle.has(threadId);
-        const settleEligible = info.state === "settle" && isThreadSettleEligible(threadId, info);
-        li.toggleAttribute("data-t3x-read-pending", isReadPending);
-        if (isReadPending) li.setAttribute("data-t3x-read-pending", "1");
-        li.toggleAttribute("data-t3x-settle-pending", isSettlePending);
-        if (isSettlePending) li.setAttribute("data-t3x-settle-pending", "1");
 
         const labelText = settleStateLabel(info);
         const countStr = info.state === "needs" ? String(info.n || 1) : "";
-        const sigKey = `${info.state}|${info.workingKind || ""}|${countStr}|${labelText}|${info.reason || ""}|${isReadPending ? 1 : 0}|${isSettlePending ? 1 : 0}|${settleEligible ? 1 : 0}|${info.groupBlocked ? 1 : 0}`;
+        const sigKey = `${info.state}|${info.workingKind || ""}|${countStr}|${labelText}|${info.reason || ""}|${info.replyId || ""}|${info.groupBlocked ? 1 : 0}`;
         if (entry.sig !== sigKey) {
           entry.sig = sigKey;
           entry.pill.className = `t3x-st-pill t3x-st-${info.state}`;
@@ -9649,27 +9409,10 @@
             entry.pill.replaceChildren(D.createTextNode(countStr));
             entry.pill.setAttribute("aria-label", `${labelText}${info.reason ? `: ${info.reason}` : ""}`);
           } else if (info.state === "read") {
-            entry.pill.replaceChildren(makeBookSvg("t3x-ic-book"), makeCheckSvg("t3x-ic-check"), makeUndoSvg("t3x-ic-undo"));
-            entry.pill.setAttribute("aria-pressed", isReadPending ? "true" : "false");
+            entry.pill.replaceChildren(makeBookSvg("t3x-ic-book"), makeCheckSvg("t3x-ic-check"));
+            entry.pill.removeAttribute("aria-pressed");
             entry.pill.removeAttribute("aria-disabled");
-            entry.pill.setAttribute("aria-label", isReadPending
-              ? "Read first: pending done & read (click to undo)"
-              : `Read first: click to mark done & read${info.reason ? ` (${info.reason})` : ""}`);
-          } else if (info.state === "settle") {
-            if (settleEligible) {
-              entry.pill.replaceChildren(makeCheckSvg("t3x-ic-check"), makeUndoSvg("t3x-ic-undo"));
-              entry.pill.setAttribute("aria-pressed", isSettlePending ? "true" : "false");
-              entry.pill.removeAttribute("aria-disabled");
-              entry.pill.setAttribute("aria-label", isSettlePending
-                ? "Safe to settle: settling in 5s (click to undo)"
-                : "Safe to settle: click to settle (5s Undo)");
-            } else {
-              const glyph = makeSettleGlyph(info);
-              entry.pill.replaceChildren(...(glyph ? [glyph] : []));
-              entry.pill.removeAttribute("aria-pressed");
-              entry.pill.setAttribute("aria-disabled", "true");
-              entry.pill.setAttribute("aria-label", `${labelText}${info.reason ? `: ${info.reason}` : ""}`);
-            }
+            entry.pill.setAttribute("aria-label", `Read first: click to mark done & read${info.reason ? ` (${info.reason})` : ""}`);
           } else {
             const glyph = makeSettleGlyph(info);
             entry.pill.replaceChildren(...(glyph ? [glyph] : []));
@@ -11790,8 +11533,8 @@
         sw(addonSettingLabel("chainPill"), "chainPill", toolGates(lastState).handover ? "Shows a badge for threads with a handover record. It never starts a handover." : "needs the handover tool")),
       h("section", {}, h("h3", { text: "Sidebar" }),
         sw(addonSettingLabel("needsYou"), "needsYou", "Shows a red Needs you pill on threads whose latest reply footer lists open items for you."),
-        sw("Thread settle states", "settleStates", "Shows Read first, Don't settle, or Can settle in the bottom lane on open threads, with 1-click Keep / Done reading."),
-        sw("Result status groups", "resultGroups", "Splits open threads into collapsible Needs input, Don't settle, Read first, and Safe to settle groups (like Working and Snoozed). Replaces Older than 2 days while on."),
+        sw("Thread settle states", "settleStates", "Shows Read first and Don't settle. Keep a reply open or mark it done."),
+        sw("Result status groups", "resultGroups", "Groups open threads by status. Turn off to use Active and Older instead."),
         sectionOrderControl(),
         sw(addonSettingLabel("compactThreads"), "compactThreads", "Puts the project icon beside the title. Hover for the project and branch."),
         nativeTitles ? h("div", { class: "t3x-note t3x-note-flush", text: "Choose one or two title lines in T3 Settings → Appearance → Sidebar thread rows." })
@@ -13400,9 +13143,28 @@
     }
   });
   every(10e3, () => {
-    if (D.visibilityState === "visible") fetchSettle();
+    if (D.visibilityState === "visible") {
+      const current = isLocalThread() && settleData?.threads?.[route.threadId];
+      fetchSettle(Boolean(current && (current.state === "working" || current.holdKind === "awaiting-reply")));
+    } else if (Date.now() - lastViewReport >= 60e3) fetchSettle();
   });
-  listen(W, "focus", () => { fetchBurn(); fetchNeeds(); fetchSettle(); fetchThreadTimes(); checkCancel("focus"); fetchState().then(() => {checkWake(); checkSeen();}); });
+  cleanups.push(closeReadingView);
+  listen(W, "pagehide", closeReadingView);
+  listen(W, "pageshow", () => {
+    if (viewClosed) { viewClosed = false; enteredAt = Date.now(); fetchSettle(true); }
+  });
+  // Only report transitions, not individual keystrokes. Allow T3 to flush its draft store.
+  listen(D, "input", e => {
+    const editor = e.target?.closest?.('[data-testid="composer-editor"]');
+    if (!editor || !isLocalThread()) return;
+    const hasText = Boolean(editor.textContent?.trim());
+    if (hasText === composerHasText) return;
+    composerHasText = hasText;
+    if (hasText) fetchSettle(true);
+    else later(750, () => fetchSettle(true));
+  }, true);
+  listen(W, "storage", e => { if (e.key === "t3code:composer-drafts:v1") fetchSettle(); });
+  listen(W, "focus", () => { enteredAt = Date.now(); fetchBurn(); fetchNeeds(); fetchSettle(); fetchThreadTimes(); checkCancel("focus"); fetchState().then(() => {checkWake(); checkSeen();}); });
   listen(W, "blur", () => checkCancel("focus"));
   listen(D, "visibilitychange", () => { checkCancel("focus"); if (D.visibilityState === "visible") checkWake(); });
   // A pair begun while fonts were loading can never be read; start again once they finish.
@@ -13541,13 +13303,9 @@
     if (settleTipEl) { settleTipEl.remove(); settleTipEl = null; }
     settleTipOwner = null;
     settleTipShowTimer = 0;
-    pendingReadDone.clear();
-    pendingBulkSettle.clear();
-    pendingBatchTimer = 0;
-    pendingBatchTick = 0;
-    pendingBatchDeadline = 0;
+    savingReadHolds.clear();
     pendingErrTimer = 0;
-    if (pendingBatchToast) { pendingBatchToast.remove(); pendingBatchToast = null; }
+    if (readErrorToast) { readErrorToast.remove(); readErrorToast = null; }
     if (typeof clearNeedsRow === "function") for (const [li, entry] of [...needsNodes.entries()]) clearNeedsRow(li, entry);
     else needsNodes.clear();
     if (typeof clearSettleRow === "function") for (const [li, entry] of [...settleNodes.entries()]) clearSettleRow(li, entry);

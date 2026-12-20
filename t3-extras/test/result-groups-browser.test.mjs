@@ -1,10 +1,10 @@
 // Sidebar Result Status Groups & Reorderable Sections headless Chrome test:
-// - Splits active threads into collapsible Needs input, Don't settle, Read first, Safe to settle, Other
+// - Splits active threads into collapsible Needs input, Don't settle, Read first, Other
 // - Never moves T3's React-owned <li> nodes (pure CSS Flexbox order)
 // - Live reordering via ✦ Settings ↑ / ↓ buttons (with focus preservation), drag-and-drop, and Reset
 // - Collapse/expand persistence, Shift+click multi-select reveal, Escape restore
 // - Auto-Fit integration (all headers + first rows visible, tinted "N more" <-> "Show fewer" placed cleanly)
-// - 1-click Keep to read moves thread live from Safe to settle -> Read first
+// - 1-click Keep to read protects a reply in Read first
 // - Toggling Result status groups OFF restores Older than 2 days immediately
 // - Native T3 topic group bundle stays unified under highest-urgency result group
 // - WCAG AA contrast >= 4.5:1 across all 6 T3 themes (Stock Dark/Light, Ocean, Ember, Iris, Orange Dusk)
@@ -301,12 +301,12 @@ test("sidebar result status groups: grouping, zero DOM moves, live reordering, c
     r3: { state: "read", reason: "Unread", unread: true, autoSettleAllowed: false, replyId: "rr3" },
     r4: { state: "read", reason: "Unread", unread: true, autoSettleAllowed: false, replyId: "rr4" },
     r5: { state: "read", reason: "Unread", unread: true, autoSettleAllowed: false, replyId: "rr5" },
-    s1: { state: "settle", reason: "Safe to settle", unread: false, autoSettleAllowed: true, replyId: "rs1" },
-    s2: { state: "settle", reason: "Safe to settle", unread: false, autoSettleAllowed: true, replyId: "rs2" },
-    s3: { state: "settle", reason: "Safe to settle", unread: false, autoSettleAllowed: true, replyId: "rs3" },
-    s4: { state: "settle", reason: "Safe to settle", unread: false, autoSettleAllowed: true, replyId: "rs4" },
-    s5: { state: "settle", reason: "Safe to settle", unread: false, autoSettleAllowed: true, replyId: "rs5" },
-    s6: { state: "settle", reason: "Safe to settle", unread: false, autoSettleAllowed: true, replyId: "rs6" },
+    s1: { state: "read", reason: "Opened", unread: false, autoSettleAllowed: true, replyId: "rs1" },
+    s2: { state: "read", reason: "Opened", unread: false, autoSettleAllowed: true, replyId: "rs2" },
+    s3: { state: "read", reason: "Opened", unread: false, autoSettleAllowed: true, replyId: "rs3" },
+    s4: { state: "read", reason: "Opened", unread: false, autoSettleAllowed: true, replyId: "rs4" },
+    s5: { state: "read", reason: "Opened", unread: false, autoSettleAllowed: true, replyId: "rs5" },
+    s6: { state: "read", reason: "Opened", unread: false, autoSettleAllowed: true, replyId: "rs6" },
     o1: { state: "none", reason: null, unread: false, autoSettleAllowed: false, replyId: null },
     "g-read": { state: "read", reason: "Read companion", unread: false, autoSettleAllowed: false, replyId: "rgr" },
     "g-needs": { state: "needs", n: 1, topics: ["1. Pick art"], more: 0, reason: "1. Pick art", unread: false, autoSettleAllowed: false, replyId: "rgn" },
@@ -412,8 +412,7 @@ test("sidebar result status groups: grouping, zero DOM moves, live reordering, c
       "HDR:needs-input:2", "ROW:n1", "ROW:n2",
       "HDR:dont-settle:1", "ROW:h1",
       "HDR:working", "ROW:w1", "ROW:w2",
-      "HDR:read-first:1", "ROW:r1",
-      "HDR:safe-to-settle:2", "ROW:s1", "ROW:s2",
+      "HDR:read-first:3", "ROW:s1", "ROW:r1", "ROW:s2",
       "HDR:other:1", "ROW:o1",
       "HDR:snoozed",
       "HDR:settled",
@@ -437,7 +436,7 @@ test("sidebar result status groups: grouping, zero DOM moves, live reordering, c
     await frames();
     assert.equal((await snap()).vis.some((x) => x.tag === "ROW:n1"), true, "Clicking header expands Needs input again");
 
-    // 3. Open ✦ Settings -> Sidebar: reorder Working to the very top via ↑ buttons, move Snoozed above Safe to settle, drag Read first above Working, then Reset!
+    // 3. Open ✦ Settings -> Sidebar: reorder Working to the very top via ↑ buttons, drag Read first above Working, then Reset!
     await ev(`window.__T3X_PICK_TEST__.openPanel(document.getElementById("anchor")); document.querySelector(".t3x-more").open = true; 1`);
     await frames();
     // Move Working up twice (index 2 -> 1 -> 0)
@@ -449,7 +448,7 @@ test("sidebar result status groups: grouping, zero DOM moves, live reordering, c
     assert.equal(await ev(`document.activeElement?.getAttribute("data-focus")`), "sec-down-working", "focus switches cleanly to ↓ when hitting top");
     const sMoved = await snap();
     const hdrOrderMoved = sMoved.vis.filter((x) => x.tag.startsWith("HDR:")).map((x) => x.tag.split(":")[1]);
-    assert.deepEqual(hdrOrderMoved, ["working", "needs-input", "dont-settle", "read-first", "safe-to-settle", "other", "snoozed", "settled"]);
+    assert.deepEqual(hdrOrderMoved, ["working", "needs-input", "dont-settle", "read-first", "other", "snoozed", "settled"]);
     // Pinned STILL sits above Working!
     assert.ok(sMoved.vis.find((x) => x.tag === "ROW:p1").top < sMoved.vis.find((x) => x.tag === "HDR:working").top, "Pinned remains fixed at top");
 
@@ -465,24 +464,21 @@ test("sidebar result status groups: grouping, zero DOM moves, live reordering, c
     })()`);
     await frames();
     const hdrOrderDragged = (await snap()).vis.filter((x) => x.tag.startsWith("HDR:")).map((x) => x.tag.split(":")[1]);
-    assert.deepEqual(hdrOrderDragged, ["read-first", "working", "needs-input", "dont-settle", "safe-to-settle", "other", "snoozed", "settled"]);
+    assert.deepEqual(hdrOrderDragged, ["read-first", "working", "needs-input", "dont-settle", "other", "snoozed", "settled"]);
 
     // Click Reset button in Section order
     await ev(`document.querySelector('[data-focus="sec-order-reset"]').click(); 1`);
     await frames();
     const hdrOrderReset = (await snap()).vis.filter((x) => x.tag.startsWith("HDR:")).map((x) => x.tag.split(":")[1]);
-    assert.deepEqual(hdrOrderReset, ["needs-input", "dont-settle", "working", "read-first", "safe-to-settle", "other", "snoozed", "settled"]);
+    assert.deepEqual(hdrOrderReset, ["needs-input", "dont-settle", "working", "read-first", "other", "snoozed", "settled"]);
 
-    // 4. Hover s1 glyph -> click Keep to read inside interactive tooltip -> moves s1 live from Safe to settle -> Read first!
-    await ev(`document.querySelector('li[data-thread-item="env:s1"] .t3x-st-pill').dispatchEvent(new MouseEvent('mouseenter', { bubbles: false })); 1`);
-    await new Promise((r) => setTimeout(r, 40));
+    // Keep protects the same reply without moving it to another shelf.
+    await ev(`document.querySelector('li[data-thread-item="env:s1"] .t3x-st-pill').dispatchEvent(new MouseEvent('mouseenter')); 1`);
+    await new Promise(r => setTimeout(r, 570));
     await ev(`document.querySelector('.t3x-needs-tip .t3x-st-act').click(); 1`);
-    await new Promise((r) => setTimeout(r, 150));
-    await frames();
-    const sAfterKeep = await snap();
-    assert.ok(sAfterKeep.vis.some((x) => x.tag === "HDR:read-first:2"), "Read first count increments live to 2");
-    assert.ok(sAfterKeep.vis.some((x) => x.tag === "HDR:safe-to-settle:1"), "Safe to settle count drops live to 1");
-    assert.equal(await ev(`document.querySelector('li[data-thread-item="env:s1"]').getAttribute("data-t3x-rg")`), "read-first");
+    await new Promise(r => setTimeout(r, 150));
+    assert.equal(settleThreads.s1.holdMode, "keep");
+    assert.ok((await snap()).vis.some(x => x.tag === "HDR:read-first:3"));
 
     // 5. Toggling Result status groups OFF restores Older than 2 days cleanly; toggling back ON pauses Older again!
     await ev(`document.querySelector('[data-focus="sw-resultGroups"]').click(); 1`);
@@ -501,7 +497,7 @@ test("sidebar result status groups: grouping, zero DOM moves, live reordering, c
     await frames();
     const fitCheck = await ev(`(() => {
       const vp = document.getElementById("vp").getBoundingClientRect();
-      const hdrs = ["needs-input", "dont-settle", "read-first", "safe-to-settle"].map((id) => {
+      const hdrs = ["needs-input", "dont-settle", "read-first"].map((id) => {
         const el = document.querySelector('[data-t3x="rg-hdr-' + id + '"]');
         const r = el.getBoundingClientRect();
         return { id, inView: r.top >= vp.top - 1 && r.bottom <= vp.bottom + 1, top: r.top };
@@ -552,7 +548,7 @@ test("sidebar result status groups: grouping, zero DOM moves, live reordering, c
           x.fillStyle = col; x.fillRect(0, 0, 1, 1);
           return [...x.getImageData(0, 0, 1, 1).data.slice(0, 3)];
         };
-        return ["needs-input", "dont-settle", "read-first", "safe-to-settle", "other"].map((id) => {
+        return ["needs-input", "dont-settle", "read-first", "other"].map((id) => {
           const btn = document.querySelector('[data-t3x-rg-toggle="' + id + '"]');
           const cs = getComputedStyle(btn);
           const bg = rgb(${JSON.stringify(th.sidebar)}, cs.backgroundColor);
