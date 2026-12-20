@@ -53,6 +53,57 @@ test("parseReplyFooter parses legacy 3-column markdown tables and ignores fenced
   assert.equal(parseReplyFooter(legacyNoHr).verdict, "red");
 });
 
+test("historical verdicts use the same departure, exact reply and hold checks as Done", () => {
+  const historical = [
+    "- **Status:** `🟢 Safe to settle`\n- **Needs you:** none",
+    "Status: Safe to settle — Complete",
+    "Status: Wrapped up",
+    "Status: 🟢 Wrapped up",
+    '| <span itemprop="settle-yes">All set</span> | | |',
+    "Status: 🟢 Safe to settle — no open items",
+    "| Safe to settle | | |\n|---|---|---|",
+    '| <span itemprop="settle-yes">🟢 Wrapped up</span> | | |\n|---|---|---|',
+    "Status: 🟢 Done",
+  ];
+  const facts = { lastMsgRole: "assistant", lastReplyId: "latest", lastReplyAtMs: 1000 };
+  for (const body of historical) {
+    const footer = parseReplyFooter("Answer.\n\n---\n" + body);
+    assert.equal(footer.verdict, "green", body);
+    const left = { ...facts, footer, leftReplyId: "latest" };
+    assert.equal(classifyThreadState(left).autoSettleAllowed, true, body);
+    assert.equal(classifyThreadState(left).state, "read", body);
+    for (const block of [{ leftReplyId: "older" }, { hasDraft: true }, { activeView: true }, { pinned: true }]) {
+      assert.equal(classifyThreadState({ ...left, ...block }).autoSettleAllowed, false, body);
+    }
+    assert.equal(classifyThreadState(left, { replyId: "latest", mode: "keep" }).autoSettleAllowed, false);
+  }
+  const ask = parseReplyFooter("Answer.\n\n---\nStatus: 🟢 Safe to settle\nNeeds you: 1. Choose a date");
+  assert.equal(classifyThreadState({ ...facts, footer: ask, leftReplyId: "latest" }).state, "needs");
+  assert.equal(parseReplyFooter('| <span itemprop="settle-yes">🟢 Safe to settle</span> | | |').verdict, "green");
+});
+
+test("negative and speculative references never authorize settlement", () => {
+  for (const status of ["Not safe to settle", "Not yet safe to settle", "Is it safe to settle?",
+    "It may be safe to settle", "Safe to settle?", "Safe to settle once approved", "Done — but not safe to settle", "Not wrapped up", "📖 Read first — safe to settle later",
+    'Safe to settle — if approved', 'Safe to settle: no', 'Safe to settle — not yet',
+    '<span itemprop="settle-yes">Safe to settle once approved</span>',
+    '<span itemprop="settle-yes">Not safe to settle</span>']) {
+    const footer = parseReplyFooter("Answer.\n\n---\nStatus: " + status + "\nNeeds you: none");
+    assert.notEqual(footer.verdict, "green", status);
+    assert.equal(classifyThreadState({ footer, lastMsgRole: "assistant", lastReplyId: "r", leftReplyId: "r" }).autoSettleAllowed, false, status);
+  }
+});
+
+test("old table markup cannot hide an ask or outweigh a newer reply section", () => {
+  const marker = '<span itemprop="settle-yes">🟢 Safe to settle</span>';
+  const header = "| " + marker + " | **Needs you:** 1. Check | |";
+  assert.equal(parseReplyFooter(header).needsCount, 1);
+  assert.equal(parseReplyFooter("Answer.\n\n---\n" + header + "\n|---|---|---|").needsCount, 1);
+  assert.equal(parseReplyFooter(header + "\n\n---\nStill checking.").verdict, null);
+  assert.equal(parseReplyFooter("| Notes | " + marker + " | |").verdict, null);
+  assert.equal(parseReplyFooter('| <span itemprop="settle-yes">Not safe to settle</span> | | |').verdict, "red");
+});
+
 test("classifyThreadState guarantees zero false positives and enforces unread + glance-proof protections", () => {
   const tReply = 1_700_000_000_000;
   const baseFacts = {
@@ -79,7 +130,7 @@ test("classifyThreadState guarantees zero false positives and enforces unread + 
   assert.equal(unreadGreen.unread, true);
   assert.equal(unreadGreen.autoSettleAllowed, false);
 
-  // 2. Opened after reply + green footer -> Can settle & auto-settle allowed!
+  // 2. Opening a finished reply alone does not confirm departure.
   const openedGreen = classifyThreadState({ ...baseFacts, lastHumanVisitAtMs: tReply + 15_000 }, null);
   assert.equal(openedGreen.state, "read");
   assert.equal(openedGreen.unread, false);
@@ -142,7 +193,7 @@ test("classifyThreadState guarantees zero false positives and enforces unread + 
   assert.equal(rescued.state, "read");
   assert.equal(rescued.autoSettleAllowed, false);
 
-  // 8. Pinned green opened thread shows Can settle, but autoSettleAllowed is strictly false!
+  // 8. Pinned threads stay open.
   const pinnedGreen = classifyThreadState(
     { ...baseFacts, pinned: true, lastHumanVisitAtMs: tReply + 20_000 },
     null,
@@ -201,7 +252,7 @@ test("classifyThreadState guarantees zero false positives and enforces unread + 
   assert.equal(failed.state, "hold");
   assert.equal(failed.autoSettleAllowed, false);
 
-  // 12. Finished movie companions/podcasts go straight to Can settle (even unread or flagged read-first),
+  // 12. Finished movie companions/podcasts can settle without a visit (even unread or flagged read-first),
   //     while still honoring Needs you, red/failed/running holds, and explicit Keep to read!
   const finishedMovieUnread = classifyThreadState({ ...baseFacts, movieCompanionFinish: true }, null);
   assert.equal(finishedMovieUnread.state, "none");

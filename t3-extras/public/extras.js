@@ -8767,8 +8767,9 @@
       const ths = el.querySelectorAll("thead th");
       if (ths.length < 3) return false;
       const h0 = ths[0];
-      if (h0.matches('[itemprop~="settle-yes"], [itemprop~="settle-no"]') || h0.querySelector('[itemprop~="settle-yes"], [itemprop~="settle-no"]')) return true;
-      return /^(?:[^\p{L}\p{N}]*\s*)?(?:Done|Safe to settle|Don['’]t settle yet)[.!]?$/iu.test((h0.textContent || "").trim());
+      const verdict = '[itemprop~="settle-yes"], [itemprop~="settle-no"], [itemprop~="settle-read"]';
+      if (h0.matches(verdict) || h0.querySelector(verdict)) return true;
+      return /^(?:[^\p{L}\p{N}]*\s*)?(?:Done|Safe to settle|Not (?:yet )?safe to settle|Don['’]t settle yet|(?:Not )?Wrapped up|Read first|Settle (?:after|but) reading)[.!]?$/iu.test((h0.textContent || "").trim());
     };
     const FOOTER_TABLE_CAND = ".chat-markdown > hr:last-of-type + .chat-markdown-table-container";
     const findFooterCards = (root) => {

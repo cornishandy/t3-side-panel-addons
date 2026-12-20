@@ -1137,12 +1137,12 @@ function extractTopic(cell) {
   return head;
 }
 
-const VERDICT_PLAIN_RE = /^(?:[^\p{L}\p{N}]*\s*)?(?:Done|Safe to settle|Don['’]t settle yet)[.!]?$/iu;
+const VERDICT_PLAIN_RE = /^(?:[^\p{L}\p{N}]*\s*)?(?:Done|Safe to settle|Not (?:yet )?safe to settle|Don['’]t settle yet|(?:Not )?Wrapped up|Read first|Settle (?:after|but) reading)[.!]?$/iu;
 
 function isVerdictHeader(headerCells) {
   if (!headerCells || headerCells.length < 3) return false;
   const h0 = headerCells[0];
-  return /itemprop\s*=\s*["'][^"']*\bsettle-(?:yes|no)\b/i.test(h0)
+  return /itemprop\s*=\s*["'][^"']*\bsettle-(?:yes|no|read)\b/i.test(h0)
     || VERDICT_PLAIN_RE.test(stripInlineMarkup(h0));
 }
 
@@ -1209,7 +1209,7 @@ function parseTableItemsFromLines(lines, startIdx) {
  */
 const CM_HTML_BLOCK_OPEN = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:\s|\/?>|$)/i;
 const CM_RAW_HTML_OPEN = /^ {0,3}<(pre|script|style|textarea)(?:[\s>]|$)/i;
-const FOOTER_PRECHECK_RE = /settle-(?:yes|no|read)|safe[^|\n]{0,16}settle|don['’]t[^|\n]{0,16}settle|read\s+first|needs\s+you\s*:/i;
+const FOOTER_PRECHECK_RE = /\bdone\b|\bwrapped\s+up\b|settle\s+(?:after|but)\s+read|settle-(?:yes|no|read)|safe[^|\n]{0,16}settle|don['’]t[^|\n]{0,16}settle|read\s+first|needs\s+you\s*:/i;
 
 function isAnySepRow(cells) {
   return Boolean(cells && cells.length >= 1 && cells.every((c) => /^:?-{1,}:?$/.test(c.trim())));

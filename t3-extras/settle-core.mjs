@@ -135,7 +135,9 @@ function classifyStatusText(raw) {
     || /🔴/.test(s)
     || /\bdon['’]?t\s+settle(?:\s+yet)?\b/i.test(plain)
     || /\bdo\s+not\s+settle\b/i.test(plain)
-    || /\bnot\s+wrapped\s+up\b/i.test(plain)
+    || /\b(?:not(?:\s+(?:yet|quite))?|isn['’]?t|never|no longer)\s+(?:(?:safe|ready) to settle|wrapped up|done)\b/i.test(plain)
+    || /\bunsafe to settle\b|\b(?:can['’]?t|cannot|shouldn['’]?t|should not|must not) settle\b/i.test(plain)
+    || /^(?:🟢\s*)?safe to settle\s*[—–·:(-]\s*no(?:[.!)]|$)/i.test(plain)
   ) {
     const m = /(?:don['’]?t\s+settle(?:\s+yet)?|do\s+not\s+settle|not\s+wrapped\s+up)\s*(?:[—–:]|\s-\s)\s*(.+)$/i.exec(plain);
     return { verdict: "red", reason: m ? cleanShort(m[1]) : null };
@@ -149,14 +151,16 @@ function classifyStatusText(raw) {
     const m = /(?:read\s+first|settle\s+(?:but|after)\s+reading)\s*(?:[—–:]|\s-\s)\s*(.+)$/i.exec(plain);
     return { verdict: "read", reason: m ? cleanShort(m[1]) : null };
   }
-  if (
-    /itemprop\s*=\s*["'][^"']*\bsettle-yes\b/i.test(s)
-    || /^(?:🟢\s*)?done[.!]?$/i.test(plain)
-    || /\bsafe\s+to\s+settle\b/i.test(plain)
-    || /^wrapped\s+up[.!]?$/i.test(plain)
-  ) {
-    const m = /(?:safe\s+to\s+settle|wrapped\s+up)\s*(?:[—–:]|\s-\s)\s*(.+)$/i.exec(plain);
-    return { verdict: "green", reason: m ? cleanShort(m[1]) : null };
+  // Historical green text is a complete verdict. Mentions, questions and
+  // contingent instructions must never become permission to settle on leave.
+  const legacy = /^(?:🟢\s*)?safe to settle(?:[.!]?|(?:\s*[—–·:]|\s+-\s+)\s*(.+)|\s*\(([^()]+)\)[.!]?)$/i.exec(plain);
+  const note = (legacy?.[1] || legacy?.[2] || "").trim();
+  const conditional = /^(?:if|when|once|unless|after|until|pending|wait(?:ing)?|hold|maybe|perhaps|probably|likely|possibly|almost|nearly|still|except|but|however|not|nope|false|never|needs?)\b/i;
+  const affirmative = /^(?:🟢\s*)?(?:done|wrapped up)[.!]?$/i.test(plain);
+  const tagged = /<[\w:-]+\s+[^>]*\bitemprop\s*=\s*["'][^"']*\bsettle-yes\b/i.test(s)
+    && /^(?:🟢\s*)?(?:all set|all done)[.!]?$/i.test(plain);
+  if (affirmative || tagged || (legacy && !plain.includes("?") && !conditional.test(note))) {
+    return { verdict: "green", reason: cleanShort(note) };
   }
   return { verdict: null, reason: null };
 }
@@ -238,6 +242,13 @@ export function parseLeanFooterLines(lines, startIdx) {
   };
 }
 
+function inlineNeeds(header) {
+  return header.slice(1).flatMap(cell => {
+    const match = /^needs you\s*:\s*(.+)$/i.exec(stripInlineMarkup(cell));
+    return match ? splitNeedsList(match[1]) : [];
+  });
+}
+
 function parseTableFooterLines(lines, startIdx) {
   if (startIdx + 1 >= lines.length) return null;
   const header = splitTableRow(lines[startIdx]);
@@ -247,7 +258,7 @@ function parseTableFooterLines(lines, startIdx) {
   if (!st.verdict) return null;
   const col2Reason = cleanShort(header[1]);
 
-  const items = [];
+  const items = inlineNeeds(header);
   let inNeeds = false;
   for (let i = startIdx + 2; i < lines.length; i++) {
     const line = lines[i].trim();
@@ -309,9 +320,12 @@ function parseLegacyItempropTail(lines) {
   for (let i = tail.length - 1; i >= 0; i--) {
     const line = tail[i].trim();
     if (line.startsWith("|") && /itemprop\s*=\s*["'][^"']*\bsettle-(?:yes|no|read)\b/i.test(line)) {
-      const st = classifyStatusText(line);
-      if (!st.verdict) continue;
-      const items = [];
+      const header = splitTableRow(line) ?? [line.slice(1).trim()];
+      const cell = header[0];
+      if (!/itemprop\s*=\s*["'][^"']*\bsettle-(?:yes|no|read)\b/i.test(cell)) continue;
+      const st = classifyStatusText(cell);
+      if (!st.verdict) return null;
+      const items = inlineNeeds(header);
       let inNeeds = false;
       for (let k = i + 1; k < tail.length; k++) {
         const rowLine = tail[k].trim();
@@ -355,7 +369,7 @@ export function parseReplyFooter(text) {
       if (parsed) return parsed;
     }
   }
-  return parseLegacyItempropTail(lines) || empty;
+  return parseLegacyItempropTail(lines.slice(lastHr + 1)) || empty;
 }
 
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype", "toString", "valueOf"]);

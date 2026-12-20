@@ -105,6 +105,22 @@ test("Rule 8 core: joint occupancy, distinct drafts, run clash, pending/unfinish
   assert.deepEqual(mark(p110), [0, 0, "W"]);
 });
 
+test("cached misses from the old verdict filter are invalidated once", t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-verdict-cache-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const persistFile = path.join(tmp, "needs-state.json");
+  for (const parserVersion of [3, 4]) {
+    fs.writeFileSync(persistFile, JSON.stringify({ parserVersion, lastSeq: 42, cleanFps: { old: "fingerprint" } }));
+    const svc = createNeeds({ persistFile });
+    try {
+      assert.equal(svc._persisted().lastSeq, 42);
+      assert.equal(svc._persisted().cleanFps.old, parserVersion === 3 ? undefined : "fingerprint");
+    } finally {
+      svc.dispose();
+    }
+  }
+});
+
 test("parseNeedsFooter: strict column-1 label, continuations, --: separator, ignores <sub> & non-Needs bold rows", () => {
   // Standard 2-item footer with --: alignment separator
   const r2 = parseNeedsFooter(FOOTER_ITEMS(2));
@@ -1555,6 +1571,22 @@ test("Astra R5 gate regressions (B1 cross-stream foreign resolve, B2 deferred st
       db.prepare("INSERT INTO orchestration_events VALUES (?,?,?,?,?,?,?,?)").run(20, "thread", "A", 2, "run.updated", ts(20), "c20", JSON.stringify({ id: "r", status: "completed" }));
       return { dbPath, db };
     };
+
+    // The SQLite prefilter must pass plain and historical verdicts to the Needs you parser.
+    for (const [i, title] of ["🟢 Done", "Safe to settle", "Wrapped up", "Not wrapped up", "📖 Read first"].entries()) {
+      const footers = [
+        "Status: " + title + "\nNeeds you: 1. Pick a date",
+        "| " + title + " | | |\n|---|---|---|\n| Needs you | 1. Pick a date | |",
+      ];
+      for (const [j, footer] of footers.entries()) {
+        const text = "Answer.\n\n---\n" + footer;
+        const { dbPath, db } = mkBase(`verdict-${i}-${j}`);
+        db.prepare("UPDATE orchestration_v2_projection_messages SET payload_json = ? WHERE message_id = 'm'").run(JSON.stringify({ text }));
+        db.prepare("UPDATE orchestration_events SET payload_json = ? WHERE sequence = 12").run(JSON.stringify({ id: "m", role: "assistant", text }));
+        db.close();
+        assert.equal(scanDatabase({ file: dbPath }).updates.A?.n, 1, title);
+      }
+    }
 
     // ---- R5 B1, R6 B1, R6 S1 & R7 B1: cold scan catches cross-stream resolves (with unrelated OR null command_id) outside startup window ----
     for (const [label, ak, streamId, cid] of [

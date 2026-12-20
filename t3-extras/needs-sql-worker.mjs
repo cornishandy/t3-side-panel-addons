@@ -538,12 +538,13 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
       ORDER BY created_at ASC, message_id ASC
     `);
     // Blocker 2 & R10 B5 fix: page ALL assistant messages in adaptive indexed chunks using a lossless SQL
-    // footer pre-filter (table `|` OR lean-footer `status`/`needs you` + `settle`/`read first`/`\u`) so huge
+    // footer pre-filter (table or lean footer with a current or historical verdict) so huge
     // non-footer reply histories never copy megabytes into V8 and always stay strictly within tight poll deadlines.
     const stmtAsstMsgsChunk = db.prepare(`
       SELECT m.message_id, m.thread_id, m.run_id, m.node_id, m.role, m.created_at, m.updated_at,
              CASE WHEN (m.payload_json LIKE '%|%' OR m.payload_json LIKE '%\\u007c%' OR m.payload_json LIKE '%needs you%' OR m.payload_json LIKE '%status%')
-                       AND (m.payload_json LIKE '%settle%' OR m.payload_json LIKE '%read first%' OR m.payload_json LIKE '%\\u%')
+                       AND (m.payload_json LIKE '%settle%' OR m.payload_json LIKE '%read first%'
+                            OR m.payload_json LIKE '%done%' OR m.payload_json LIKE '%wrapped%' OR m.payload_json LIKE '%\\u%')
                   THEN json_extract(m.payload_json, '$.text')
                   ELSE NULL END AS text
       FROM (

@@ -829,15 +829,21 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       let plainVerdictScrolled = 0;
       const mdWrap = document.querySelector('[data-message-id="msg-late-99"] .chat-markdown');
       const mainRows = [...(mdWrap?.querySelectorAll('tbody tr') || [])];
-      const verdictSpan = mdWrap?.querySelector('thead [itemprop]');
-      const origVerdictProp = verdictSpan?.getAttribute('itemprop');
-      verdictSpan?.removeAttribute('itemprop');
-      if (mainRows[0]) mainRows[0].scrollIntoView = () => { plainVerdictScrolled++; };
-      cardLi.querySelector('[data-t3x="needs"]').click();
-      for (let i = 0; i < 40; i++) {
-        if (plainVerdictScrolled >= 1) break;
-        await new Promise(r => setTimeout(r, 25));
+      const verdictSpan = mdWrap.querySelector('thead [itemprop]');
+      const origVerdictProp = verdictSpan.getAttribute('itemprop');
+      const origVerdictText = verdictSpan.textContent;
+      verdictSpan.removeAttribute('itemprop');
+      mainRows[0].scrollIntoView = () => { plainVerdictScrolled++; };
+      for (const label of [origVerdictText, "🟢 Done", "🟢 Safe to settle", "🟢 Wrapped up"]) {
+        const beforeScroll = plainVerdictScrolled;
+        verdictSpan.textContent = label;
+        cardLi.querySelector('[data-t3x="needs"]').click();
+        for (let i = 0; i < 40 && plainVerdictScrolled === beforeScroll; i++) {
+          await new Promise(r => setTimeout(r, 25));
+        }
+        if (plainVerdictScrolled !== beforeScroll + 1) throw Error("Missing or duplicate scroll for " + label);
       }
+      verdictSpan.textContent = origVerdictText;
       if (verdictSpan && origVerdictProp) verdictSpan.setAttribute('itemprop', origVerdictProp);
 
       const origCells = mainRows.map((tr) => tr.cells?.[0]?.textContent || '');
@@ -886,7 +892,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
     assert.deepEqual(lateScroll.compactScroll, { forwarded: 1, scrolled: true }, "R4 B4b: marked compact row forwards click once and reaches its reply");
     assert.deepEqual(lateScroll.reusedRemoteRes.filter((x) => x.scrolled), [], "R5 B6a: reused <li> turned remote cancels scroll on click, Enter, and Space");
     assert.equal(lateScroll.mountedRowClicks, 1, "R5 B6b: pill forwards click to replacement mounted row button");
-    assert.equal(lateScroll.plainVerdictScrolled, 1, "R9 B6: plain verdict footer without itemprop still scrolls its Needs you row");
+    assert.equal(lateScroll.plainVerdictScrolled, 4, "R9 B6: plain verdict footer without itemprop still scrolls its Needs you row");
     assert.equal(lateScroll.earlierDetailsScrolled, 0, "R7 B2: earlier disclosure in reply body must NOT steal scroll from footer fold");
     assert.equal(lateScroll.nestedDetailsScrolled, 0, "R11 B4: nested example <details> inside footer fold must NOT steal scroll");
     assert.equal(lateScroll.detailsScrolled, 1, "R6 B3 & R7 B2: clicking pill scrolls details-only Needs you row inside open footer <details>");
