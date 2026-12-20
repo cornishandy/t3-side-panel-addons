@@ -249,6 +249,7 @@ const PAGE = `<!doctype html><html class="dark"><head><meta charset="utf-8">
   .gap-2\\.5 { gap: 10px; } .px-2\\.5 { padding-inline: 10px; } .ps-9 { padding-inline-start: 36px; }
   .text-sm { font-size: 14px; line-height: 20px; } .text-xs { font-size: 12px; } .font-medium { font-weight: 500; }
   .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .line-clamp-2 { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .tabular-nums { font-variant-numeric: tabular-nums; }
   .opacity-40 { opacity: .4; } .grayscale { filter: grayscale(1); }
   .group\\/sidebar-row:hover .group-hover-restore { opacity: 1; filter: none; }
@@ -587,7 +588,7 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
       }
     });
 
-    await t.test('one-row titles visible numeric & model suffixes match resting settled title and yield on hover/focus/active/multi-select', async () => {
+    await t.test('legacy one-row numeric and model suffixes match settled titles and yield on hover/focus/active/multi-select', async () => {
       for (const themeKey of ['stockLight', 'stockDark']) {
         await setTheme(themeKey);
         await ev(`(() => {
@@ -940,6 +941,36 @@ test('snoozed nightcaps & settled checkmarks: switches, geometry, 5-theme AA, 40
       assert.equal(totalChecks, 40, 'must complete all 40 theme x state real-pixel halo checks');
       await ev(`document.documentElement.setAttribute('data-t3x-tight', ''); 1`);
       await setTheme('stockDark');
+    });
+
+    await t.test('native settled titles drop legacy copies and respect both line choices after a redraw', async () => {
+      // Legacy slim rows also have .truncate. Only a native layout should take over.
+      assert.equal(await ev(`!!document.querySelector('#sd-sfx-num [data-t3x="sfx"]')`), true);
+      for (const wrap of [true, false]) {
+        await ev(`(() => {
+          const title = document.querySelector('#sd-sfx-num span.text-start');
+          const replacement = title.cloneNode(true);
+          replacement.classList.toggle('truncate', ${!wrap});
+          replacement.classList.toggle('line-clamp-2', ${wrap});
+          title.replaceWith(replacement);
+          return 1;
+        })()`);
+        await frames();
+        const actual = await ev(`(() => {
+          const title = document.querySelector('#sd-sfx-num span.text-start');
+          const style = getComputedStyle(title);
+          return {
+            lines: Math.round(title.offsetHeight / parseFloat(style.lineHeight)),
+            text: title.textContent,
+            legacy: !!document.querySelector('html[data-t3x-onerow], html[data-t3x-title-lines], [data-t3x="sfx"]'),
+          };
+        })()`);
+        assert.deepEqual(actual, {
+          lines: wrap ? 2 : 1,
+          text: 'A deliberately long settled sidebar thread title (23)',
+          legacy: false,
+        });
+      }
     });
 
     await t.test('panel switches are independent, sync across windows via storage event, reset cleanly, and teardown strips attributes', async () => {
