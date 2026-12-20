@@ -491,6 +491,7 @@ export function classifyThreadState(facts, hold = null) {
   const exactReplyMatch = Boolean(hold?.replyId && lastReplyId && hold.replyId === lastReplyId);
   const activeHoldMode = exactReplyMatch ? hold.mode : null;
   if (f.protectedWork) return { ...base, state: "hold", reason: "Still waiting on work" };
+  if (pinned) return { ...base, state: "hold", unread, reason: "Pinned" };
   if (f.hasDraft || f.activeElsewhere) {
     return { ...base, state: "read", unread, reason: f.hasDraft ? "Unsent draft" : "Still open" };
   }
@@ -506,14 +507,11 @@ export function classifyThreadState(facts, hold = null) {
     };
   }
 
-  // Missing/unparseable footer: fail-closed unless Andy explicitly marked THIS exact reply Done reading!
-  // Require a non-empty exact replyId match so a stale or replyId-less hold can never dismiss future replies.
-  const footerlessDone = Boolean(activeHoldMode === "done" && exactReplyMatch);
-  if (!footer.verdict && !footerlessDone) {
-    if (unread) {
-      return { ...base, state: "read", unread: true, reason: "Not opened since latest reply" };
-    }
-    return { ...base, state: "hold", holdKind: "no-verdict", reason: "No settle verdict in reply" };
+  // A visit changes unread metadata, never the verdict. A missing verdict
+  // always requires an explicit decision on this reply, even after a visit.
+  if (!footer.verdict && activeHoldMode !== "done") {
+    return { ...base, state: lastReplyId ? "read" : "hold", unread,
+      holdKind: "no-verdict", reason: "No settle verdict in reply" };
   }
 
   // Finished movie companions/podcasts deliver to the published site/feed, so they are settle-able
@@ -524,34 +522,12 @@ export function classifyThreadState(facts, hold = null) {
     && (footer.verdict === "green" || footer.verdict === "read")
   );
 
-  // If Andy explicitly clicked "Done reading" on this exact reply, or a movie companion finished, skip the read-first gate.
   if (activeHoldMode !== "done" && !companionSettleReady) {
-    if (unread) {
-      return {
-        ...base,
-        state: "read",
-        unread: true,
-        onLeave: footer.verdict === "green" && !pinned && !settledOverride,
-        reason: footer.verdict === "read"
-          ? (footer.reason || "Unread takeaway — read first")
-          : "Not opened since latest reply",
-      };
-    }
     if (footer.verdict === "read") {
-      return {
-        ...base,
-        state: "read",
-        unread: false,
-        reason: footer.reason || "Agent flagged: read before settling",
-      };
+      return { ...base, state: "read", unread, reason: footer.reason || "Read before settling" };
     }
     if (settledOverride === "active") {
-      return {
-        ...base,
-        state: "read",
-        unread: false,
-        reason: "Unsettled by you — stays until done",
-      };
+      return { ...base, state: "read", unread, reason: "Unsettled by you — stays until done" };
     }
   }
 
@@ -561,16 +537,20 @@ export function classifyThreadState(facts, hold = null) {
   const manualDoneReady = clear && activeHoldMode === "done" && f.explicitDone === true;
   const autoSettleAllowed = clear && !settledOverride && !f.activeView &&
     (leftRead || activeHoldMode === "done" || companionSettleReady);
-  const onLeave = clear && !settledOverride && activeHoldMode !== "done";
+  const onLeave = clear && !settledOverride && !companionSettleReady && activeHoldMode !== "done";
+  // Permission to settle is not confirmation. Keep the row and its retry
+  // control in place until T3 actually removes it from the open list.
+  const reading = !f.isSubagent && (!companionSettleReady || activeHoldMode === "done");
   return {
     ...base,
-    state: pinned ? "hold" : f.activeView || settledOverride || (onLeave && !autoSettleAllowed) ? "read" : "none",
-    unread: false,
+    state: reading ? "read" : "none",
+    unread: reading && activeHoldMode !== "done" && unread,
     holdMode: activeHoldMode,
     autoSettleAllowed,
     manualDoneReady,
     onLeave,
-    reason: pinned ? "Pinned" : settledOverride ? "Reopened by you" : onLeave ? "Finished" : "Done reading",
+    reason: activeHoldMode === "done" ? "Marked read. Still open."
+      : unread && reading ? "Not opened since latest reply" : "Finished",
   };
 }
 

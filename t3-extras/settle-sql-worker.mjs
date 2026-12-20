@@ -31,7 +31,7 @@ function isHousekeeping(p) {
 export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
   const db = new DatabaseSync(`file:${statev2}?mode=ro`, { readOnly: true, timeout: 1500 });
   try {
-    db.exec("PRAGMA query_only = ON");
+    db.exec("PRAGMA query_only = ON; BEGIN");
     const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
     for (const req of [
       "orchestration_v2_projection_threads",
@@ -56,12 +56,14 @@ export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
     const threadCols = new Set(db.prepare("PRAGMA table_info(orchestration_v2_projection_threads)").all().map((c) => c.name));
     const projSel = threadCols.has("project_id") ? "project_id" : "NULL AS project_id";
 
+    // Match T3's active-shell expression index. Invalid JSON still reaches
+    // the fail-closed check below, including on builds without the index.
     const threadRows = db.prepare(`
       SELECT thread_id, ${projSel}, updated_at, created_at, payload_json
       FROM orchestration_v2_projection_threads
       WHERE deleted_at IS NULL
         AND archived_at IS NULL
-        AND (NOT json_valid(payload_json) OR json_extract(payload_json, '$.settledAt') IS NULL)
+        AND (CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledAt') END) IS NULL
         AND (
           NOT json_valid(payload_json)
           OR json_extract(payload_json, '$.group.id') IS NOT NULL
@@ -116,11 +118,21 @@ export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
         AND r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
         AND r.requested_at > ?
     `);
+    // Looking for a visit across the entire history of each unopened thread
+    // can exhaust the worker budget. Older evidence is optional. Unknown
+    // stays unread and requires the full dwell time on a confirmed departure.
     const stmtLastVisit = db.prepare(`
       SELECT occurred_at, json_extract(payload_json, '$.opens.openedAt') AS opened_at
       FROM orchestration_events
       WHERE aggregate_kind = 'thread'
         AND stream_id = ?
+        AND sequence >= (
+          SELECT MIN(sequence) FROM (
+            SELECT sequence FROM orchestration_events
+            WHERE aggregate_kind = 'thread' AND stream_id = ?
+            ORDER BY sequence DESC LIMIT 32
+          )
+        )
         AND event_type = 'thread.visit-recorded'
       ORDER BY sequence DESC
       LIMIT 1
@@ -180,7 +192,7 @@ export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
       const activeChildRun = activeChildCount > 0;
 
       // Real human visit timestamp (from thread.visit-recorded, NEVER polluted by thread.settled!)
-      const vis = stmtLastVisit.get(tid);
+      const vis = stmtLastVisit.get(tid, tid);
       const openedAtMs = typeof vis?.opened_at === "number" && Number.isFinite(vis.opened_at) ? vis.opened_at : null;
       const occurredAtMs = isoMs(vis?.occurred_at);
       const lastHumanVisitAtMs = openedAtMs ?? occurredAtMs ?? null;

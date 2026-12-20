@@ -273,6 +273,6 @@ test("Reading controls: Keep to read, immediate Done, Needs you precedence, 3-th
     try { chrome.kill("SIGKILL"); } catch {}
     server.closeAllConnections?.();
     server.close();
-    fs.rmSync(profile, { recursive: true, force: true });
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
   }
 });

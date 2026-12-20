@@ -229,7 +229,9 @@ export function createSettle(opts = {}) {
       }
     });
     const failAll = (code) => {
-      if (worker === w) worker = null;
+      // A timed-out worker may exit after the next scan has started.
+      if (worker !== w) return;
+      worker = null;
       for (const cb of waiting.values()) cb({ ok: false, error: code });
       waiting.clear();
     };
@@ -290,11 +292,12 @@ export function createSettle(opts = {}) {
     if (!f || f.lastMsgRole !== "assistant" || !replyId || f.lastReplyId !== replyId
         || !["keep", "done"].includes(action)) return { ok: false, error: "changed" };
     const row = threads[tid];
-    if (row?.state !== "read" && !(action === "keep" && row?.state === "none" &&
-        (row.holdMode === "done" || departed.get(tid) === replyId)))
-      return {ok:false,error:"changed"};
-    if (action === "done" && (pendingDone.has(tid) || row.holdAt !== (input.expectedAt ?? 0)))
-      return {ok:false,error:"changed"};
+    if (row?.state !== "read" || row.isSubagent) return {ok:false,error:"deferred"};
+    if (action === "done" && pendingDone.has(tid)) return {ok:false,error:"busy"};
+    // A lost response or missed native click can leave this exact Done on
+    // disk. Retrying it must still run every guard. Never override a new Keep.
+    if (action === "done" && row.holdAt !== (input.expectedAt ?? 0) && row.holdMode !== "done")
+      return {ok:false,error:"superseded"};
     if (action === "done" && [...views].some(([id,v]) => v.drafts.includes(tid) || (id !== tab && v.active === tid)))
       return {ok: false, error:"draft"};
     const prior = holds[tid];

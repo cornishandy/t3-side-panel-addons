@@ -91,7 +91,7 @@ test("classifyThreadState guarantees zero false positives and enforces unread + 
   assert.equal(openedGreen.autoSettleAllowed, false, "a visit is not proof of leaving after reading");
   const left = classifyThreadState({...baseFacts,leftReplyId:"msg-1"});
   assert.equal(left.autoSettleAllowed,true);
-  assert.equal(left.state,"none");
+  assert.equal(left.state,"read");
   assert.equal(classifyThreadState({...baseFacts,leftReplyId:"old"}).autoSettleAllowed,false);
 
   // 3. Glance-proof protection: Read first stays protected EVEN AFTER Andy clicks into it!
@@ -113,7 +113,7 @@ test("classifyThreadState guarantees zero false positives and enforces unread + 
   assert.equal(keptGreen.holdMode, "keep");
   assert.equal(keptGreen.autoSettleAllowed, false);
 
-  // 5. Explicit "Done reading" on THIS reply clears Read first -> Can settle!
+  // 5. Explicit "Done reading" on THIS reply permits settlement but stays visible until T3 settles.
   const doneRead = classifyThreadState(
     {
       ...baseFacts,
@@ -122,7 +122,7 @@ test("classifyThreadState guarantees zero false positives and enforces unread + 
     },
     { mode: "done", replyId: "msg-1", at: tReply + 30_000 },
   );
-  assert.equal(doneRead.state, "none");
+  assert.equal(doneRead.state, "read");
   assert.equal(doneRead.autoSettleAllowed, true);
 
   // 6. Newer reply invalidates old Done/Keep hold!
@@ -280,7 +280,7 @@ test("applyGroupSettleGate blocks auto-settling any member of a T3 thread group 
   };
   const prelimMixed = Object.fromEntries(Object.entries(factsMixed).map(([k, f]) => [k, classifyThreadState(f, null)]));
   const gatedMixed = applyGroupSettleGate(prelimMixed, factsMixed);
-  assert.equal(gatedMixed.t1.state, "none");
+  assert.equal(gatedMixed.t1.state, "read");
   assert.equal(gatedMixed.t1.autoSettleAllowed, false, "ready sub-thread blocked while sibling isn't settle-able");
   assert.equal(gatedMixed.t1.groupBlocked, true);
   assert.equal(gatedMixed.t2.state, "read");
@@ -336,19 +336,19 @@ test("footer-less replies honor exact-replyId Done & Keep holds and reject stale
   // Unread footer-less with no hold -> Read first
   assert.equal(classifyThreadState(footerless, null).state, "read");
 
-  // Exact matching replyId Done hold -> transitions cleanly to Safe to settle!
+  // Exact matching replyId Done hold -> eligible until T3 confirms settlement.
   const doneExact = classifyThreadState(footerless, { mode: "done", replyId: "reply-1", at: tReply + 5_000 });
-  assert.equal(doneExact.state, "none");
+  assert.equal(doneExact.state, "read");
   assert.equal(doneExact.unread, false);
   assert.equal(doneExact.holdMode, "done");
   assert.equal(doneExact.autoSettleAllowed, true);
 
-  // Opened footer-less with exact matching Done hold -> also Safe to settle (not hold!)
+  // Opened footer-less with exact matching Done hold -> also eligible for an explicit retry.
   const doneOpened = classifyThreadState(
     { ...footerless, lastHumanVisitAtMs: tReply + 10_000 },
     { mode: "done", replyId: "reply-1", at: tReply + 12_000 },
   );
-  assert.equal(doneOpened.state, "none");
+  assert.equal(doneOpened.state, "read");
   assert.equal(doneOpened.autoSettleAllowed, true);
 
   // Stale replyId (newer reply arrived) -> fails closed back to Read first!
@@ -421,6 +421,8 @@ test("KEEP_OPEN_RE matches explicit keep-open commands without false-positiving 
   for (const no of [
     "if any thread in a group is working, put it in the working category, don't you think? instead of don't settle.",
     "ugh, why did this thread land in don't settle?",
+    "why is this thread marked don't settle",
+    "Why was it labelled “Don’t settle yet”?",
     "move it out of don't settle",
     "don't settle category should be amber",
     "keep open threads visible at the top",
@@ -537,4 +539,128 @@ test("leaving one reply cannot clear a skimmed peer, supersede Keep or silence n
     api.dispose();
     rmSync(dir,{recursive:true,force:true});
   }
+});
+
+test("a visit alone never moves a reply or authorizes settlement", () => {
+  const base = {lastMsgRole:"assistant", lastReplyId:"m", lastReplyAtMs:1000, latestRunStatus:"completed"};
+  for (const verdict of ["green", "read", null]) {
+    for (const mode of [null, "keep", "done"]) {
+      const hold = mode && {mode, replyId:"m", at:8000};
+      for (const activeView of [false, true]) for (const lastHumanVisitAtMs of [null, 5000]) {
+        const facts = {...base, footer:{verdict}, activeView, lastHumanVisitAtMs};
+        const r = classifyThreadState(facts, hold);
+        assert.equal(r.state, "read");
+        assert.equal(r.manualDoneReady, false);
+        assert.equal(r.autoSettleAllowed, mode === "done" && !activeView);
+        assert.equal(Boolean(r.onLeave), !mode && verdict === "green");
+        assert.equal(classifyThreadState({...facts, settled:true}, hold).state, "none");
+        assert.equal(classifyThreadState({...facts, pinned:true}, hold).state, "hold");
+        assert.equal(classifyThreadState({...facts, footer:{verdict:"red"}}, hold).state, "hold");
+        assert.equal(classifyThreadState({...facts, activeRun:true}, hold).state, "working");
+        assert.equal(classifyThreadState({...facts, pendingRequestCount:1}, hold).state, "needs");
+        if (!mode && verdict) {
+          const delivered = classifyThreadState({...facts, movieCompanionFinish:true});
+          assert.equal(delivered.state, "none");
+          assert.equal(delivered.autoSettleAllowed, !activeView);
+        }
+      }
+    }
+  }
+});
+
+test("saved Done remains retryable off-view after restart and never outranks a newer Keep or reply", async () => {
+  const {createSettle} = await import("../settle.mjs");
+  const {mkdtempSync, rmSync, writeFileSync} = await import("node:fs");
+  const {tmpdir} = await import("node:os");
+  const dir = mkdtempSync(tmpdir()+"/saved-done-");
+  const holdsFile = dir + "/holds.json";
+  const fact = {lastMsgRole:"assistant", lastReplyId:"reply", lastReplyAtMs:1000,
+    lastHumanVisitAtMs:5000, latestRunStatus:"completed", footer:{verdict:"green"}};
+  const source = `import {parentPort} from "node:worker_threads";
+    parentPort.on("message",({id})=>parentPort.postMessage({ok:true,id,facts:{saved:${JSON.stringify(fact)}}}));`;
+  writeFileSync(holdsFile, JSON.stringify({holds:{saved:{mode:"done",replyId:"reply",at:7500}}}));
+  const api=createSettle({statev2:dir, holdsFile, statusFile:dir+"/view.json",
+    workerUrl:new URL("data:text/javascript," + encodeURIComponent(source))});
+  const view=(active,extra={})=>api.updateView(new URLSearchParams({tab:"one",active,...extra}));
+  const input={threadId:"saved",replyId:"reply",action:"done",expectedAt:7500};
+  try {
+    view("elsewhere");
+    assert.ok((await api.fresh()).ok);
+    for (const active of ["elsewhere","saved","elsewhere"]) {
+      view(active);
+      assert.equal(api.snapshot().threads.saved.state,"read");
+    }
+    const retry=api.applyHold(input,"one");
+    assert.equal(retry.thread.manualDoneReady,true);
+    assert.equal(api.applyHold(input,"one").error,"busy");
+    view("elsewhere",{draft:"saved"});
+    assert.equal(api.confirmDone("one","saved",retry.thread.holdAt,{saved:"reply"}),false);
+    api.finishDone("saved",retry.thread.holdAt,false);
+    assert.equal(api.snapshot().threads.saved.holdAt,7500);
+    assert.equal(api.applyHold(input,"one").error,"draft");
+    view("elsewhere");
+    assert.equal(api.applyHold({...input,replyId:"outdated"},"one").error,"changed");
+    const again=api.applyHold({...input,expectedAt:0},"one");
+    assert.ok(again.thread.manualDoneReady);
+    assert.ok(api.confirmDone("one","saved",again.thread.holdAt,{saved:"reply"}));
+    api.finishDone("saved",again.thread.holdAt,true);
+    assert.equal(api.snapshot().threads.saved.manualDoneReady,false);
+    assert.ok(api.applyHold({...input,action:"keep"},"one").ok);
+    assert.equal(api.applyHold(input,"one").error,"superseded");
+    assert.equal(api.snapshot().threads.saved.holdMode,"keep");
+  } finally {api.dispose();rmSync(dir,{recursive:true,force:true});}
+});
+
+test("bounded history treats missing visits as unread and keeps old instructions and active work", async () => {
+  const {scanSettleFacts} = await import("../settle-sql-worker.mjs");
+  const {DatabaseSync} = await import("node:sqlite");
+  const {mkdtempSync, rmSync} = await import("node:fs");
+  const {tmpdir} = await import("node:os");
+  const dir=mkdtempSync(tmpdir()+"/reading-scan-"), statev2=dir+"/fixture.sqlite";
+  const db=new DatabaseSync(statev2);
+  try {
+    db.exec(`
+      CREATE TABLE orchestration_v2_projection_threads(thread_id, updated_at, created_at, payload_json, archived_at, deleted_at);
+      CREATE TABLE orchestration_v2_projection_messages(thread_id, message_id, role, created_at, payload_json, streaming);
+      CREATE TABLE orchestration_v2_projection_runs(thread_id, ordinal, status, requested_at);
+      CREATE TABLE orchestration_v2_projection_runtime_requests(thread_id, status);
+      CREATE TABLE orchestration_events(sequence INTEGER PRIMARY KEY, aggregate_kind, stream_id, event_type, occurred_at, payload_json);
+      CREATE INDEX streams ON orchestration_events(aggregate_kind, stream_id, sequence);
+      INSERT INTO orchestration_v2_projection_threads VALUES ('a',1,1,'{}',null,null), ('b',1,1,'{}',null,null),
+        ('settled',1,1,'{"settledAt":"today"}',null,null);
+      INSERT INTO orchestration_v2_projection_messages VALUES ('a','early','user','2026-01-01','{"text":"keep this thread open"}',0);
+      INSERT INTO orchestration_events VALUES (1,'thread','a','thread.visit-recorded',null,'{"opens":{"openedAt":100}}');
+      WITH RECURSIVE n(i) AS (VALUES (2) UNION ALL SELECT i+1 FROM n WHERE i<1000)
+        INSERT INTO orchestration_events SELECT i,'thread','a','message.updated',null,'{}' FROM n;
+      INSERT INTO orchestration_events VALUES (1001,'thread','b','thread.visit-recorded',null,'{"opens":{"openedAt":200}}');
+      INSERT INTO orchestration_v2_projection_runs VALUES ('b',1,'running','2026-01-01');
+    `);
+    const msg=db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES ('a',?,'assistant','2026-01-02','{}',0)");
+    for(let i=0;i<32;i++)msg.run("m"+i);
+    const {ok,facts}=scanSettleFacts({statev2});
+    assert.ok(ok);
+    assert.equal(facts.a.lastHumanVisitAtMs,null);
+    assert.equal(facts.a.keepOpenAsked,true);
+    assert.equal(facts.b.lastHumanVisitAtMs,200);
+    assert.equal(facts.b.activeRun,true);
+    assert.equal(facts.settled,undefined);
+    db.exec("INSERT INTO orchestration_v2_projection_threads VALUES ('broken',1,1,'{',null,null)");
+    assert.equal(scanSettleFacts({statev2}).ok,false);
+  } finally {db.close(); rmSync(dir,{recursive:true,force:true});}
+});
+
+test("confirmations during an older scan share a new scan instead of the old reply", async () => {
+  const {createSettle} = await import("../settle.mjs");
+  const source = `import {parentPort} from "node:worker_threads";
+    let n=0;
+    parentPort.on("message",({id})=>{
+      const fact={lastMsgRole:"assistant",lastReplyId:"reply-"+(++n),footer:{verdict:"green"}};
+      parentPort.postMessage({ok:true,id,facts:{item:fact}});
+    });`;
+  const api=createSettle({statev2:import.meta.filename,
+    workerUrl:new URL("data:text/javascript," + encodeURIComponent(source))});
+  try {
+    const replies=await Promise.all([api.tick(),api.fresh(),api.fresh()]);
+    assert.deepEqual(replies.map(s=>s.threads.item.replyId),["reply-1","reply-2","reply-2"]);
+  } finally { api.dispose(); }
 });

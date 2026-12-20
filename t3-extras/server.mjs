@@ -133,7 +133,6 @@ setInterval(() => {
 // ---------- Sidebar reading status: loaded when settle.mjs sits beside this file ----------
 const SETTLE_EVERY_MS = Number(process.env.T3X_SETTLE_EVERY_MS || 10_000);
 let settleAskedAt = 0;
-let settleFreshAt = 0;
 
 // Only the installed local service can request a guarded action. A fixture
 // server on another port/home must never connect to the user's T3 session.
@@ -872,11 +871,13 @@ export function handler(req, res) {
   if (p === "/settle") {
     const first = settleAskedAt === 0;
     settleAskedAt = Date.now();
-    const fresh = url.searchParams.get("fresh") === "1" && settleAskedAt - settleFreshAt >= 1000;
-    if (fresh) settleFreshAt = settleAskedAt;
+    const fresh = url.searchParams.get("fresh") === "1";
     return loadSettle().then(async api => {
       if (url.searchParams.has("tab")) api?.updateView(url.searchParams);
-      if (first || fresh) await settleTick();
+      // Confirmation after a click cannot reuse an earlier scan. fresh()
+      // coalesces concurrent callers behind the current worker transaction.
+      if (fresh && api) return api.fresh();
+      if (first) await settleTick();
       return settleSnapshot();
     }).then(snap => send(res, 200, JSON.stringify(snap), { ...cors, "Content-Type": "application/json" }),
       () => send(res, 503, "unavailable", cors));
@@ -910,30 +911,41 @@ export function handler(req, res) {
       }
       const fresh = await api.fresh();
       const row = fresh.threads?.[tid];
-      if (!fresh.ok || !row || row.replyId !== replyId || row.isSubagent)
-        return answer(400, {ok:false, error:"changed"});
+      if (!fresh.ok) return answer(503, {ok:false, error:"unavailable"});
+      if (!row) return answer(409, {ok:false, error:"missing"});
+      if (row.isSubagent) return answer(409, {ok:false, error:"deferred"});
+      if (row.replyId !== replyId) return answer(409, {ok:false, error:"changed"});
       if (action === "leave" && !api.confirmLeave(q.get("tab"),tid,replyId)) return answer(409, {ok:false,error:"changed"});
       const out = action === "leave" ? {ok:true, thread:api.snapshot().threads[tid]}
         : api.applyHold({threadId:tid,replyId,action,expectedAt:Number(q.get("expectedAt"))}, q.get("tab"));
       if (!out.ok) return answer(400, out);
       if (action === "done") {
-        let accepted = false;
-        try {
-          // If the group is waiting, save only the reading decision.
-          if (out.thread.manualDoneReady) {
-            const replies = await dispatchReadingAction(tid, replyId, action, api.snapshot());
-            if (!replies) return answer(409, {ok:false, error:"deferred"});
-            const needs = await needsTick();
-            await api.fresh();
-            if (!needs?.ok || !api.confirmDone(q.get("tab"),tid,out.thread.holdAt,replies))
-              return answer(409, {ok:false, error:"changed"});
-            out.manual = replies;
+        // Complete the save or rollback before the client can see a result
+        // and retry. A failed check is not evidence of a different reply.
+        const validate = async () => {
+          if (!out.thread.manualDoneReady) return out.thread.groupBlocked ? null : "deferred";
+          const replies = await dispatchReadingAction(tid, replyId, action, api.snapshot());
+          if (!replies) return "deferred";
+          const needs = await needsTick();
+          const checked = await api.fresh();
+          if (!needs?.ok || !checked.ok) return "unavailable";
+          if (!api.confirmDone(q.get("tab"),tid,out.thread.holdAt,replies)) {
+            const current = checked.threads[tid];
+            if (!current) return "missing";
+            if (current.replyId !== replyId) return "changed";
+            return current?.holdMode === "keep" ? "superseded" : "deferred";
           }
-          accepted = out.thread.manualDoneReady || out.thread.groupBlocked;
-          if (!accepted) return answer(409, {ok:false,error:"changed"});
+          out.manual = replies;
+          out.verifiedAt = Date.now();
+          return null;
+        };
+        let error = "unavailable";
+        try {
+          error = await validate();
         } finally {
-          api.finishDone(tid,out.thread.holdAt,accepted);
+          api.finishDone(tid, out.thread.holdAt, !error);
         }
+        if (error) return answer(error === "unavailable" ? 503 : 409, {ok:false, error});
       } else if (action === "leave") {
         if (await dispatchReadingAction(tid, replyId, action, api.snapshot())) {
           await api.fresh();

@@ -780,3 +780,50 @@ test("diag is refused unless it comes from T3, and stores no free text", async (
   assert.match(log, /"cards":"2"/);
   assert.doesNotMatch(log, /Secret/);
 });
+
+test("a failed refresh is unavailable, only a different reply is changed", async () => {
+  // Deliberately missing database on the first request. A fixture server can
+  // never contact the installed event dispatcher, even when the reply matches.
+  const data = path.join(tmp,"reading.sqlite");
+  const fixture = path.join(tmp,"reading");
+  fs.mkdirSync(fixture);
+  fs.cpSync(path.join(install,"public"), path.join(fixture,"public"), {recursive:true});
+  for (const f of ["settle.mjs","settle-core.mjs","settle-sql-worker.mjs","fonts.json","font-about.json"])
+    fs.copyFileSync(path.join(SRC,f), path.join(fixture,f));
+  fs.writeFileSync(path.join(fixture,"needs.mjs"),"export const createNeeds = () => ({tick:async()=>({ok:true,threads:{}})});");
+  const local = await startServer({T3X_DIR:fixture,T3X_STATEV2:data});
+  const request=async (reply,extra="") => {
+    const r=await get("/read-hold?tab=checking&thread=ready&action=done&reply="+reply+extra,
+      {Origin:"t3code://app"},"GET",local.port);
+    return [r.status, JSON.parse(r.body).error];
+  };
+  try {
+    assert.deepEqual(await request("last"),[503,"unavailable"]);
+    const db=new DatabaseSync(data);
+    try {
+      db.exec(`
+        CREATE TABLE orchestration_v2_projection_threads(thread_id, updated_at, created_at, payload_json, archived_at, deleted_at);
+        CREATE TABLE orchestration_v2_projection_messages(thread_id, message_id, role, created_at, payload_json, streaming);
+        CREATE TABLE orchestration_v2_projection_runs(thread_id, ordinal, status, requested_at);
+        CREATE TABLE orchestration_v2_projection_runtime_requests(thread_id, status);
+        CREATE TABLE orchestration_events(sequence INTEGER PRIMARY KEY, aggregate_kind, stream_id, event_type, occurred_at, payload_json);
+        INSERT INTO orchestration_v2_projection_threads VALUES ('ready',1,1,'{}',null,null);
+        INSERT INTO orchestration_v2_projection_messages VALUES ('ready','last','assistant','2026-01-01','{}',0);
+        INSERT INTO orchestration_v2_projection_runs VALUES ('ready',1,'completed','2026-01-01');
+      `);
+    } finally {db.close();}
+    assert.deepEqual(await request("previous"),[409,"changed"]);
+    assert.deepEqual(await request("last","&draft=ready"),[400,"draft"]);
+    assert.deepEqual(await request("last"),[409,"deferred"]);
+    const holds=JSON.parse(fs.readFileSync(path.join(fixture,"read-holds.json"),"utf8"));
+    assert.deepEqual(holds.holds,{},"a failed dispatch rolls back its provisional Done");
+    const fresh=async () => JSON.parse((await get("/settle?fresh=1",
+      {Origin:"t3code://app"},"GET",local.port)).body);
+    assert.equal((await fresh()).threads.ready.replyId,"last");
+    const changed = new DatabaseSync(data);
+    try { changed.exec("DELETE FROM orchestration_v2_projection_threads"); }
+    finally { changed.close(); }
+    assert.equal((await fresh()).threads.ready,undefined,"post-click check cannot reuse pre-click state");
+    assert.deepEqual(await request("last"),[409,"missing"]);
+  } finally {local.child.kill();}
+});

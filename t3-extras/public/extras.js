@@ -9439,11 +9439,17 @@
   // ---------- Reading controls and status indicators ----------
   let settleData = null;
   let settleInflight = null;
+  let settleQueued = null;
+  let readingRevision = 0;
   let lastViewReport = 0;
   let viewClosed = false;
   let settleSeq = 0;
   const settleBaseCache = new WeakMap(); // li -> { key, base, pb, card }
-  const SETTLE_STALE_HOLD_MS = 60e3;
+  // A failed refresh has no authority to move rows or authorize a click.
+  // Keep the last complete map for display until a successful replacement.
+  function markReadingStale() {
+    if (settleData) settleData.ok = false;
+  }
   const SETTLE_SKIP_SHELVES = new Set(["shelf:working", "shelf:snoozed", "shelf:settled"]);
 
   function closeReadingView() {
@@ -9456,9 +9462,15 @@
   function fetchSettle(fresh = false) {
     if (disposed || viewClosed || (!settings.settleStates && !settings.resultGroups)) return;
     if (settleInflight) {
-      if (fresh) settleInflight.then(() => fetchSettle(true));
-      return settleInflight;
+      if (!fresh) return settleInflight;
+      // Navigation bursts need just one follow-up, for the latest route.
+      settleQueued ??= settleInflight.then(() => {
+        settleQueued = null;
+        return fetchSettle(true);
+      });
+      return settleQueued;
     }
+    const revision = readingRevision;
     const q = readingView();
     lastViewReport = Date.now();
     if (fresh) q.set("fresh","1");
@@ -9468,21 +9480,18 @@
     settleInflight = fetch(`${BASE}settle?${q}`, { cache: "no-store", signal: ctrl.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then(guarded("settle", (j) => {
-        if (disposed) return;
-        const now = Date.now();
-        if (j && typeof j === "object" && j.ok !== false && j.threads && typeof j.threads === "object") {
-          settleData = { at: Number.isFinite(j.asOf) ? j.asOf : now, threads: j.threads, ok: true };
+        if (disposed || revision !== readingRevision) return;
+        if (j?.ok === true && j.threads && typeof j.threads === "object" && !Array.isArray(j.threads)) {
+          const at = Number.isFinite(j.asOf) ? j.asOf : Date.now();
+          if (at < (settleData?.at ?? 0)) return;
+          settleData = { at, threads: j.threads, ok: true };
         } else {
-          const asOf = Number.isFinite(j?.asOf) ? j.asOf : (settleData?.at ?? 0);
-          const freshEnough = Boolean(j && j.threads && typeof j.threads === "object" && asOf > 0 && now - asOf <= SETTLE_STALE_HOLD_MS);
-          settleData = freshEnough ? { at: asOf, threads: j.threads, ok: false } : null;
+          markReadingStale();
         }
         render();
+        return settleData;
       }), () => {
-        if (!disposed) {
-          if (!settleData || Date.now() - settleData.at > SETTLE_STALE_HOLD_MS) settleData = null;
-          render();
-        }
+        if (!disposed && revision === readingRevision) markReadingStale();
       })
       .finally(() => {
         clearTimeout(kill);
@@ -9490,6 +9499,22 @@
         settleInflight = null;
       });
     return settleInflight;
+  }
+
+  async function confirmedReadingData() {
+    // A concurrent save invalidates an older response. Retry once rather
+    // than treating a locally edited display map as a verified snapshot.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const revision = readingRevision;
+      const snapshot = await fetchSettle(true);
+      if (revision !== readingRevision) continue;
+      return snapshot?.ok && snapshot === settleData ? snapshot : null;
+    }
+    return null;
+  }
+
+  function changedReadingRoute(token) {
+    return token !== routeToken || JSON.stringify(route) !== JSON.stringify(parseRoute(location.hash));
   }
 
   let settleTipHideTimer = 0;
@@ -9582,24 +9607,26 @@
   function positionReadToast(el) {
     const side = D.querySelector('[data-slot="sidebar-content"], [data-slot="sidebar-inner"]');
     const sr = side?.getBoundingClientRect?.();
-    if (sr && sr.width >= 160) {
+    if (sr && sr.width >= 140) {
       el.style.left = `${Math.max(6, Math.round(sr.left + 8))}px`;
-      el.style.width = `${Math.max(160, Math.round(sr.width - 16))}px`;
+      el.style.width = `${Math.round(sr.width - 16)}px`;
     } else {
       el.style.left = "8px";
       el.style.width = "264px";
     }
   }
 
-  function showReadingError(msg) {
+  function showReadingError(msg) { showReadingNotice(msg, true); }
+
+  function showReadingNotice(msg, error = false) {
     hideReadErrorToast();
-    const el = h("div", { [OWN]: "read-toast", class: "t3x-read-toast", role: "status", "data-t3x-toast-err": "1" },
+    const el = h("div", { [OWN]: "read-toast", class: "t3x-read-toast", role: "status", "data-t3x-toast-err": error ? "1" : "0" },
       h("span", { class: "t3x-read-toast-txt", text: msg }),
     );
     D.body.append(el);
     positionReadToast(el);
     readErrorToast = el;
-    pendingErrTimer = later(3200, () => {
+    pendingErrTimer = later(6000, () => {
       pendingErrTimer = 0;
       if (readErrorToast === el) hideReadErrorToast();
     });
@@ -9620,6 +9647,18 @@
     if (info?.replyId && features.header.node?.querySelector(".t3x-read-hdr")?.dataset.replyId === info.replyId) handleThreadAction(tid, info);
   }
 
+  function setReadingBusy(btn, tid) {
+    const busy = savingReadHolds.get(tid)?.action === "done";
+    if (busy) {
+      btn.setAttribute("aria-busy", "true");
+      btn.setAttribute("aria-disabled", "true");
+      btn.setAttribute("aria-label", "Checking whether this thread can settle");
+    } else {
+      btn.removeAttribute("aria-busy");
+      btn.removeAttribute("aria-disabled");
+    }
+  }
+
   function updateHeaderReadPill(btn) {
     if (!btn) return;
     const tid = settings.settleStates && isLocalThread() ? route.threadId : null;
@@ -9628,7 +9667,7 @@
     let label = "";
     let title = "";
     let icon = null;
-    if (tid && info?.state === "read" && info.replyId) {
+    if (tid && info?.state === "read" && info.replyId && !info.pinned && !info.isSubagent) {
       mode = "read";
       label = "Done & read";
       title = "Finish reading and settle when unblocked";
@@ -9644,6 +9683,7 @@
     btn.setAttribute("data-t3x-hdr-mode", mode);
     btn.setAttribute("aria-label", `${label}: ${title}`);
     btn.title = title;
+    setReadingBusy(btn, tid);
     if (sig(btn, `${mode}|${label}`)) {
       btn.replaceChildren(icon(), h("span", { class: "t3x-read-hdr-lbl", text: label }));
     }
@@ -9680,11 +9720,12 @@
     hideTimeHint();
     hideSettleTip();
     const label = settleStateLabel(info);
-    const guardText = info.onLeave ? "Settles on leaving" : "Stays open";
+    const guardText = info.holdMode === "done" ? "Marked read"
+      : info.onLeave ? "Settles on leaving" : "Stays open";
     const topics = info.state === "needs" && Array.isArray(info.topics) ? info.topics.slice(0, 5) : [];
     const tipGlyph = makeSettleGlyph(info);
     let actBtn = null;
-    if (threadId && info.state === "read" && info.replyId && info.holdMode !== "keep") {
+    if (threadId && info.state === "read" && info.replyId && !info.pinned && !info.isSubagent && info.holdMode !== "keep") {
       actBtn = h("button", {
         type: "button",
         class: "t3x-st-act",
@@ -9730,9 +9771,12 @@
 
   // Only the user's explicit Done gesture may invoke T3's manual action.
   // Validate every group member before the first click.
-  function finishReading(replies, tid, replyId, token, start, prev, accepted) {
-    if (token !== routeToken || Date.now() - start > 10000 || replies[tid] !== replyId ||
-        JSON.stringify(route) !== JSON.stringify(parseRoute(location.hash))) return false;
+  function finishReading(replies, tid, replyId, token, start, prev, accepted, verifiedAt) {
+    // Slow I/O before the final guard does not make that guard stale.
+    // Reject a delayed response, abandoned gesture, or any navigation.
+    const now = Date.now();
+    if (changedReadingRoute(token) || now - start > 30000 || now - (verifiedAt ?? start) > 10000 ||
+        replies[tid] !== replyId) return false;
     const view = readingView();
     if (view.has("unknown") || !settleData?.ok || !accepted?.manualDoneReady || accepted.groupBlocked ||
         accepted.replyId !== replyId || accepted.holdMode !== "done") return false;
@@ -9760,10 +9804,48 @@
     return true;
   }
 
+  function checkNativeSettlement(replies, tid, holdAt, token, request) {
+    // Keep both controls busy across the native click. Most settlements
+    // appear in the first refresh. Allow a slower one time to finish.
+    const clicked = Date.now();
+    const ids = Object.keys(replies);
+    for (const id of ids) savingReadHolds.set(id, request);
+    const release = () => {
+      for (const id of ids) {
+        if (savingReadHolds.get(id) === request) savingReadHolds.delete(id);
+      }
+      if (!disposed) render();
+    };
+    const check = async final => {
+      if (disposed) return;
+      if (savingReadHolds.get(tid) !== request) return release();
+      const snapshot = await confirmedReadingData();
+      if (disposed) return;
+      if (savingReadHolds.get(tid) !== request) return release();
+      const fresh = snapshot && snapshot.at > clicked;
+      const current = snapshot?.threads?.[tid];
+      const stillOpen = ids.some(id => savingReadHolds.get(id) === request &&
+        snapshot?.threads?.[id]?.replyId === replies[id]);
+      if (fresh && !stillOpen) return release();
+      if (!final) return later(Math.max(0, clicked + 1800 - Date.now()), () => check(true));
+      release();
+      if (changedReadingRoute(token)) return;
+      if (!fresh) return showReadingError("Couldn't confirm settlement. Check the thread before retrying.");
+      if (current && (current.holdAt !== holdAt || current.holdMode !== "done")) return;
+      showReadingError("Marked read, but still open. Try Done again.");
+    };
+    later(350, () => check(false));
+  }
+
   async function applyReadHold(threadId, action, replyId) {
     if (disposed || !threadId || !replyId) return;
     const pending = savingReadHolds.get(threadId);
-    if (pending && (action !== "keep" || pending.action === "keep")) return;
+    const afterLeave = action === "done" && pending?.action === "leave";
+    if (pending && !afterLeave && (action !== "keep" || pending.action === "keep")) {
+      if (action === "done" && pending.action === "keep") showReadingError("Saving Keep to read. Try Done after it saves.");
+      return;
+    }
+    if (action !== "leave") hideReadErrorToast();
     if (action === "done") {
       const editor = route.threadId === threadId && D.querySelector('[data-testid="composer-editor"]');
       if (editor?.textContent?.trim() || hasUnsentDraft(lastState?.localEnvironmentId, threadId)) {
@@ -9772,29 +9854,50 @@
       }
     }
     hideSettleTip();
-    const prev = settleData?.threads?.[threadId] ? { ...settleData.threads[threadId] } : null;
-    if (action === "keep" && prev) {
-      settleData.threads[threadId] = {
-        ...prev,
-        state: "read",
-        holdMode: "keep",
-        autoSettleAllowed: false,
-        reason: "Protected by you — stays until done",
-      };
-      render();
-    }
+    let prev = settleData?.threads?.[threadId] ? { ...settleData.threads[threadId] } : null;
+    // Only a confirmed save can label a reply as protected. This also
+    // leaves Keep available for retry during a failed or stale refresh.
     const start = Date.now(), token = routeToken;
-    const qs = readingView();
-    qs.set("thread",threadId);
-    qs.set("action",action);
-    if (replyId) qs.set("reply", replyId);
-    if (action === "done") qs.set("expectedAt", String(prev?.holdAt || 0));
     const request = {action};
     savingReadHolds.set(threadId,request);
+    if (action === "done") render();
     let result;
     try {
-      const r = await fetch(`${BASE}read-hold?${qs}`, { cache: "no-store", keepalive: true });
-      if (r.ok || r.status === 409) result = await r.json();
+      // A click can arrive just as a departure is being checked. Take
+      // ownership now, then check the reply again after that request ends.
+      if (afterLeave && pending.post) await pending.post.catch(() => {});
+      if (disposed || savingReadHolds.get(threadId) !== request) return;
+      if (afterLeave || !settleData?.ok) {
+        const snapshot = await confirmedReadingData();
+        const current = snapshot?.threads?.[threadId];
+        if (disposed || savingReadHolds.get(threadId) !== request) return;
+        // A protective Keep follows this reply across navigation and a
+        // missed Done receipt. A Done may never bypass a more recent Keep.
+        const moved = action !== "keep" && changedReadingRoute(token);
+        const superseded = action === "done" && current?.replyId === replyId &&
+          current.holdAt !== prev?.holdAt && current.holdMode !== "done";
+        if (!snapshot || moved || superseded || current?.replyId !== replyId || current?.state !== "read") {
+          savingReadHolds.delete(threadId);
+          render();
+          if (afterLeave && snapshot && !current) return; // Already settled.
+          if (action !== "leave") showReadingError(!snapshot
+            ? "Couldn't check this thread. Try again in a moment."
+            : moved ? "Switched threads before saving. Try Done again."
+            : superseded ? "Reading status changed. Check Keep to read before trying again."
+            : "Check the latest reply before trying again.");
+          return;
+        }
+        prev = { ...current };
+      }
+      const qs = readingView();
+      qs.set("thread",threadId);
+      qs.set("action",action);
+      if (replyId) qs.set("reply", replyId);
+      if (action === "done") qs.set("expectedAt", String(prev?.holdAt || 0));
+      request.post = fetch(`${BASE}read-hold?${qs}`, { cache: "no-store", keepalive: true });
+      const r = await request.post;
+      const body = await r.json();
+      result = r.ok ? body : { error: body?.error };
     } catch {
       // Handle network errors and rejected saves identically below.
     }
@@ -9802,27 +9905,65 @@
     savingReadHolds.delete(threadId);
     if (disposed) return;
     const live = settleData?.threads?.[threadId];
-    if (!live || (replyId && live.replyId && live.replyId !== replyId)) return;
+    if (!live || live.replyId !== replyId) {
+      render();
+      if (live && action !== "leave") showReadingError("Thread changed. Check the latest reply.");
+      return;
+    }
     if (result?.ok && result.thread) {
       const anchor = action === "done" ? captureSidebarScrollAnchor(threadId) : null;
       if (action === "done" && result.manual) {
-        if (!finishReading(result.manual,threadId,replyId,token,start,prev,result.thread)) {
+        const sent = finishReading(result.manual,threadId,replyId,token,start,prev,result.thread,result.verifiedAt);
+        if (!sent) {
+          // A saved Done still belongs to this reply. Preserve any newer
+          // Keep/needs state and refresh before offering another attempt.
+          if (live.holdAt === prev?.holdAt && live.state === "read") {
+            live.holdAt = result.thread.holdAt;
+            live.holdMode = result.thread.holdMode;
+          }
+          render();
+          if (changedReadingRoute(token)) {
+            // Never click across navigation. The exact saved decision can
+            // still finish through T3's existing guarded background check.
+            const snapshot = await confirmedReadingData();
+            if (disposed || savingReadHolds.has(threadId)) return;
+            const saved = snapshot?.threads?.[threadId];
+            if (!snapshot) return showReadingError("Marked read. Couldn't confirm settlement.");
+            if (!saved || saved.replyId !== replyId || saved.holdAt !== result.thread.holdAt) return;
+            if (saved.holdMode === "done" && saved.autoSettleAllowed) {
+              return showReadingNotice("Marked read. Waiting for automatic settlement.");
+            }
+            if (saved.holdMode === "done" && saved.groupBlocked) {
+              return showReadingNotice("Marked read. Other threads in this group are still open.");
+            }
+          } else {
+            fetchSettle(true);
+          }
           showReadingError("Still open. Check the thread and try Done again.");
-          fetchSettle(true);
           return;
         }
-        later(1100, () => fetchSettle(true));
+        checkNativeSettlement(result.manual, threadId, result.thread.holdAt, token, request);
       }
+      readingRevision++;
       settleData.threads[threadId] = result.thread;
       render();
+      if (action === "done" && result.thread.groupBlocked) {
+        showReadingNotice("Marked read. Other threads in this group are still open.");
+      }
       restoreSidebarScrollAnchor(anchor);
     } else {
-      if (action === "keep" && prev) settleData.threads[threadId] = prev;
       render();
       if (action !== "leave") {
-        showReadingError(result?.error === "deferred" ? "Still open. Try Done again when the thread is ready."
-          : result?.error === "changed" ? "Thread changed. Check the latest reply."
-          : "Couldn't save reading status");
+        switch (result?.error) {
+          case "draft": showReadingError("Check for a draft or another window with this thread open."); break;
+          case "changed": showReadingError("Thread changed. Check the latest reply."); break;
+          case "superseded": showReadingError("Reading status changed. Check Keep to read before trying again."); break;
+          case "missing": showReadingError("This thread is no longer in the open list."); break;
+          case "deferred": showReadingError("Still open. Try Done again when the thread is ready."); break;
+          case "busy":
+          case "unavailable": showReadingError("Couldn't check this thread. Try again in a moment."); break;
+          default: showReadingError("Couldn't save reading status");
+        }
       }
       fetchSettle(true);
     }
@@ -9901,7 +10042,7 @@
           continue;
         }
 
-        const wantsButton = info.state === "read" && Boolean(info.replyId);
+        const wantsButton = info.state === "read" && Boolean(info.replyId) && !info.pinned && !info.isSubagent;
         let entry = settleNodes.get(li);
         if (!entry || !entry.lane || entry.isButton !== wantsButton) {
           if (entry?.lane) {
@@ -9941,7 +10082,7 @@
             hideSettleTip();
             const cur = settleNodes.get(li);
             const curInfo = cur && settleData?.threads?.[cur.threadId];
-            if (curInfo?.state === "read" && curInfo.replyId && curInfo.replyId === cur.replyId) {
+            if (cur?.isButton && curInfo?.state === "read" && curInfo.replyId && curInfo.replyId === cur.replyId) {
               handleThreadAction(cur.threadId, curInfo);
               return;
             }
@@ -9972,7 +10113,8 @@
         const labelText = settleStateLabel(info);
         const countStr = info.state === "needs" ? String(info.n || 1) : "";
         const sigKey = `${info.state}|${info.workingKind || ""}|${countStr}|${labelText}|${info.reason || ""}|${info.replyId || ""}|${info.groupBlocked ? 1 : 0}`;
-        if (entry.sig !== sigKey) {
+        const busy = savingReadHolds.get(threadId)?.action === "done";
+        if (entry.sig !== sigKey || entry.pill.hasAttribute("aria-busy") !== busy) {
           entry.sig = sigKey;
           entry.pill.className = `t3x-st-pill t3x-st-${info.state}`;
           if (info.state === "needs") {
@@ -9981,8 +10123,10 @@
           } else if (info.state === "read") {
             entry.pill.replaceChildren(makeBookSvg("t3x-ic-book"), makeCheckSvg("t3x-ic-check"));
             entry.pill.removeAttribute("aria-pressed");
-            entry.pill.removeAttribute("aria-disabled");
-            entry.pill.setAttribute("aria-label", `Read first: click to mark done & read${info.reason ? ` (${info.reason})` : ""}`);
+            entry.pill.setAttribute("aria-label", wantsButton
+              ? `Read first: click to mark done & read${info.reason ? ` (${info.reason})` : ""}`
+              : labelText);
+            setReadingBusy(entry.pill, threadId);
           } else {
             const glyph = makeSettleGlyph(info);
             entry.pill.replaceChildren(...(glyph ? [glyph] : []));
