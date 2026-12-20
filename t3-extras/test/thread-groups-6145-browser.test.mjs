@@ -322,12 +322,120 @@ test("Nightly 6145 thread groups work cleanly across Result Groups, D1 indicator
     assert.equal(fitRes.g2Mem, true, "Auto-Fit folds settled group 2 member atomically with header");
     assert.equal(fitRes.g1Hdr, fitRes.g1M1, "Auto-Fit never orphans group 1 header from member 1");
     assert.equal(fitRes.g1M1, fitRes.g1M2, "Auto-Fit never splits group 1 members apart");
+
+    // The same header can now supply an authoritative live outline. Use a
+    // mixed remote/local ID and leave the hidden Needs you signal in place.
+    const grouped = await ev(`(async () => {
+      const header = document.querySelector('button[data-sidebar-row="group:active:ga-col"]');
+      const li = header.parentElement;
+      const list = document.getElementById("list");
+      const vp = document.getElementById("vp");
+      vp.style.height = "1600px";
+      const calls = [];
+      const group = { id: "ga-col", name: "Mix" };
+      const member = (id, fields) => ({ environmentId: "env", id, group, title: id, runtime: null, ...fields });
+      const outline = {
+        id: header.dataset.sidebarRow, section: "active", group, collapsed: true,
+        members: [
+          member("first", { title: "<approval>", hasPendingApprovals: true }),
+          member("first", { environmentId: "other", title: "Failure", latestRun: { status: "failed" } }),
+          member("a-hidden-need"), member("busy", { runtime: { status: "running" } }),
+        ]
+      };
+      // Simulate an unrelated render. Both roots share the current sidebar,
+      // while the host still points to its original, obsolete outline.
+      const stale = { memoizedProps: { outline: { ...outline, members: outline.members.slice() } } };
+      const live = { memoizedProps: { outline }, alternate: stale };
+      stale.alternate = live;
+      const root = { child: live };
+      const other = { child: live, alternate: root };
+      root.alternate = other;
+      root.stateNode = other.stateNode = { current: root };
+      stale.return = root;
+      live.return = other;
+      header.__reactFiber$fixture = stale;
+      const row = list.querySelector('[data-sidebar-row="env:a-plain"]');
+      row.__reactFiber$fixture = { memoizedProps: {
+        thread: { id: "a-plain", environmentId: "env" },
+        onThreadActivate: ref => calls.push(ref),
+      } };
+      const wait = async fn => {
+        for (let i = 0; i < 60 && !fn(); i++) await new Promise(r => setTimeout(r, 35));
+        if (!fn()) throw Error("group controls did not settle");
+      };
+      header.setAttribute("aria-expanded", "false");
+      const names = () => [...li.querySelectorAll(".t3x-gp-name")].map(n => n.textContent);
+      await wait(() => names().length === 2);
+      const result = {
+        total: header.querySelector('[data-t3x="group-total"]').textContent,
+        oldPill: !!header.querySelector('[data-t3x="needs-hdr"]'),
+        names: names(), nested: !!header.querySelector('button'),
+        counts: li.querySelector('.t3x-gp-counts').textContent,
+        overflow: li.querySelector('.t3x-gp-more').innerText.replace(/\\s+/g, ' '),
+      };
+      // Cross the last preview control into the next native sidebar row.
+      const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      header.focus();
+      for (let i = 0; i < 5; i++) key("ArrowDown");
+      result.next = document.activeElement.dataset.sidebarRow;
+      root.stateNode.current = other;
+      const more = li.querySelector(".t3x-gp-more");
+      more.focus();
+      const destination = more.getAttribute("aria-label");
+      for (let i = 0; i < 3; i++) {
+        header.setAttribute("aria-expanded", "false");
+        await new Promise(resolve => setTimeout(resolve, 30));
+        if (document.activeElement !== more || destination !== more.getAttribute("aria-label") ||
+            names().join() !== result.names.join()) throw Error("unstable overflow focus");
+      }
+      const failure = li.querySelectorAll(".t3x-gp-row")[1];
+      failure.focus();
+      failure.click();
+      result.stillClosed = header.getAttribute("aria-expanded") === "false";
+      result.calls = calls;
+      vp.style.width = "156px";
+      result.fits = li.scrollWidth <= li.clientWidth + 1;
+      result.stacked = getComputedStyle(failure).flexDirection;
+      // A stale button must never open a former member.
+      outline.members.splice(1, 1);
+      root.stateNode.current = root;
+      failure.click();
+      await wait(() => !failure.isConnected);
+      result.focusReturned = document.activeElement === header;
+      outline.members.push(member("another", { hasPendingUserInput: true }));
+      header.setAttribute("aria-expanded", "false");
+      await wait(() => li.querySelector(".t3x-gp-more"));
+      header.onclick = () => {
+        outline.collapsed = false;
+        header.setAttribute("aria-expanded", "true");
+        for (const member of outline.members) {
+          const child = document.createElement("li");
+          child.dataset.threadItem = member.environmentId + ":" + member.id;
+          const target = document.createElement("button");
+          target.dataset.sidebarParent = outline.id;
+          target.dataset.sidebarRow = child.dataset.threadItem;
+          child.append(target);
+          li.after(child);
+        }
+      };
+      li.querySelector(".t3x-gp-more").click();
+      await wait(() => document.activeElement?.dataset.sidebarParent === outline.id);
+      result.focused = document.activeElement.dataset.sidebarRow;
+      result.duplicate = !!li.querySelector('[data-t3x="group-preview"]');
+      return result;
+    })()`);
+    assert.deepEqual(grouped, {
+      next: "shelf:working", total: "4", oldPill: false, names: ["<approval>", "Failure"], nested: false,
+      counts: "1 working", overflow: "+1 more 1 request", stillClosed: true,
+      calls: [{ environmentId: "other", threadId: "first" }], fits: true, stacked: "column",
+      focusReturned: true, focused: "env:a-hidden-need", duplicate: false,
+    });
   } finally {
     clearTimeout(timer);
     try { ws?.close(); } catch {}
     try { chrome.kill("SIGKILL"); } catch {}
     server.closeAllConnections?.();
     server.close();
-    fs.rmSync(profile, { recursive: true, force: true });
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
   }
 });
