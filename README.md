@@ -5,7 +5,7 @@
 Personal customizations for the sidebar (side panel) of **T3 Code (Nightly)** on macOS. Two parts, kept together because each needs the other:
 
 - **[`t3-extras/`](t3-extras/README.md)** — the add-ons themselves, behind a **✦** button in the sidebar's bottom row: usage meters for each AI lab (Claude, Codex, Gemini, Grok), thread "burn" tells, a Prepare handover button and handover chain pill, compact thread rows and other sidebar polish, an 18-area Fonts workspace, and the reply-footer card styling. Each add-on has its own switch. A small Node server on `127.0.0.1:8793` (loopback only, every request must come from T3's own `t3code://app` origin) serves them.
-- **[`t3-sidebar-keeper/`](t3-sidebar-keeper/README.md)** — a LaunchAgent that re-applies small patches to T3's `app.asar` after every nightly update: wrapping sidebar titles, a 140 px minimum sidebar width, shorter generated titles, the tiny loader that pulls in the add-ons (and, from Nightly 5138, the one exception to T3's header stripping that lets it reach them), first-click click-through, and a Gemini quota fix.
+- **[`t3-sidebar-keeper/`](t3-sidebar-keeper/README.md)** — a LaunchAgent that re-applies small patches to T3's `app.asar` after every nightly update: wrapping sidebar titles, a lower width limit that still fits T3's title bar controls, shorter titles on supported older builds, the tiny loader that pulls in the add-ons (and, from Nightly 5138, the one exception to T3's header stripping that lets it reach them), first-click click-through, and a Gemini quota fix.
 
 These are built for one person's Mac and T3 Nightly builds. They patch an Electron app in place, so read both READMEs before installing; nothing here is supported by the T3 Code project.
 

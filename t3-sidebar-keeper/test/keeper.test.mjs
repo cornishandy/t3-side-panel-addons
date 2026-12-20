@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { serverArchive } from "./server-archive.mjs";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
@@ -23,6 +24,7 @@ const BUILD = JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-
 const REAL_BACKUP = path.join(os.homedir(), ".local/share/t3-sidebar-keeper/backups", `${BUILD}.json.gz`);
 process.env.T3_ASAR_PATH = asar;
 process.env.T3_KEEPER_HOME = path.join(tmp, "home");
+process.env.T3_SIDEBAR_DIR = path.join(tmp, "sidebar"); // never the real T3 Sidebar request or receipt
 process.env.T3_KEEPER_QUIET = "1";
 process.env.T3_USER_DATA_DIR = path.join(tmp, "userdata"); // keep the real T3 caches out of tests
 process.env.T3_TEMP_DIR = path.join(tmp, "tempdir");
@@ -59,11 +61,16 @@ const fileSha = (file) => K.sha(fs.readFileSync(file));
 const ctx = { desktopMain: "style-src 'self' 'unsafe-inline'" };
 const html = (script) => `<!doctype html><html><head>\n<script>\n${script}\n</script>\n</head><body></body></html>\n`;
 
+// Only pristine is immutable. Never cache target discovery for a mutable clone.
+let pristineTargets;
+const targetsFor = (file, fd, layout) => file === pristine
+  ? (pristineTargets ??= K.findTargets(fd, layout))
+  : K.findTargets(fd, layout);
 function bundleOf(target, file = asar) {
   const fd = fs.openSync(file, "r");
   try {
     const layout = K.readLayout(fd);
-    const rel = K.findTargets(fd, layout)[target];
+    const rel = targetsFor(file, fd, layout)[target];
     return rel ? K.readEntry(fd, layout, rel).toString("utf8") : "";
   } finally {
     fs.closeSync(fd);
@@ -77,7 +84,7 @@ const probeTarget = (file = asar) => {
   const fd = fs.openSync(file, "r");
   try {
     const layout = K.readLayout(fd);
-    const t = K.findTargets(fd, layout);
+    const t = targetsFor(file, fd, layout);
     if (!t.geminiProbe) return [];
     if (t.geminiProbe === t.binCli) return ["binCli"];
     if (t.geminiProbe === t.delegatedTitles) return ["delegatedTitles"];
@@ -105,7 +112,27 @@ function legacyFit(text) {
 }
 
 const statesOf = (out) => Object.fromEntries(Object.entries(out.results).map(([name, r]) => [name, r.state]));
-const freshStates = { wrap: "patched", minWidth: "patched", rule: "patched", fit: "patched", titleGuide: "patched", geminiQuota: bundleOf(probeTarget(pristine)[0], pristine).includes(`${UA_MARK}1.0.0 `) ? "patched" : "already", antigravityQuestions: "patched", antigravitySteer: "patched", antigravityQuotaOutcome: "patched", extras: "patched", firstClick: "patched", extrasOrigin: bundleOf("desktopMain", pristine).includes("function shouldPreserveOriginHeader(") ? "patched" : "already" };
+// Use independently authored inputs for legacy server layouts. New Nightlies
+// no longer put these functions, instructions and limits in one large bundle.
+const legacySanitizer = 'const MAX_THREAD_TITLE_CHARS = 120; function sanitizeThreadTitle(raw){return raw.trim().slice(0, MAX_THREAD_TITLE_CHARS) || "New thread";}';
+const legacyChild = 'function subagentThreadTitle(v){return v.title?.trim() || v.prompt?.trim() || v.parentTitle+" subagent "+v.ordinal;}';
+const legacyDelegate = 'function threadTitle(v){return v.title?.trim() || v.prompt?.trim() || v.parentTitle+" thread "+v.index;}';
+const room = size => "\n/*\n" + " ".repeat(size) + "*/\n";
+const legacyServer = [legacySanitizer, legacyChild, legacyDelegate,
+  'const T3_CODE_ORCHESTRATION_SECTIONS = ["Base"];', 'const limit = "- 3-8 words, fewer than 40 characters.";', room(16000)].join("\n");
+const titleFixture = () => synthServerAsar({
+  "sanitizer.mjs": legacySanitizer + room(2200),
+  "runtimeLayer-test.mjs": legacyChild + room(6000),
+  "server-test.mjs": legacyDelegate + room(6000),
+});
+const freshStates = { wrap: "patched", minWidth: "patched", rule: "patched", fit: "patched", titleGuide: "patched", geminiQuota: probeTarget(pristine).length === 0 ? "absent" : bundleOf(probeTarget(pristine)[0], pristine).includes(`${UA_MARK}1.0.0 `) ? "patched" : "already", antigravityQuestions: "patched", antigravitySteer: "patched", antigravityQuotaOutcome: "patched", extras: "patched", firstClick: "patched", extrasOrigin: bundleOf("desktopMain", pristine).includes("function shouldPreserveOriginHeader(") ? "patched" : "already" };
+
+const builtInTitles = bundleOf("sanitizeTitles", pristine).includes("function titleStyleRules(");
+if (builtInTitles) Object.assign(freshStates, { rule: "native", fit: "retired", titleGuide: "retired" });
+if (bundleOf("antigravityFlavor", pristine).includes("extractElicitationForm:")) freshStates.antigravityQuestions = "native";
+if (bundleOf("antigravityOutcome", pristine).includes("function statusError(")) freshStates.antigravityQuotaOutcome = "native";
+if (bundleOf("dispatchPolicy", pristine).includes("isNativeMaintenanceCommand(")) freshStates.antigravitySteer = "native";
+const afterStates = Object.fromEntries(Object.entries(freshStates).map(([key, value]) => [key, value === "patched" ? "already" : value]));
 
 // ---------- parser-based room making (Astra round 1 fixtures) ----------
 
@@ -173,14 +200,14 @@ test("all units apply to the installed build; a second pass finds nothing to do"
   assert.deepEqual(statesOf(first), freshStates);
   const again = K.apply({ reason: "test" });
   assert.equal(again.wrote, false);
-  assert.ok(Object.values(again.results).every((r) => r.state === "already"));
+  assert.deepEqual(statesOf(again), afterStates);
 });
 
 // ---------- title guide and already-patched upgrades ----------
 
 test("titleGuide appends one exact last section to a clean binCli and keeps its byte length", () => {
   fresh();
-  const before = binCliOf();
+  const before = legacyServer;
   const sections = orchestrationSections(before);
   const result = K.unitTitleGuide(before);
   assert.equal(result.state, "patched");
@@ -217,22 +244,13 @@ test("titleGuide refuses ambiguous arrays and reports an exhausted byte budget",
 
 test("an already-patched v9 archive upgrades fit and titleGuide in place and is idempotent", async () => {
   fresh();
-  const before = binCliOf();
-  const withRule = before.includes("- 3-8 words, fewer than 40 characters.") ? K.unitRule(before).text : before;
-  const legacy = legacyFit(withRule);
-  K.apply({ reason: "v9 fixture" }); // patch the other units in the isolated archive
-  const fd = fs.openSync(asar, "r+");
-  try {
-    const layout = K.readLayout(fd);
-    K.writeEntries(fd, layout, [{ rel: K.findTargets(fd, layout).binCli, buf: Buffer.from(legacy) }]);
-  } finally {
-    fs.closeSync(fd);
-  }
+  const legacy = legacyFit(K.unitRule(legacyServer).text);
+  fs.copyFileSync(synthServerAsar({ "binCli-test.mjs": legacy }), asar);
   for (const name of ["reminders.json", "reminder-journal.json"]) fs.rmSync(path.join(process.env.T3_KEEPER_HOME, name), { force: true });
   const archiveBytes = fs.statSync(asar).size;
   const result = K.apply({ reason: "v9 upgrade" });
-  const steerOnBinCli = K.inspect(pristine).targets.acpSteer === K.inspect(pristine).targets.binCli;
-  assert.deepEqual(statesOf(result), { wrap: "already", minWidth: "already", rule: "already", fit: "patched", titleGuide: "patched", geminiQuota: "already", antigravityQuestions: "already", antigravitySteer: steerOnBinCli ? "patched" : "already", antigravityQuotaOutcome: "already", extras: "already", firstClick: "already", extrasOrigin: "already" });
+  assert.equal(result.results.rule.state, "already");
+  for (const unit of ["fit", "titleGuide"]) assert.equal(result.results[unit].state, "patched");
   const after = binCliOf();
   assert.equal(Buffer.byteLength(after), Buffer.byteLength(legacy));
   assert.equal(fs.statSync(asar).size, archiveBytes);
@@ -245,16 +263,16 @@ test("an already-patched v9 archive upgrades fit and titleGuide in place and is 
   assert.equal(titleFunctionsFromAsar(asar).subagentThreadTitle({ title: "/root/reminders_warm_final_gate", ordinal: 1, parentTitle: "Parent" }), "Reminders warm final gate");
   const R = await import("../reminders.mjs");
   const pending = R.readStateFile(path.join(process.env.T3_KEEPER_HOME, "reminders.json")).state.pending;
-  assert.deepEqual(pending.reasons, steerOnBinCli ? ["fit", "titleGuide", "antigravitySteer"] : ["fit", "titleGuide"]);
+  assert.deepEqual(pending.reasons, ["fit", "titleGuide"]);
   assert.deepEqual(K.unitTitleGuide(after), { state: "already", text: after });
   const again = K.apply({ reason: "v9 upgrade repeated" });
   assert.equal(again.wrote, false);
-  assert.ok(Object.values(again.results).every((r) => r.state === "already"));
+  for (const name of ["fit", "rule", "titleGuide"]) assert.equal(again.results[name].state, "already");
 });
 
 test("fit upgrades only the exact v9 helper and refuses an unknown helper", () => {
   fresh();
-  const legacy = legacyFit(binCliOf());
+  const legacy = legacyFit(legacyServer);
   assert.equal(K.unitFit(legacy).state, "patched");
   assert.equal(K.unitFit(K.unitFit(legacy).text).state, "already");
   assert.throws(() => K.unitFit(legacy.replace("let limit = max;", "let limit = max + 1;")), /exact supported v9 helper/);
@@ -392,7 +410,9 @@ test("the loader inserts the add-ons inline, re-fetches on a new /version, and i
   const run = async (serve) => {
     const head = [];
     const listeners = {};
+    const marks = [];
     const doc = {
+      documentElement: { setAttribute: (name, value) => marks.push([name, value, head.length, pending.length]) },
       head: { append: (...nodes) => head.push(...nodes) },
       createElement: (tag) => ({ tag, remove() { head.splice(head.indexOf(this), 1); } }),
       querySelectorAll: (sel) => head.filter((n) => sel.split(",").includes(`#${n.id}`)),
@@ -411,7 +431,7 @@ test("the loader inserts the add-ons inline, re-fetches on a new /version, and i
     vm.runInNewContext(inner, { document: doc, window: win, fetch, Promise, crypto, atob, TextEncoder, Uint8Array });
     await Promise.allSettled(pending);
     await new Promise((r) => setTimeout(r, 50));
-    return { head, listeners, win };
+    return { head, listeners, win, marks };
   };
   let version = "1";
   const css = "x{}";
@@ -422,6 +442,8 @@ test("the loader inserts the add-ons inline, re-fetches on a new /version, and i
     return { version, "extras.css": css, "extras.js": js }[name];
   });
   assert.deepEqual(served.head.map((n) => [n.tag, n.id, n.textContent]), [["style", "t3x-css", "x{}"], ["script", "t3x-js", "void 0"]]);
+  // The mode is stamped once, before any add-on node or request exists.
+  assert.deepEqual(served.marks, [["data-t3-sidebar-mode", "custom", 0, 0]]);
   let torn = 0;
   served.win.t3xTeardown = () => { torn += 1; };
   served.listeners.focus();
@@ -457,9 +479,13 @@ test("firstClick turns on acceptFirstMouse for the Mac window only, keeping main
   assert.equal(Buffer.byteLength(after), Buffer.byteLength(before));
   const fn = acorn.parse(after, { ecmaVersion: "latest", sourceType: "script" }).body
     .find((n) => n.type === "FunctionDeclaration" && n.id.name === "getWindowTitleBarOptions");
-  const box = { MACOS_WORKSPACE_TOPBAR_HEIGHT: 40, MACOS_WINDOW_BUTTON_RADIUS: 6, TITLEBAR_COLOR: "", TITLEBAR_HEIGHT: 40, TITLEBAR_DARK_SYMBOL_COLOR: "", TITLEBAR_LIGHT_SYMBOL_COLOR: "" };
+  const box = { WINDOWS_TITLEBAR_HEIGHT: 40, WORKSPACE_TOPBAR_HEIGHT: 40, MACOS_WORKSPACE_TOPBAR_HEIGHT: 40, MACOS_WINDOW_BUTTON_RADIUS: 6, TITLEBAR_COLOR: "", TITLEBAR_HEIGHT: 40, TITLEBAR_DARK_SYMBOL_COLOR: "", TITLEBAR_LIGHT_SYMBOL_COLOR: "" };
   vm.runInNewContext(`${after.slice(fn.start, fn.end)}; mac = getWindowTitleBarOptions(false, "darwin"); other = getWindowTitleBarOptions(false, "win32");`, box);
-  assert.equal(box.mac.acceptFirstMouse, true);
+  if (before.includes("THREAD_POPOUT_SIZE.width") && before.split("...getWindowTitleBarOptions(").length === 3) {
+    assert.equal(box.mac.acceptFirstMouse, undefined, "shared popout helper remains unchanged");
+    assert.equal(after.split("acceptFirstMouse").length, 2);
+    assert.match(after, /environment\.platform === "darwin" \? \{acceptFirstMouse: true,\s+disableAutoHideCursor:/);
+  } else assert.equal(box.mac.acceptFirstMouse, true);
   assert.equal(box.mac.titleBarStyle, "hiddenInset");
   assert.equal(box.other.acceptFirstMouse, undefined);
   assert.equal(K.unitFirstClick(after).state, "already");
@@ -595,7 +621,8 @@ function titleFunctionsFromAsar(file = asar) {
 
 function patchedTitleFunctions() {
   fresh();
-  const out = K.apply({ reason: "test" });
+  fs.copyFileSync(titleFixture(), asar);
+  const out = K.apply({ reason: "legacy formatter fixture" });
   assert.equal(out.results.fit.state, "patched");
   return titleFunctionsFromAsar(asar);
 }
@@ -611,7 +638,7 @@ test("only subagent title inputs wordify recognised native agent IDs", () => {
     ["Review: footer rules 3 (Astra)", "Review: footer rules 3 (Astra)"],
     ["fixTitle", "fixTitle"],
     ["Use fixTitle and review_footer_rules", "Use fixTitle and review_footer_rules"],
-    ["/Users/x/My File", "/Users/x/My File"],
+    ["/example/My File", "/example/My File"],
     ["Review_footer_rules", "Review_footer_rules"],
     ["review footer_rules", "review footer_rules"],
     ["fix-title", "fix-title"],
@@ -755,7 +782,7 @@ test("short writes are completed, so backups stay readable", () => {
     const data = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(process.env.T3_KEEPER_HOME, "backups", b))).toString("utf8"));
     for (const info of Object.values(data.files)) assert.equal(K.sha(Buffer.from(info.base64, "base64")), info.sha);
   }
-  assert.equal(K.inspect(asar).results.fit.state, "already");
+  assert.deepEqual(statesOf(K.inspect(asar)), afterStates);
 });
 
 // ---------- round 4 (Sol): real kill mid-live-write, exact-file guard, restore, state ----------
@@ -989,6 +1016,14 @@ test("geminiQuota: only the old 1.0.0 version is rewritten; T3's own 2.24.0 or n
 
 test("geminiQuota: this build's probe is found in one server bundle and comes out sending 2.24.0 or newer", () => {
   const where = probeTarget(pristine);
+  if (where.length === 0) {
+    // Nightly 5258 and later: T3 dropped the probe and its quota call, so there is nothing to fix.
+    const bytes = fs.readFileSync(pristine);
+    assert.equal(bytes.includes(UA_MARK), false, "no probe User-Agent anywhere in the archive");
+    assert.equal(bytes.includes("retrieveUserQuotaSummary"), false, "no quota call anywhere in the archive");
+    assert.deepEqual(K.inspect(pristine).results.geminiQuota, { state: "absent" });
+    return;
+  }
   assert.equal(where.length, 1, `probe found in ${JSON.stringify(where)}`);
   const before = bundleOf(where[0], pristine);
   const state = K.inspect(pristine).results.geminiQuota;
@@ -1055,9 +1090,10 @@ test("server byte balancing preserves templates, line breaks and exact fitter on
 
 test("split fit patches and disables all title bundles together", () => {
   fresh();
+  fs.copyFileSync(titleFixture(), asar);
   const before = K.inspect(asar);
-  assert.ok(before.targets.delegatedTitles, 'current nightly has a split delegate title bundle');
-  assert.ok(before.targets.sanitizeTitles, 'current nightly has a sanitizer title bundle');
+  assert.ok(before.targets.delegatedTitles, 'split delegate title bundle');
+  assert.ok(before.targets.sanitizeTitles, 'split sanitizer title bundle');
   const out = K.apply({ reason: 'split fitter' });
   assert.equal(out.results.fit.state, 'patched');
   const fd = fs.openSync(asar, 'r');
@@ -1079,7 +1115,7 @@ test("split fit patches and disables all title bundles together", () => {
     assert.equal(T.threadTitle({title: 'a '.repeat(100) + '(Grok)', parentTitle: 'Parent', index: 0}).endsWith('(Grok)'), true);
     assert.equal(T.sanitizeThreadTitle('😀'.repeat(130)).length > 0, true);
   } finally { fs.closeSync(fd); }
-  fresh(); setDisabled(['fit']);
+  fresh(); fs.copyFileSync(titleFixture(), asar); setDisabled(['fit']);
   const disabled = K.inspect(asar);
   assert.equal(disabled.results.fit.state, 'disabled');
   for (const slot of ['binCli', 'delegatedTitles', 'sanitizeTitles']) {
@@ -1120,24 +1156,7 @@ test("shared minimum ignores string scaffolds, handles brace-terminated 4838+ cl
   assert.throws(() => K.unitMinWidth(braceSource.replace('Math.max(mG,e)', 'Math.max(208,e)')), /changed shape/);
 });
 
-function synthServerAsar(entries) {
-  let offset = 0;
-  const archiveEntries = {};
-  for (const [name, source] of Object.entries(entries)) {
-    const size = Buffer.byteLength(source);
-    archiveEntries[name] = { size, offset: String(offset) };
-    offset += size;
-  }
-  const json = Buffer.from(JSON.stringify({
-    files: { apps: { files: { server: { files: { dist: { files: archiveEntries } } } } } },
-  }));
-  const header = Buffer.alloc(16 + Math.ceil(json.length / 4) * 4);
-  [4, header.length - 8, header.length - 12, json.length].forEach((v, i) => header.writeUInt32LE(v, i * 4));
-  json.copy(header, 16);
-  const outPath = path.join(tmp, `synth-v19-${crypto.randomUUID()}.asar`);
-  fs.writeFileSync(outPath, Buffer.concat([header, ...Object.values(entries).map((s) => Buffer.from(s))]));
-  return outPath;
-}
+const synthServerAsar = entries => serverArchive(tmp, entries);
 
 test("FIT_TITLE_COMPACT matches FIT_TITLE on every case", () => {
   const fullBox = vm.createContext({ Intl });
@@ -1198,6 +1217,24 @@ test("unitFit locates MAX_THREAD_TITLE_CHARS via AST across compacted declaratio
   const nonSanOut = K.unitFit(nonSan, { wrappers: [["subagentThreadTitle", 42, true]] });
   assert.equal(nonSanOut.state, "patched");
   assert.ok(nonSanOut.text.includes("const MAX_THREAD_TITLE_CHARS = 120;"));
+});
+
+test("geminiQuota: no probe and no quota call needs nothing; the call without a probe it knows, or two probes, still fail", () => {
+  const pad = (n) => `/*\n${" ".repeat(n)}*/`;
+  const gone = K.inspect(synthServerAsar({ "runtimeLayer-x.mjs": `function subagentThreadTitle(x){return x;}\n${pad(4000)}` }));
+  assert.equal(gone.targets.geminiProbe, null);
+  assert.deepEqual(gone.results.geminiQuota, { state: "absent" });
+  const moved = K.inspect(synthServerAsar({
+    "runtimeLayer-x.mjs": `function subagentThreadTitle(x){return x;}\nconst q = "/v1internal:retrieveUserQuotaSummary";\n${pad(4000)}`,
+  }));
+  assert.equal(moved.results.geminiQuota.state, "failed");
+  assert.match(moved.results.geminiQuota.error, /geminiProbe not found in this build/);
+  const twice = K.inspect(synthServerAsar({
+    "runtimeLayer-x.mjs": `function subagentThreadTitle(x){return x;}\n${uaLine("2.24.0")}\n${pad(4000)}`,
+    "server-x.mjs": `function threadTitle(x){return x;}\n${uaLine("2.24.0")}\n${pad(4000)}`,
+  }));
+  assert.equal(twice.targets.geminiProbe, null);
+  assert.equal(twice.results.geminiQuota.state, "failed");
 });
 
 test("geminiQuota refuses stale 1.0.0 probe outside runtime bundle and findTargets fails closed on duplicate markers", () => {
@@ -1334,4 +1371,236 @@ test("finishBinCli progressively reclaims horizontal whitespace and safe // comm
   assert.equal(Buffer.byteLength(shrunk), Buffer.byteLength(forAwaitSrc) - 1);
   assert.ok(shrunk.includes('/a = b/'), 'regex literal spaces were altered');
   assert.equal(await vm.runInNewContext(shrunk), true);
+});
+
+// ---------- sidebar mode (the T3 Sidebar app's request; 25 Nov 2026) ----------
+
+const SIDEBAR_DIR = process.env.T3_SIDEBAR_DIR;
+const writeRequest = (mode, generation = crypto.randomUUID().toUpperCase()) => {
+  fs.mkdirSync(SIDEBAR_DIR, { recursive: true });
+  fs.writeFileSync(path.join(SIDEBAR_DIR, "request.json"), JSON.stringify({ mode, generation }));
+  return generation;
+};
+const clearSidebar = () => fs.rmSync(SIDEBAR_DIR, { recursive: true, force: true });
+const native = { ...ctx, sidebarMode: "native" };
+const sidebarFiles = (file = asar) => {
+  const fd = fs.openSync(file, "r");
+  try {
+    const layout = K.readLayout(fd), targets = K.findTargets(fd, layout);
+    return { index: K.readEntry(fd, layout, targets.index).toString(), main: K.readEntry(fd, layout, targets.mainJs).toString() };
+  } finally { fs.closeSync(fd); }
+};
+
+test("sidebar mode: wrap swaps its CSS for a same-length blank comment and back, keeping the loader's room", () => {
+  const custom = K.unitExtras(roomyWrappedPage(), extrasOn({ desktopMain: loaderCsp })).text;
+  const nativeWrap = K.unitWrap(custom, native);
+  assert.equal(nativeWrap.state, "patched");
+  const nativePage = K.unitExtras(nativeWrap.text, extrasOn({ desktopMain: loaderCsp, sidebarMode: "native" }));
+  assert.equal(nativePage.state, "patched", "the loader is re-stamped with the native mode");
+  assert.ok(nativePage.text.includes(K.WRAP_OFF) && !nativePage.text.includes(K.WRAP_CSS));
+  assert.ok(nativePage.text.includes(K.extrasBoot(LOADER_SPKI, "native")) && !nativePage.text.includes(K.extrasBoot(LOADER_SPKI)));
+  assert.equal(Buffer.byteLength(nativePage.text), Buffer.byteLength(custom));
+  assert.equal(K.unitWrap(nativePage.text, native).state, "already");
+  const back = K.unitExtras(K.unitWrap(nativePage.text, ctx).text, extrasOn({ desktopMain: loaderCsp }));
+  assert.equal(back.text, custom, "custom -> native -> custom must restore the exact bytes");
+  // The loader can come out and go back in while native, and native's comment survives.
+  const off = K.unitExtras(nativePage.text, { disabled: new Set(["extras"]), sidebarMode: "native" });
+  assert.equal(off.state, "removed");
+  assert.equal(K.unitWrap(off.text, native).state, "already");
+  assert.equal(K.unitExtras(off.text, extrasOn({ desktopMain: loaderCsp, sidebarMode: "native" })).text, nativePage.text);
+  // A fresh page can start in native, and switches to exactly the page a custom start makes.
+  const freshNative = K.unitWrap(html("// " + "padding ".repeat(500) + "\nconst nativeBoot = 1;"), native).text;
+  assert.equal(K.unitWrap(freshNative, ctx).text, roomyWrappedPage());
+  // Anything else inside the style is refused, in both directions.
+  const foreign = custom.replace(`${K.WRAP_CSS} `, `${K.WRAP_CSS}x`);
+  assert.throws(() => K.unitWrap(foreign, native), /changed shape/);
+  assert.throws(() => K.unitWrap(foreign, ctx), /changed shape/);
+});
+
+test("sidebar mode: minWidth puts T3's 208 and a separate width key in place, and returns exactly", () => {
+  const source = 'var a=`chat_thread_sidebar_width`,b=256,c=208;function d(e){return Math.max(c,Math.ceil(e))}function f(e,t=c){return Math.max(t,Math.floor(e)-640)}function g(e,t){return Math.min(e===null?b:Math.max(c,e),f(t))}';
+  const custom = K.unitMinWidth(source).text;
+  assert.equal(custom, source.replace("c=208", "c=140"));
+  const nativeOut = K.unitMinWidth(custom, { sidebarMode: "native" });
+  assert.equal(nativeOut.state, "patched");
+  assert.equal(nativeOut.text, source.replace("chat_thread_sidebar_width", "chat_native_sidebar_width"));
+  assert.equal(K.unitMinWidth(nativeOut.text, { sidebarMode: "native" }).state, "already");
+  assert.equal(K.unitMinWidth(nativeOut.text).text, custom);
+  assert.equal(K.unitMinWidth(source, { sidebarMode: "native" }).text, nativeOut.text, "a fresh build goes straight to native (key only)");
+  assert.throws(() => K.unitMinWidth('const s="chat_thread_sidebar_width";' + custom, { sidebarMode: "native" }), /more than once/);
+  assert.throws(() => K.unitMinWidth(custom.replace("`chat_thread_sidebar_width`", "`chat_thread_sidebar_width${x}`"), { sidebarMode: "native" }));
+  // Older builds: three separate literals.
+  const older = 'var a=`chat_thread_sidebar_width`;function d(e){return Math.max(208,Math.ceil(e))}function f(e,t=208){return Math.max(t,Math.floor(e)-640)}function g(e,t){return Math.min(e===null?b:Math.max(208,e),f(t))}';
+  const olderCustom = K.unitMinWidth(older).text;
+  assert.equal(olderCustom, older.replaceAll("208", "140"));
+  const olderNative = K.unitMinWidth(olderCustom, { sidebarMode: "native" }).text;
+  assert.equal(olderNative, older.replace("chat_thread_sidebar_width", "chat_native_sidebar_width"));
+  assert.equal(K.unitMinWidth(olderNative).text, olderCustom);
+});
+
+test("sidebar mode: requests are read strictly; an unreadable one keeps the last verified mode", () => {
+  clearSidebar();
+  assert.deepEqual(K.readSidebarRequest(), { mode: "custom", generation: null });
+  const g = writeRequest("native", "e621e1f8-c36c-495a-93fc-0c247a3e6e5f");
+  assert.deepEqual(K.readSidebarRequest(), { mode: "native", generation: g.toUpperCase() });
+  for (const bad of ["not json", JSON.stringify({ mode: "off", generation: g }), JSON.stringify({ mode: "native" })]) {
+    fs.writeFileSync(path.join(SIDEBAR_DIR, "request.json"), bad);
+    const t = K.sidebarTarget();
+    assert.equal(t.mode, "custom");
+    assert.match(t.error, /not a valid sidebar request/);
+    assert.equal(t.key, "unreadable:custom");
+  }
+  K.writeSidebarReceipt({ target: { mode: "native", generation: g, error: null }, version: BUILD, check: { ok: true, units: {} }, live: "closed" });
+  assert.equal(K.sidebarTarget().mode, "native", "a corrupt request never flips a verified native sidebar back");
+  clearSidebar();
+});
+
+test("sidebar mode: the installed build switches both ways on disk, verified by reading it back", () => {
+  clearSidebar();
+  fresh();
+  const customOut = K.apply({ reason: "test", target: K.sidebarTarget() });
+  assert.equal(customOut.sidebarMode, "custom");
+  const customFiles = sidebarFiles();
+  assert.ok(K.verifySidebar(asar, "custom").ok);
+  assert.equal(K.verifySidebar(asar, "native").ok, false);
+
+  const g1 = writeRequest("native");
+  const t1 = K.sidebarTarget();
+  const nativeOut = K.apply({ reason: "test", target: t1 });
+  assert.equal(nativeOut.wrote, true);
+  assert.deepEqual(Object.keys(nativeOut.results).filter((u) => nativeOut.results[u].state === "patched").sort(), ["extras", "minWidth", "wrap"]);
+  const nativeFiles = sidebarFiles();
+  assert.ok(nativeFiles.index.includes(K.WRAP_OFF) && !nativeFiles.index.includes(K.WRAP_CSS));
+  assert.ok(nativeFiles.index.includes('setAttribute("data-t3-sidebar-mode","native")'));
+  assert.ok(nativeFiles.main.includes(K.WIDTH_KEYS.native) && !nativeFiles.main.includes(K.WIDTH_KEYS.custom));
+  assert.match(nativeFiles.main, /`chat_native_sidebar_width`,[\w$]+=256,(?:[\w$]+=13,)?[\w$]+=208;/);
+  assert.equal(Buffer.byteLength(nativeFiles.index), Buffer.byteLength(customFiles.index));
+  assert.ok(K.verifySidebar(asar, "native").ok);
+  const receipt = K.recordSidebar(t1, BUILD, nativeOut);
+  assert.equal(receipt.state, "verified");
+  assert.equal(receipt.generation, g1);
+  assert.notEqual(receipt.live, "reload", "T3 never has this test copy open, so a reload can't show it");
+  assert.deepEqual(receipt.verified.map((v) => [v.version, v.mode]), [[BUILD, "native"]]);
+  assert.equal(K.apply({ reason: "test", target: t1 }).wrote, false, "a second pass finds nothing to do");
+
+  const t2 = (writeRequest("custom"), K.sidebarTarget());
+  const backOut = K.apply({ reason: "test", target: t2 });
+  assert.equal(backOut.wrote, true);
+  assert.deepEqual(sidebarFiles(), customFiles, "returning to custom restores the exact custom bytes");
+  assert.equal(K.recordSidebar(t2, BUILD, backOut).state, "verified");
+  clearSidebar();
+});
+
+test("sidebar mode: never verified without the loader, after a failure, or for an unreadable request", () => {
+  clearSidebar();
+  fresh();
+  const t = (writeRequest("native"), K.sidebarTarget());
+  const out = K.apply({ reason: "test", target: t });
+  const keyFile = process.env.T3X_LOADER_KEY;
+  fs.renameSync(keyFile, `${keyFile}.away`);
+  try {
+    const check = K.verifySidebar(asar, "native");
+    assert.equal(check.ok, false);
+    assert.match(check.reason, /no key/);
+  } finally {
+    fs.renameSync(`${keyFile}.away`, keyFile);
+  }
+  setDisabled(["extras"]);
+  assert.match(K.verifySidebar(asar, "native").reason, /switched off/);
+  fs.rmSync(DISABLED, { force: true });
+  const denied = Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+  const failed = K.recordSidebar(t, BUILD, null, denied);
+  assert.equal(failed.state, "failed");
+  assert.match(failed.reason, /macOS did not allow/);
+  assert.equal(K.recordSidebar(t, BUILD, null, new Error("app.asar was replaced; will retry")), null, "transient errors write nothing");
+  assert.equal(K.recordSidebar(t, BUILD, out).state, "verified");
+  fs.writeFileSync(path.join(SIDEBAR_DIR, "request.json"), "{");
+  const unreadable = K.recordSidebar(K.sidebarTarget(), BUILD, out);
+  assert.equal(unreadable.state, "failed");
+  assert.equal(unreadable.mode, "native", "disk keeps the last verified mode");
+  assert.deepEqual(unreadable.verified.map((v) => v.mode), ["native"]);
+  clearSidebar();
+});
+
+test("sidebar mode: a unit that can't stage the request leaves the last verified mode on disk", () => {
+  clearSidebar();
+  fresh();
+  const t = (writeRequest("native"), K.sidebarTarget());
+  // Break minWidth's shape in the copy (same length), so native can't be staged completely.
+  const fd = fs.openSync(asar, "r+");
+  try {
+    const layout = K.readLayout(fd), targets = K.findTargets(fd, layout);
+    const main = K.readEntry(fd, layout, targets.mainJs).toString();
+    const broken = main.replace(/(`chat_thread_sidebar_width`,[\w$]+=)256,/, (_, prefix) => prefix + "257,");
+    assert.notEqual(broken, main);
+    K.writeEntries(fd, layout, [{ rel: targets.mainJs, buf: Buffer.from(broken) }]);
+  } finally { fs.closeSync(fd); }
+  const out = K.apply({ reason: "test", target: t });
+  assert.equal(out.sidebarMode, "custom");
+  assert.match(out.sidebarError, /couldn't stage T3 sidebar/);
+  const files = sidebarFiles();
+  assert.ok(files.index.includes(K.WRAP_CSS) && files.index.includes('"data-t3-sidebar-mode","custom"'), "wrap and loader stay custom, not half-switched");
+  const receipt = K.recordSidebar(t, BUILD, out);
+  assert.equal(receipt.state, "failed");
+  assert.match(receipt.reason, /couldn't stage/);
+  clearSidebar();
+});
+
+test("sidebar mode: without the add-ons loader a switch stays on the last mode, and history drops what disk no longer shows", () => {
+  clearSidebar();
+  fresh();
+  const t0 = K.sidebarTarget();
+  const first = K.apply({ reason: "test", target: t0 });
+  assert.equal(K.recordSidebar(t0, BUILD, first).state, "verified");
+  const keyFile = process.env.T3X_LOADER_KEY;
+  fs.renameSync(keyFile, `${keyFile}.away`);
+  try {
+    const t = (writeRequest("native"), K.sidebarTarget());
+    const out = K.apply({ reason: "test", target: t });
+    assert.equal(out.sidebarMode, "custom", "no half switch: wrap and width stay custom");
+    assert.match(out.sidebarError, /extras: install t3-extras first/);
+    const files = sidebarFiles();
+    assert.ok(files.index.includes(K.WRAP_CSS) && !files.index.includes(K.WRAP_OFF));
+    assert.ok(files.main.includes(K.WIDTH_KEYS.custom) && !files.main.includes(K.WIDTH_KEYS.native));
+    const receipt = K.recordSidebar(t, BUILD, out);
+    assert.equal(receipt.state, "failed");
+    assert.equal(K.verifySidebar(asar, "custom").ok, false, "the keyless loader is gone, so custom no longer verifies either");
+    assert.deepEqual(receipt.verified.filter((v) => v.version === BUILD), [], "history no longer claims this build");
+  } finally {
+    fs.renameSync(`${keyFile}.away`, keyFile);
+  }
+  clearSidebar();
+});
+
+test("sidebar mode: an in-place write that fails part-way puts every byte back", () => {
+  clearSidebar();
+  fresh();
+  K.apply({ reason: "test", target: K.sidebarTarget() });
+  const before = sidebarFiles();
+  const headerOf = () => { const fd = fs.openSync(asar, "r"); try { return K.readLayout(fd).headerBuf; } finally { fs.closeSync(fd); } };
+  const headerBefore = headerOf();
+  const planned = K.inspect(asar, null, { sidebarMode: "native" });
+  const items = Object.values(planned.files);
+  assert.equal(items.length, 2);
+  const real = fs.writeSync;
+  let calls = 0;
+  fs.writeSync = (...args) => {
+    calls += 1;
+    if (calls === 2) throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+    return real(...args);
+  };
+  try {
+    assert.throws(() => K.commitInPlace({ checked: K.asarIdentity(asar), version: BUILD, layout: planned.layout, items }), /ENOSPC/);
+  } finally {
+    fs.writeSync = real;
+  }
+  assert.ok(calls >= 3, "the span already written was written back");
+  assert.deepEqual(sidebarFiles(), before);
+  assert.ok(headerOf().equals(headerBefore));
+  // And the same write succeeds in place on the same file.
+  const ino = fs.statSync(asar).ino;
+  assert.equal(K.commitInPlace({ checked: K.asarIdentity(asar), version: BUILD, layout: planned.layout, items }).live, "updated");
+  assert.equal(fs.statSync(asar).ino, ino);
+  assert.ok(K.verifySidebar(asar, "native").ok);
+  clearSidebar();
 });

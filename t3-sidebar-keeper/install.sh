@@ -178,6 +178,15 @@ CODE_ITEMS=("keeper.mjs" "reminders.mjs" "proc-birth" "vendor" "T3 Restart Remin
 
 die() { echo "$1" >&2; exit 1; }
 
+# Keep the existing check frequency on upgrades. Only carry a typed,
+# positive interval from this job. Never import other plist settings.
+CHECK_INTERVAL=30
+if [[ -f "$PLIST" && ! -L "$PLIST" ]] &&
+   [[ "$(/usr/bin/plutil -extract Label raw -o - "$PLIST" 2>/dev/null || true)" == "$LABEL" ]]; then
+  saved_interval="$(/usr/bin/plutil -extract StartInterval raw -expect integer -o - "$PLIST" 2>/dev/null || true)"
+  if [[ "$saved_interval" =~ ^[1-9][0-9]*$ ]]; then CHECK_INTERVAL="$saved_interval"; fi
+fi
+
 write_plist() {
   local dest="$1"
   cat > "$dest" <<PLIST
@@ -203,10 +212,13 @@ write_plist() {
 	<key>RunAtLoad</key>
 	<true/>
 	<key>StartInterval</key>
-	<integer>30</integer>
+	<integer>$CHECK_INTERVAL</integer>
 	<key>WatchPaths</key>
 	<array>
 		<string>$REAL_HOME/.t3/userdata/server-runtime.json</string>
+		<!-- The T3 Sidebar app's Apply: start a pass now instead of at the next scheduled check.
+		     Only the app writes this file; the keeper only reads it, so no pass retriggers itself. -->
+		<string>$REAL_HOME/Library/Application Support/T3 Sidebar/request.json</string>
 	</array>
 	<!-- Standard, not Background / Nice / LowPriorityIO: under load that throttling kept the job in
 	     xpcproxy for 4+ minutes after T3 started (26 Oct 2026). A run with nothing to do takes ~0.15 s. -->
@@ -287,7 +299,7 @@ if [[ "$FAIL_AT" == "validate" ]]; then die "injected failure at validate"; fi
 
 "$NODE" "$SRC/install-transaction.mjs" "$HOME_DIR" "$STAGE" "$PLIST" "$DOMAIN"
 register_installed_app
-echo "Loaded $LABEL (checks every 30 s and whenever T3's server starts)."
+echo "Loaded $LABEL (checks every $CHECK_INTERVAL s and whenever T3's server starts)."
 echo "App Management: grant it to this exact node binary (System Settings > Privacy & Security > App Management):"
 echo "  $NODE"
 echo "Install t3-extras before this keeper so the add-ons loader can be signed."

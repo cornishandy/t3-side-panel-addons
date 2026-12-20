@@ -72,7 +72,7 @@ test('shown event merge, commands, idempotence, corrections, live kill test and 
 test('actual auto/apply/restore command saves preserve compat and main asset only within the build',t=>{
   const f=fixture(t), archive=path.join(f.home,'fixture.asar'), backups=path.join(f.home,'backups');
   fs.writeFileSync(archive,'fixture');fs.mkdirSync(backups);
-  Object.assign(f.context,{ASAR:archive,BACKUPS:backups,KEEPER_VERSION:17,UNITS:[],zlib,reminderTick:()=>{},loaderKeyId:()=> 'key',asarIdentity:()=>({tag:1}),asarKey:id=>String(id.tag),bundleVersion:()=>f.context.currentBuild,launchedByT3:()=>f.context.launched,readLayout:()=>({}),identityOfFd:()=>({tag:1}),sameFile:(a,b)=>a?.tag===b?.tag,commit:()=>({produced:{tag:1}}),reminders:{noteRestored:()=>{}}});
+  Object.assign(f.context,{ASAR:archive,BACKUPS:backups,KEEPER_VERSION:17,UNITS:[],zlib,reminderTick:()=>{},loaderKeyId:()=> 'key',asarIdentity:()=>({tag:1}),asarKey:id=>String(id.tag),bundleVersion:()=>f.context.currentBuild,launchedByT3:()=>f.context.launched,readLayout:()=>({}),identityOfFd:()=>({tag:1}),sameFile:(a,b)=>a?.tag===b?.tag,commit:()=>({produced:{tag:1}}),reminders:{noteRestored:()=>{}},sidebarTarget:()=>({mode:'custom',generation:null,error:null,key:'custom:null'}),recordSidebar:()=>{},recordSidebarWaiting:()=>{},writeSidebarReceipt:()=>{}});
   for(const name of ['cmdAuto','recordApply','cmdRestore']) {const n=ast.body.find(n=>n.type==='FunctionDeclaration'&&n.id.name===name);vm.runInContext(source.slice(n.start,n.end),f.context);}
   f.run('initCompat()');const original=fs.readFileSync(path.join(f.home,'compat.json'),'utf8');
   f.context.currentBuild=build;f.context.launched=true;

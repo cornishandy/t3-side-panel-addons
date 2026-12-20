@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import fs from "node:fs";
+import { serverArchive } from "./server-archive.mjs";
+import { execFileSync } from "node:child_process";
+import * as acorn from "../vendor/acorn/acorn.mjs";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
@@ -16,18 +18,22 @@ const REAL_BACKUPS = path.join(os.homedir(), ".local/share/t3-sidebar-keeper/bac
 
 process.env.T3_ASAR_PATH = asar;
 process.env.T3_KEEPER_HOME = path.join(tmp, "home");
+process.env.T3_SIDEBAR_DIR = path.join(tmp, "sidebar"); // never the real T3 Sidebar request or receipt
 
+process.env.T3_KEEPER_QUIET = "1";
+process.env.T3_USER_DATA_DIR = path.join(tmp, "userdata");
+process.env.T3_TEMP_DIR = path.join(tmp, "tempdir");
+process.env.T3X_LOADER_KEY = path.join(tmp, "no-live-key");
 const K = await import("../keeper.mjs");
 const R = await import("../reminders.mjs");
 
 function buildPristine() {
   fs.copyFileSync(REAL_ASAR, pristine);
-  const files = fs.existsSync(REAL_BACKUPS)
-    ? fs.readdirSync(REAL_BACKUPS).filter((n) => n.endsWith(".json.gz")).map((n) => path.join(REAL_BACKUPS, n))
-    : [];
-  if (files.length === 0) return;
-  const newest = files.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
-  const backup = JSON.parse(zlib.gunzipSync(fs.readFileSync(newest)).toString("utf8"));
+  const build = execFileSync("/usr/bin/plutil", ["-extract", "CFBundleShortVersionString", "raw", REAL_ASAR.replace("Resources/app.asar", "Info.plist")], { encoding: "utf8" }).trim();
+  const file = path.join(REAL_BACKUPS, build + ".json.gz");
+  if (!fs.existsSync(file)) return;
+  const backup = JSON.parse(zlib.gunzipSync(fs.readFileSync(file)));
+  assert.equal(backup.version, build);
   const fd = fs.openSync(pristine, "r+");
   try {
     const layout = K.readLayout(fd);
@@ -48,29 +54,7 @@ buildPristine();
 
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-function synthServerAsar(serverFiles) {
-  const fileEntries = {};
-  const chunks = [];
-  let offset = 0;
-  for (const [name, content] of Object.entries(serverFiles)) {
-    const buf = Buffer.from(content, "utf8");
-    fileEntries[name] = { size: buf.length, offset: String(offset) };
-    chunks.push(buf);
-    offset += buf.length;
-  }
-  const headerJson = Buffer.from(JSON.stringify({
-    files: { apps: { files: { server: { files: { dist: { files: fileEntries } } } } } },
-  }));
-  const pickle = Buffer.alloc(16 + ((headerJson.length + 3) & ~3));
-  pickle.writeUInt32LE(4, 0);
-  pickle.writeUInt32LE(pickle.length - 8, 4);
-  pickle.writeUInt32LE(pickle.length - 12, 8);
-  pickle.writeUInt32LE(headerJson.length, 12);
-  headerJson.copy(pickle, 16);
-  const outPath = path.join(tmp, `synth-${crypto.randomUUID()}.asar`);
-  fs.writeFileSync(outPath, Buffer.concat([pickle, ...chunks]));
-  return outPath;
-}
+const synthServerAsar = entries => serverArchive(tmp, entries);
 
 const PAD = (n) => `/*\n${" ".repeat(n)}*/\n`;
 
@@ -103,6 +87,9 @@ function makeAcpHarness({ pendingMap, context, prompts }) {
       context.promptSettled = false;
       prompts.push(turnInput.message.text);
       return true;
+    }));
+    yield* runRuntimeCallbackAtGeneration(1, gen$1(function* () {
+      return;
     }));
     return steered;
   });
@@ -417,6 +404,15 @@ test("antigravitySteer patches all 3 targets, is pure ASCII, idempotent, and exe
   assert.equal(deps.steerCalls.length, 1, "promotion steers normally when no live request is pending");
 });
 
+test("queued commands and skills in newer builds keep pending questions answerable", () => {
+  const src = ORCHESTRATOR_STEER_FIXTURE.replace("if (goalCommand !== null || isSlashCommand(queuedMessage)) {",
+    "const isCommand = goalCommand !== null || isSlashCommand(queuedMessage); const needsOwnTurn = false; if (isCommand || needsOwnTurn) {");
+  const opts = { targets: ["orchestratorSteer"] };
+  const patched = K.unitAntigravitySteer(src, opts);
+  assert.equal(patched.state, "patched");
+  assert.equal(K.unitAntigravitySteer(patched.text, opts).state, "already");
+});
+
 test("antigravitySteer fails closed on reversed polarity or inverted capability filters across all targets", () => {
   // Astra Round 1 #1: reversed polarity `!projection.runtimeRequests.some(...)` in dispatchQueuedMessagePromoteToSteer
   const orchPatched = K.unitAntigravitySteer(ORCHESTRATOR_STEER_FIXTURE, { targets: ["orchestratorSteer"] }).text;
@@ -632,7 +628,7 @@ const watch = "AntigravityTurnOutcome.watch";
 
   // Sol Round 1 #2: helper that discards RETRY_DELAY via sequence expression must fail closed
   const discardedRetry = K.unitAntigravityQuotaOutcome(QUOTA_OUTCOME_FIXTURE).text
-    .replace("/*t3-keeper-ag-quota-v1*/", "")
+    .replace("/*t3-keeper-ag-quota-v2*/", "")
     .replace("?? parseDelay(RETRY_DELAY)", "?? (parseDelay(RETRY_DELAY), void 0)");
   assert.throws(() => K.unitAntigravityQuotaOutcome(discardedRetry), /resetAtFrom has unexpected shape/);
 
@@ -661,6 +657,157 @@ const watch = "AntigravityTurnOutcome.watch";
   // Unfamiliar regex fails closed
   const unfamiliar = QUOTA_OUTCOME_FIXTURE.replace("const QUOTA_EXHAUSTED = /\\breason:QUOTA_EXHAUSTED\\b/;", "const QUOTA_EXHAUSTED = /completely_different/;");
   assert.throws(() => K.unitAntigravityQuotaOutcome(unfamiliar), /QUOTA_EXHAUSTED has unexpected shape/);
+
+  // PR #40244 head (24 Nov 2026) adds a missing-`now` guard; rebased on upstream #42339 it will also read RESETS_IN.
+  const RESETS_IN_LINE = 'const RESETS_IN = /\\bResets in ((?:\\d+(?:\\.\\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?!\\w|\\.\\d)/;';
+  const prHead = edited(upstream40244, [[
+    "  if (isSome(parsedTimestamp) && isGreaterThan(",
+    "  if (now === void 0) return isSome(parsedTimestamp) ? timestamp : void 0;\n  if (isSome(parsedTimestamp) && isGreaterThan(",
+  ]]);
+  assert.deepEqual(K.unitAntigravityQuotaOutcome(prHead), { state: "already", text: prHead });
+  const prRebased = edited(prHead, [
+    ['const RETRY_DELAY = delayPattern("retryDelay");', `const RETRY_DELAY = delayPattern("retryDelay");\n${RESETS_IN_LINE}`],
+    [
+      "?? parsePositiveDelayMs(matchedValue(RETRY_DELAY.exec(text)));",
+      "?? parsePositiveDelayMs(matchedValue(RETRY_DELAY.exec(text))) ?? parsePositiveDelayMs(matchedValue(RESETS_IN.exec(text)));",
+    ],
+  ]);
+  assert.deepEqual(K.unitAntigravityQuotaOutcome(prRebased), { state: "already", text: prRebased });
+
+  // ...but a guard that returns an expired timestamp unchecked, a reordered chain or an unknown source fails closed.
+  const badGuard = prHead.replace("return isSome(parsedTimestamp) ? timestamp : void 0;", "return timestamp ? timestamp : void 0;");
+  assert.notEqual(badGuard, prHead);
+  assert.throws(() => K.unitAntigravityQuotaOutcome(badGuard), /resetAtFrom has unexpected shape/);
+  const reordered = prRebased.replace(
+    "parsePositiveDelayMs(matchedValue(RETRY_DELAY.exec(text))) ?? parsePositiveDelayMs(matchedValue(RESETS_IN.exec(text)))",
+    "parsePositiveDelayMs(matchedValue(RESETS_IN.exec(text))) ?? parsePositiveDelayMs(matchedValue(RETRY_DELAY.exec(text)))"
+  );
+  assert.notEqual(reordered, prRebased);
+  assert.throws(() => K.unitAntigravityQuotaOutcome(reordered), /resetAtFrom has unexpected shape/);
+  const unknownSource = prRebased.replaceAll("RESETS_IN", "RESETS_AT");
+  assert.throws(() => K.unitAntigravityQuotaOutcome(unknownSource), /resetAtFrom has unexpected shape/);
+
+  // RESETS_IN has one capture group, so a rebase may read it directly; that still counts as upstream's fix.
+  const prRebasedDirect = edited(prRebased, [["matchedValue(RESETS_IN.exec(text))", "RESETS_IN.exec(text)?.[1]"]]);
+  assert.deepEqual(K.unitAntigravityQuotaOutcome(prRebasedDirect), { state: "already", text: prRebasedDirect });
+  // Yielding to upstream still requires its RESETS_IN to capture a Go duration, and to exist at all.
+  const prBrokenResetsIn = edited(prRebased, [[RESETS_IN_LINE, "const RESETS_IN = /broken/;"]]);
+  assert.throws(() => K.unitAntigravityQuotaOutcome(prBrokenResetsIn), /RESETS_IN has unexpected shape/);
+  const prMissingResetsIn = edited(prRebased, [[`\n${RESETS_IN_LINE}`, ""]]);
+  assert.throws(() => K.unitAntigravityQuotaOutcome(prMissingResetsIn), /RESETS_IN declared 0 times/);
+  // An async resetAtFrom returns a Promise, so it is not upstream's fix either.
+  const prAsync = edited(prHead, [["function resetAtFrom(", "async function resetAtFrom("]]);
+  assert.throws(() => K.unitAntigravityQuotaOutcome(prAsync), /resetAtFrom has unexpected shape/);
+});
+
+// Applies [from, to] replacements, failing if any `from` is missing (so a fixture can't drift silently).
+function edited(src, pairs) {
+  let out = src;
+  for (const [from, to] of pairs) {
+    assert.ok(out.includes(from), `fixture edit target missing: ${from}`);
+    out = out.replace(from, to);
+  }
+  return out;
+}
+
+// Upstream's pre-fix resetAtFrom as it shipped 23 Nov 2026 (missing-`now` guard) and in Nightly 5245
+// (upstream #42339: RESETS_IN, the "Resets in 1h28m46s" status text, as the last delay source).
+const QUOTA_OUTCOME_FIXTURE_NOW_GUARD = edited(QUOTA_OUTCOME_FIXTURE, [
+  ["if (delay === void 0) return void 0;", "if (delay === void 0 || now === void 0) return void 0;"],
+]);
+const QUOTA_OUTCOME_FIXTURE_5245 = edited(QUOTA_OUTCOME_FIXTURE_NOW_GUARD, [
+  [
+    "const GO_DURATION_PART =",
+    'const RESETS_IN = /\\bResets in ((?:\\d+(?:\\.\\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?!\\w|\\.\\d)/;\nconst GO_DURATION_PART =',
+  ],
+  ["?? RETRY_DELAY.exec(text)?.[1];", "?? RETRY_DELAY.exec(text)?.[1] ?? RESETS_IN.exec(text)?.[1];"],
+]);
+
+test("antigravityQuotaOutcome patches Nightly 5245's resetAtFrom, keeping RESETS_IN and the missing-`now` guard", () => {
+  const src = `${QUOTA_OUTCOME_FIXTURE_5245}\n${PAD(6000)}`;
+  const patched = K.unitAntigravityQuotaOutcome(src);
+  assert.equal(patched.state, "patched");
+  const patchedResetFn = patched.text.slice(patched.text.indexOf("function resetAtFrom("), patched.text.indexOf("function statusError("));
+  assert.ok(/^[\x00-\x7f]*$/.test(patchedResetFn), "patched resetAtFrom helper must be pure ASCII");
+  assert.ok(patchedResetFn.includes("?? parseDelay(RESETS_IN)"), "upstream's RESETS_IN fallback must be kept");
+  const balanced = K.finishBinCli(patched.text, Buffer.byteLength(src), false);
+  assert.equal(Buffer.byteLength(balanced), Buffer.byteLength(src));
+  assert.equal(K.unitAntigravityQuotaOutcome(balanced).state, "already");
+
+  const mod = vm.runInNewContext(`${balanced}\n({ resetAtFrom, turnFailure })`, { TextDecoder });
+  const now = new Date("2026-11-21T05:00:00.000Z");
+  const encode = (s) => ({ type: 17, payload: new TextEncoder().encode(s) });
+
+  // Status text alone: the "Resets in" delay arms auto-resume.
+  const textOnly = mod.turnFailure("end_turn", encode("ARESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 1h28m46s."), now);
+  assert.equal(textOnly.failure.class, "usage_limit");
+  assert.equal(textOnly.failure.resetAt, "2026-11-21T06:28:46.000Z");
+  // A JSON quotaResetDelay still wins over the status text, as upstream orders them.
+  assert.equal(mod.resetAtFrom('Resets in 1h. {"quotaResetDelay":"10s"}', now), "2026-11-21T05:00:10.000Z");
+  // An expired timestamp gives way to the "Resets in" delay.
+  assert.equal(mod.resetAtFrom('Resets in 5m. {"quotaResetTimeStamp":"2026-11-21T00:00:00Z"}', now), "2026-11-21T05:05:00.000Z");
+  // No `now`: a valid timestamp is returned as upstream does, a delay gives nothing, and nothing throws.
+  assert.equal(mod.resetAtFrom('{"quotaResetTimeStamp":"2026-11-21T00:00:00Z"}', undefined), "2026-11-21T00:00:00Z");
+  assert.equal(mod.resetAtFrom("Resets in 5m.", undefined), undefined);
+  assert.equal(mod.resetAtFrom('{"quotaResetTimeStamp":"2026-11-21T00:00:00Z"} Resets in 5m.', null), "2026-11-21T00:00:00Z");
+  assert.equal(mod.turnFailure("end_turn", encode("RESOURCE_EXHAUSTED (code 429): quota. Resets in 5m."), undefined).failure.resetAt, null);
+});
+
+test("antigravityQuotaOutcome patches the 23 Nov shape, upgrades a v1 keeper helper in place, and fails closed on new upstream branches", () => {
+  // 23 Nov 2026: two sources plus the missing-`now` guard. v1 of the keeper helper crashed here without `now`.
+  const guarded = K.unitAntigravityQuotaOutcome(QUOTA_OUTCOME_FIXTURE_NOW_GUARD);
+  assert.equal(guarded.state, "patched");
+  assert.ok(!guarded.text.includes("RESETS_IN"), "must not invent a RESETS_IN source the build lacks");
+  const guardedMod = vm.runInNewContext(`${guarded.text}\n({ resetAtFrom })`);
+  assert.equal(guardedMod.resetAtFrom('{"quotaResetDelay":"15s"}', undefined), undefined);
+
+  // A 5051 build patched by the v1 helper (no guard) upgrades to v2 in place, then settles.
+  const v2On5051 = K.unitAntigravityQuotaOutcome(QUOTA_OUTCOME_FIXTURE).text;
+  const v1 = edited(v2On5051, [
+    ["/*t3-keeper-ag-quota-v2*/", "/*t3-keeper-ag-quota-v1*/"],
+    ["\n\tif (now == null) return validTimestamp ? timestamp : void 0;", ""],
+  ]);
+  const upgraded = K.unitAntigravityQuotaOutcome(v1);
+  assert.equal(upgraded.state, "patched");
+  assert.equal(upgraded.text, v2On5051);
+  assert.equal(K.unitAntigravityQuotaOutcome(upgraded.text).state, "already");
+
+  // A keeper helper whose delay chain was tampered with is not rebuilt from guesswork.
+  const v2 = K.unitAntigravityQuotaOutcome(QUOTA_OUTCOME_FIXTURE_5245).text;
+  const tampered = v2.replace("?? parseDelay(RESETS_IN)", "?? parseDelay(RESETS_AT)");
+  assert.notEqual(tampered, v2);
+  assert.throws(() => K.unitAntigravityQuotaOutcome(tampered), /keeper helper is malformed/);
+
+  // New upstream statements or sources are not overwritten.
+  const extraBranch = QUOTA_OUTCOME_FIXTURE_5245.replace(
+    "  let delayMs = 0;",
+    "  if (delay === \"0s\") return \"now\";\n  let delayMs = 0;"
+  );
+  assert.notEqual(extraBranch, QUOTA_OUTCOME_FIXTURE_5245);
+  assert.throws(() => K.unitAntigravityQuotaOutcome(extraBranch), /resetAtFrom has unexpected shape/);
+  const unknownSource = QUOTA_OUTCOME_FIXTURE_5245.replaceAll("RESETS_IN", "RESETS_AT");
+  assert.throws(() => K.unitAntigravityQuotaOutcome(unknownSource), /resetAtFrom has unexpected shape/);
+  const otherGuard = QUOTA_OUTCOME_FIXTURE_5245.replace("|| now === void 0)", "|| text === \"\")");
+  assert.notEqual(otherGuard, QUOTA_OUTCOME_FIXTURE_5245);
+  assert.throws(() => K.unitAntigravityQuotaOutcome(otherGuard), /resetAtFrom has unexpected shape/);
+  // RESETS_IN is read as is, so it must still capture a Go duration.
+  const brokenResetsIn = QUOTA_OUTCOME_FIXTURE_5245.replace("\\bResets in (", "\\bResets at (");
+  assert.notEqual(brokenResetsIn, QUOTA_OUTCOME_FIXTURE_5245);
+  assert.throws(() => K.unitAntigravityQuotaOutcome(brokenResetsIn), /RESETS_IN has unexpected shape/);
+
+  // A loose `now == null` guard is matched, so the helper's own guard must cover null too.
+  const looseGuard = edited(QUOTA_OUTCOME_FIXTURE_5245, [["|| now === void 0)", "|| now == null)"]]);
+  const loose = K.unitAntigravityQuotaOutcome(looseGuard);
+  assert.equal(loose.state, "patched");
+  assert.equal(vm.runInNewContext(`${loose.text}\n({ resetAtFrom })`).resetAtFrom("Resets in 5m.", null), undefined);
+  // An unfamiliar timestamp check that isn't a call fails closed with the shape error, not a TypeError.
+  const nonCallCheck = edited(QUOTA_OUTCOME_FIXTURE_5245, [["&& isSome(make$105(timestamp))) return timestamp;", "&& now !== void 0) return timestamp;"]]);
+  assert.throws(() => K.unitAntigravityQuotaOutcome(nonCallCheck), (e) => e.constructor === Error && /resetAtFrom has unexpected shape/.test(e.message));
+  // Async or generator variants would change what resetAtFrom returns.
+  for (const prefix of ["async function resetAtFrom(", "function* resetAtFrom("]) {
+    const variant = edited(QUOTA_OUTCOME_FIXTURE_5245, [["function resetAtFrom(", prefix]]);
+    assert.throws(() => K.unitAntigravityQuotaOutcome(variant), /resetAtFrom has unexpected shape/);
+  }
 });
 
 // ---------- 3. Generalized split-chunk multi-file rollback (Astra Pre-OK #3!) ----------
@@ -727,17 +874,61 @@ test("split-chunk rollback handles fit + antigravitySteer simultaneously without
   assert.ok(resB.files.binCli.buf.toString("utf8").includes("- 2-5 words, fewer than 36 characters."));
 });
 
-// ---------- 4. Installed build 5051 end-to-end & reminders integration ----------
+// ---------- 4. Installed build and legacy reminders integration ----------
 
-test("installed build 5051 patches antigravitySteer and antigravityQuotaOutcome cleanly, preserves bytes, and records restart reasons", () => {
-  fs.copyFileSync(pristine, asar);
+test("installed ACP and quota handlers keep their own code when T3 provides them", () => {
+  const plan = K.inspect(pristine);
+  const read = name => {
+    const fd = fs.openSync(pristine, "r");
+    try { return K.readEntry(fd, K.readLayout(fd), plan.targets[name]).toString(); }
+    finally { fs.closeSync(fd); }
+  };
+  const quota = read("antigravityOutcome");
+  if (!quota.includes("function statusError(")) {
+    assert.equal(plan.results.antigravityQuotaOutcome.state, "patched");
+    assert.equal(plan.results.antigravitySteer.state, "patched");
+    return;
+  }
+  for (const unit of ["antigravityQuotaOutcome", "antigravitySteer"]) assert.equal(plan.results[unit].state, "native");
+  assert.equal(Object.values(plan.files).some(f => f.rel.endsWith(".mjs")), false);
+
+  // Keeping the field name but disconnecting the declared parser must fail.
+  const broken = quota.replace("quotaResetDelay", "unusedResetDelay") + "\n// quotaResetDelay";
+  const changed = K.inspect(synthServerAsar({ "adapter.mjs": broken }));
+  assert.equal(changed.results.antigravityQuotaOutcome.state, "failed");
+  assert.deepEqual(Object.keys(changed.files), []);
+
+  // Read the real regex literals as data. No imports or top-level app code run.
+  const ast = acorn.parse(quota, { ecmaVersion: "latest", sourceType: "module" });
+  const decls = ast.body.flatMap(n => n.type === "VariableDeclaration" ? n.declarations : []);
+  const captures = (key, text) => {
+    const hits = decls.filter(d => d.init?.regex?.pattern.includes(key));
+    assert.equal(hits.length, 1, key);
+    return hits[0].init.value.exec(text)?.[1];
+  };
+  for (const input of ['{"quotaResetDelay":"2m3s"}', 'quotaResetDelay:2m3s]']) {
+    assert.equal(captures("quotaResetDelay", input), "2m3s");
+  }
+  assert.equal(captures("retryDelay", '{"retryDelay":"0.03s"}'), "0.03s");
+  assert.equal(captures("quotaResetTimeStamp", '{"quotaResetTimeStamp":"2027-01-02T12:00:00Z"}'), "2027-01-02T12:00:00Z");
+  assert.equal(captures("quotaResetDelay", '{"quotaResetDelay":"garbage"}'), undefined);
+});
+
+test("legacy split adapter patches both fixes, preserves bytes, and records restart reasons", () => {
+  fs.copyFileSync(synthServerAsar({
+    "adapter-a.mjs": ACP_STEER_FIXTURE + PAD(9000),
+    "policy-a.mjs": DISPATCH_POLICY_FIXTURE + PAD(9000),
+    "orchestrator-a.mjs": ORCHESTRATOR_STEER_FIXTURE + PAD(9000),
+    "quota-a.mjs": QUOTA_OUTCOME_FIXTURE + PAD(9000),
+  }), asar);
+  const originalSize = fs.statSync(asar).size;
   fs.rmSync(process.env.T3_KEEPER_HOME, { recursive: true, force: true });
   const before = K.inspect(asar);
   assert.equal(before.results.antigravitySteer.state, "patched");
   assert.equal(before.results.antigravityQuotaOutcome.state, "patched");
 
   const first = K.apply({ reason: "agfixes-e2e" });
-  assert.equal(first.failed.length, 0, `unexpected failures: ${JSON.stringify(first.results)}`);
+  assert.equal(fs.statSync(asar).size, originalSize);
   assert.equal(first.results.antigravitySteer.state, "patched");
   assert.equal(first.results.antigravityQuotaOutcome.state, "patched");
 

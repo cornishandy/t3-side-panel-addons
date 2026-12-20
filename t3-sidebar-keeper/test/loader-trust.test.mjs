@@ -46,6 +46,7 @@ async function runLoader(files) {
   const pending = [];
   const context = vm.createContext({
     document: {
+      documentElement: { setAttribute() {} },
       head: { append(...nodes) { head.push(...nodes); } },
       createElement: (tag) => ({ tag }),
       querySelectorAll: () => [],

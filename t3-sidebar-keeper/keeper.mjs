@@ -5,7 +5,14 @@
  *
  * Units (each applies fully or not at all; every file keeps its byte length):
  *   wrap      client/index.html   unlayered <style> so sidebar titles word-wrap
- *   minWidth  main-*.js           sidebar drag minimum 208px -> 140px
+ *                                 (T3 sidebar mode: the same bytes as a blank CSS comment)
+ *   minWidth  main-*.js           relax fixed and scaled floors, keeping measured controls
+ *                                 (T3 sidebar mode: 208px, and its own saved-width key)
+ *
+ * Sidebar mode: the "T3 Sidebar" app (t3-sidebar-control) saves a request in
+ * ~/Library/Application Support/T3 Sidebar/request.json. Only this keeper acts on it,
+ * through the same patch cycle, and only this keeper writes applied.json beside it
+ * after reading the result back from app.asar on disk.
  *   rule      server dist *.mjs   title prompt asks for 2-5 words, under 36 chars
  *   fit       server dist *.mjs   generated titles <= 40 chars, child titles <= 42; readable native ids
  *   titleGuide server dist *.mjs  one compact Titles section in every provider's instructions
@@ -107,7 +114,7 @@ const USER_DATA = process.env.T3_USER_DATA_DIR || path.join(os.homedir(), "Libra
 const FRAMEWORK = path.join(APP, "Contents/Frameworks/Electron Framework.framework/Electron Framework");
 const STYLE_ID = "t3-keeper-sidebar-2"; // bump the number when WRAP_CSS changes
 const KEEP_BACKUPS = 3;
-const KEEPER_VERSION = 21; // bump when units change so --auto re-checks an already-handled build
+const KEEPER_VERSION = 25; // bump when units change so --auto re-checks an already-handled build
 const MIN_FREE_BYTES = 1024 ** 3;
 const TMP_PREFIX = ".app.asar.t3-keeper-";
 const PARSE = { ecmaVersion: "latest", allowHashBang: true };
@@ -124,6 +131,86 @@ const WRAP_CSS = [
   ":is([data-testid=sidebar-row-card],[data-testid=sidebar-draft-row]) .h-\\[4\\.875rem\\]{height:auto;min-height:4.875rem}",
   "[data-slot=sidebar-menu-sub-button]:has([data-testid^=thread-title-]){height:auto;min-height:1.75rem;padding-block:.25rem}",
 ].join("");
+// T3 sidebar mode keeps wrap's <style> at the same length: a blank comment, so the loader's
+// room (the style's trailing spaces) is identical in both modes and switching back always fits.
+const WRAP_OFF = `/*${" ".repeat(WRAP_CSS.length - 4)}*/`;
+
+// ---------- sidebar mode (custom add-ons sidebar, or T3's own) ----------
+const SIDEBAR_DIR = process.env.T3_SIDEBAR_DIR || path.join(os.homedir(), "Library/Application Support/T3 Sidebar");
+const SIDEBAR_REQUEST = path.join(SIDEBAR_DIR, "request.json");
+const SIDEBAR_RECEIPT = path.join(SIDEBAR_DIR, "applied.json");
+const SIDEBAR_MODES = ["custom", "native"];
+// Same length, so the edit is in place. Custom keeps T3's own key (and the width saved there).
+const WIDTH_KEYS = { custom: "chat_thread_sidebar_width", native: "chat_native_sidebar_width" };
+const MIN_WIDTHS = { custom: "140", native: "208" };
+const KEEP_VERIFIED_BUILDS = 5;
+
+/** The app's saved choice. Missing means custom (today's behaviour); unreadable keeps the last verified mode. */
+function readSidebarRequest() {
+  let raw;
+  try {
+    raw = fs.readFileSync(SIDEBAR_REQUEST, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return { mode: "custom", generation: null };
+    return { mode: null, generation: null, error: `the saved choice could not be read (${error.code})` };
+  }
+  try {
+    const r = JSON.parse(raw);
+    if (SIDEBAR_MODES.includes(r?.mode) && typeof r.generation === "string" && /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/.test(r.generation)) {
+      return { mode: r.mode, generation: r.generation.toUpperCase() };
+    }
+  } catch {}
+  return { mode: null, generation: null, error: "the saved choice is not a valid sidebar request" };
+}
+
+function readSidebarReceipt() {
+  try {
+    const r = JSON.parse(fs.readFileSync(SIDEBAR_RECEIPT, "utf8"));
+    return r && typeof r === "object" ? r : {};
+  } catch {
+    return {};
+  }
+}
+
+/** The mode to stage, and a key that changes whenever the request does (so --auto re-runs once per request). */
+function sidebarTarget(request = readSidebarRequest()) {
+  const mode = request.mode ?? readSidebarReceipt().verified?.find((v) => SIDEBAR_MODES.includes(v?.mode))?.mode ?? "custom";
+  return { mode, generation: request.generation, error: request.error ?? null, key: request.error ? `unreadable:${mode}` : `${mode}:${request.generation}` };
+}
+
+/**
+ * Record what is on disk for this build and request. Verified only when wrap, minWidth and the
+ * loader read back from app.asar all match the requested mode. Per-build history, newest first.
+ */
+function writeSidebarReceipt({ target, version, check = null, live = null, reason = null, state = null, dropVersion = false }) {
+  const prev = readSidebarReceipt();
+  const at = new Date().toISOString();
+  // An unreadable request is never "verified", even though disk keeps the last good mode.
+  const ok = !state && Boolean(check?.ok) && !reason && !target.error;
+  const kept = Array.isArray(prev.verified) ? prev.verified.filter((v) => v && typeof v.version === "string") : [];
+  let verified = ok || dropVersion || state === "restored" ? kept.filter((v) => v.version !== version) : kept;
+  if (ok) verified = [{ version, build: buildLabel(version), mode: target.mode, generation: target.generation, at }, ...verified];
+  const receipt = {
+    state: state ?? (ok ? "verified" : "failed"),
+    version,
+    build: buildLabel(version),
+    keeperVersion: KEEPER_VERSION,
+    mode: target.mode,
+    generation: target.generation,
+    at,
+    live: ok ? live : (state === "waiting" ? live : null),
+    reason: ok ? null : (reason ?? target.error ?? check?.reason ?? "the result on disk did not match the request"),
+    units: check?.units ?? null,
+    verified: verified.slice(0, KEEP_VERIFIED_BUILDS),
+  };
+  try {
+    fs.mkdirSync(SIDEBAR_DIR, { recursive: true, mode: 0o700 });
+    writeFileDurable(SIDEBAR_RECEIPT, JSON.stringify(receipt, null, 2));
+  } catch (error) {
+    log(`sidebar receipt: ${error.message}`);
+  }
+  return receipt;
+}
 
 // Markup the CSS relies on; if a build drops one, --status and the notification say so.
 const WRAP_HOOKS = [
@@ -142,7 +229,8 @@ const INLINE_STYLE_CSP = "style-src 'self' 'unsafe-inline'";
 // window focus. Silent when the service is down. ASCII only and no "<" inside, so its bytes are
 // exact and "</script>" ends it. Bump the number in EXTRAS_ID when the loader changes.
 // The public key is read from loader-key.json at patch time and baked into this string.
-const EXTRAS_ID = "t3x-boot-2";
+// t3x-boot-3 (25 Nov 2026) also stamps the sidebar mode on <html> before first paint.
+const EXTRAS_ID = "t3x-boot-3";
 const LOADER_KEY = process.env.T3X_LOADER_KEY || path.join(os.homedir(), ".local/share/t3-extras/loader-key.json");
 
 /** Which loader key the last pass saw ("missing" when none), so a new key re-patches the loader. */
@@ -154,11 +242,15 @@ function loaderKeyId() {
   }
 }
 
-function extrasBoot(spki) {
+function extrasBoot(spki, mode = "custom") {
   if (typeof spki !== "string" || !/^[A-Za-z0-9+/]+=*$/.test(spki) || spki.length > 200) {
     throw new Error("loader key is not SPKI base64");
   }
-  const body = `(()=>{try{const u="http://127.0.0.1:8793/",d=document,w=window,k="${spki}";let v;` +
+  if (!SIDEBAR_MODES.includes(mode)) throw new Error("unknown sidebar mode");
+  // The mode is part of this page's bytes: set synchronously in <head>, before the add-ons
+  // (or any network reply) can run, and fixed for the whole page load.
+  const body = `(()=>{try{const u="http://127.0.0.1:8793/",d=document,w=window,k="${spki}";` +
+    `d.documentElement.setAttribute("data-t3-sidebar-mode","${mode}");let v;` +
     `const g=p=>fetch(u+p,{cache:"no-store"}).then(r=>r.ok?r.text():Promise.reject()),` +
     `b=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0)),` +
     `L=()=>Promise.all([g("version"),g("extras.css"),g("extras.js"),g("extras.sig")]).then(([n,c,j,sg])=>` +
@@ -562,6 +654,73 @@ function liveUpdate(fd, layout, items, hooks = {}) {
 }
 
 /**
+ * A sidebar-mode switch on the keeper's own output while T3 has that same file open: write
+ * the two renderer files into it in place, so the copy T3 reads on Shift-Cmd-R is the copy on
+ * disk. (A clone and rename would leave T3 on the old copy, and the next switch could then only
+ * show after a restart.) Same checks as commit; same-length edits; read back after writing.
+ */
+function commitInPlace({ checked, version, layout, items, guard = () => true }) {
+  const fuse = integrityFuse();
+  if (fuse !== "off") throw new Error(`Electron asar integrity check is ${fuse}; patching would stop T3 starting`);
+  const free = fs.statfsSync(path.dirname(ASAR));
+  if (free.bavail * free.bsize < MIN_FREE_BYTES) throw new Error("less than 1 GB free disk space");
+  const fd = fs.openSync(ASAR, "r+");
+  const written = [];
+  try {
+    if (!sameFile(identityOfFd(fd), checked)) throw new Error("app.asar was replaced; will retry");
+    const now = readLayout(fd);
+    if (!now.headerBuf.equals(layout.headerBuf)) throw new Error("app.asar changed while planning; will retry");
+    // The same header writeEntries would produce (each file's integrity hash), as changed spans only.
+    const header = structuredClone(now.header);
+    const spans = [];
+    for (const f of items) {
+      if (!readEntry(fd, now, f.rel).equals(f.original)) throw new Error(`${f.rel} changed while planning; will retry`);
+      const entry = entryAt(header, f.rel);
+      if (!entry || f.buf.length !== entry.size) throw new Error(`size mismatch for ${f.rel}`);
+      entry.integrity = integrityOf(f.buf, entry.integrity?.blockSize ?? 4194304);
+      const span = changedSpan(f.original, f.buf);
+      if (span) spans.push({ at: now.dataOffset + Number(entry.offset) + span[0], bytes: f.buf.subarray(span[0], span[1]), before: f.original.subarray(span[0], span[1]) });
+    }
+    const headerBuf = Buffer.from(JSON.stringify(header), "utf8");
+    if (headerBuf.length !== now.headerSize) throw new Error("header length changed; nothing written");
+    const hspan = changedSpan(now.headerBuf, headerBuf);
+    if (hspan) spans.push({ at: 16 + hspan[0], bytes: headerBuf.subarray(hspan[0], hspan[1]), before: now.headerBuf.subarray(hspan[0], hspan[1]) });
+    // Last-moment checks, as commit makes before its rename.
+    if (bundleVersion() !== version) throw new Error("T3 was updated meanwhile; will retry");
+    if (!guard()) throw new Error("T3 for this build is no longer running; will retry");
+    if (!sameFile(asarIdentity(), checked)) throw new Error("app.asar was replaced; will retry");
+    for (const w of spans) {
+      written.push(w);
+      const n = fs.writeSync(fd, w.bytes, 0, w.bytes.length, w.at);
+      if (n !== w.bytes.length) throw new Error("short write");
+    }
+    fs.fsyncSync(fd);
+    for (const f of items) {
+      if (!readEntry(fd, now, f.rel).equals(f.buf)) throw new Error(`${f.rel} did not read back`);
+    }
+    if (!readAt(fd, 16, headerBuf.length).equals(headerBuf)) throw new Error("header read-back did not match");
+    return { live: "updated", produced: identityOfFd(fd) };
+  } catch (error) {
+    // Put back every span already written, newest first, so the file is the old one again.
+    let torn = false;
+    for (const w of written.reverse()) {
+      try {
+        const n = fs.writeSync(fd, w.before, 0, w.before.length, w.at);
+        if (n !== w.before.length) torn = true;
+      } catch {
+        torn = true;
+      }
+    }
+    try { fs.fsyncSync(fd); } catch {}
+    if (written.length) log(`in-place sidebar write failed (${error.message}); ${torn ? "torn: run --restore" : "rolled back"}`);
+    throw torn ? new Error(`${error.message}; the rollback was incomplete, run --restore`) : error;
+  } finally {
+    fs.closeSync(fd);
+    clearCaches();
+  }
+}
+
+/**
  * Patch a clone, verify it, and rename it over app.asar. Then write the same bytes into
  * the old copy, which the running app still has open (live effect after Shift-Cmd-R).
  * "checked" is the app.asar identity that was approved for writing; any other file aborts.
@@ -729,7 +888,18 @@ const sameTokens = (a, b, sourceType) => {
 
 /** wrap: <style> in index.html; room comes from whole-line // comments in the boot script (found by acorn). */
 function unitWrap(text, ctx) {
-  if (text.includes(`<style id="${STYLE_ID}">`)) return { state: "already", text };
+  const css = ctx.sidebarMode === "native" ? WRAP_OFF : WRAP_CSS;
+  const styleTag = `<style id="${STYLE_ID}">`;
+  const present = text.indexOf(styleTag);
+  if (present >= 0) {
+    // Same-length swap between the wrap CSS and its blank comment, in either direction.
+    const start = present + styleTag.length;
+    const now = text.slice(start, start + WRAP_CSS.length);
+    const rest = text.slice(start + WRAP_CSS.length, text.indexOf("</style>", start));
+    if ((now !== WRAP_CSS && now !== WRAP_OFF) || !/^ *$/.test(rest)) throw new Error("wrap's <style> changed shape; run --restore first");
+    if (now === css) return { state: "already", text };
+    return { state: "patched", text: text.slice(0, start) + css + text.slice(start + WRAP_CSS.length) };
+  }
   if (text.includes('<style id="t3-keeper-sidebar')) throw new Error("an older keeper style is present; run --restore first");
   if (!ctx.desktopMain.includes(INLINE_STYLE_CSP)) throw new Error("T3's content policy may block inline styles");
   const open = text.indexOf("<script>");
@@ -749,10 +919,10 @@ function unitWrap(text, ctx) {
   }
   if (!sameTokens(script, kept, "script")) throw new Error("comment strip would change the boot script");
   const stripped = text.slice(0, open + 8) + kept + text.slice(close);
-  const tag = `<style id="${STYLE_ID}">${WRAP_CSS}</style>\n  `;
+  const tag = `<style id="${STYLE_ID}">${css}</style>\n  `;
   const room = Buffer.byteLength(text) - Buffer.byteLength(stripped) - Buffer.byteLength(tag);
   if (room < 0) throw new Error(`index.html needs ${-room} more bytes`);
-  const padded = `<style id="${STYLE_ID}">${WRAP_CSS}${" ".repeat(room)}</style>\n  `;
+  const padded = `<style id="${STYLE_ID}">${css}${" ".repeat(room)}</style>\n  `;
   const at = stripped.indexOf("</head>");
   return { state: "patched", text: stripped.slice(0, at) + padded + stripped.slice(at) };
 }
@@ -815,7 +985,7 @@ function unitExtras(text, ctx) {
   const spki = ctx.loaderKey ?? null;
   let boot = null;
   try {
-    if (spki) boot = extrasBoot(spki);
+    if (spki) boot = extrasBoot(spki, ctx.sidebarMode ?? "custom");
   } catch {
     boot = null;
   }
@@ -854,12 +1024,19 @@ const MIN_WIDTH_PATTERNS = [
   /\?[\w$]+:Math\.max\((208|140),[\w$]+\),/g,
 ];
 
-/** minWidth: the three 208s right after the chat_thread_sidebar_width key, each confirmed as a number token. */
-function unitMinWidth(text) {
+/**
+ * minWidth: the three 208s right after the chat_thread_sidebar_width key, each confirmed as a number token.
+ * T3 sidebar mode puts T3's 208 back and saves its width under its own key (same length), so a native
+ * drag never overwrites the narrower custom width, and the custom width is back on returning.
+ */
+function unitMinWidth(text, ctx = {}) {
+  const mode = ctx.sidebarMode === "native" ? "native" : "custom";
+  const want = MIN_WIDTHS[mode];
+  const wantKey = WIDTH_KEYS[mode];
   let anchor = -1;
   const regionTokens = [];
   for (const token of acorn.tokenizer(text, { ...PARSE, sourceType: "module" })) {
-    if (anchor < 0 && token.type.label === "name" && /^[\w$]+=`chat_thread_sidebar_width`/.test(text.slice(token.start, token.start + 100))) anchor = token.start;
+    if (anchor < 0 && token.type.label === "name" && /^[\w$]+=`chat_(?:thread|native)_sidebar_width`/.test(text.slice(token.start, token.start + 100))) anchor = token.start;
     if (anchor >= 0) {
       if (token.start > anchor + 900) break;
       regionTokens.push(token);
@@ -867,9 +1044,58 @@ function unitMinWidth(text) {
   }
   if (anchor < 0) throw new Error("sidebar width key not found");
   const region = text.slice(anchor, anchor + 900);
+  const keyMatch = region.match(/^([\w$]+)=`(chat_(?:thread|native)_sidebar_width)`/);
+  const keyAt = anchor + keyMatch[1].length + 2;
+  const keyToken = regionTokens.find((t) => t.start === keyAt);
+  if (keyToken?.type.label !== "template" || keyToken.value !== keyMatch[2] || keyToken.end !== keyAt + wantKey.length) throw new Error("sidebar width key is not a plain template literal");
+  // Separate widths need T3 to read and write its width through this one key. (Custom mode with
+  // T3's own key is today's behaviour, so a stray copy elsewhere is only checked for a switch.)
+  if ((mode === "native" || keyMatch[2] !== wantKey) && text.split(WIDTH_KEYS.custom).length + text.split(WIDTH_KEYS.native).length !== 3) {
+    throw new Error("the sidebar width key appears more than once");
+  }
+  const withKey = (next) => (keyMatch[2] === wantKey ? next : next.slice(0, keyAt) + wantKey + next.slice(keyAt + wantKey.length));
+  // Customizable rows also reserve room based on the interface font. A pixel
+  // change alone still leaves the 13em floor at 208px at the usual 16px size.
+  // Keep measured controls, the chat reserve and scaling for large fonts intact.
+  const scaled = region.match(/^([\w$]+)=`chat_(?:thread|native)_sidebar_width`,([\w$]+)=256,([\w$]+)=(13|8 ),([\w$]+)=(208|140);/);
+  if (scaled) {
+    const [, , initial, em, scale, min, px] = scaled;
+    if (new Set([scaled[1], initial, em, min]).size !== 4 ||
+        text.split(WIDTH_KEYS.custom).length + text.split(WIDTH_KEYS.native).length !== 3) {
+      throw new Error("ambiguous sidebar width declaration");
+    }
+    if ((scale === "13") !== (px === "208")) throw new Error("sidebar width clamp is half-patched");
+    // Check the four consecutive functions, binding each parameter to its
+    // use. A matching number in an unrelated clamp is not a width setting.
+    let rest = region.slice(scaled[0].length);
+    const take = pattern => {
+      const match = rest.match(pattern);
+      if (!match) throw new Error("scaled sidebar width clamp changed shape");
+      rest = rest.slice(match[0].length);
+      return match;
+    };
+    const floor = take(/^function [\w$]+\(([\w$]+),([\w$]+)\)\{return Math\.max\(([\w$]+),([\w$]+)\*\2,Math\.ceil\(\1\)\)\}/);
+    const ceiling = take(/^function [\w$]+\(([\w$]+),([\w$]+)=([\w$]+)\)\{return Math\.max\(\2,Math\.floor\(\1\)-640\)\}/);
+    take(/^function [\w$]+\(([\w$]+),([\w$]+),([\w$]+)\)\{return Math\.min\(\3,Math\.max\(\2,\1\)\)\}/);
+    const stored = take(/^function [\w$]+\(([\w$]+)\)\{return \1===null\?([\w$]+):Math\.max\(([\w$]+),\1\)\}/);
+    if (floor[3] !== min || floor[4] !== em || ceiling[3] !== min || stored[2] !== initial || stored[3] !== min ||
+        [floor[1], floor[2]].some(name => name === min || name === em) ||
+        [ceiling[1], ceiling[2]].includes(min) || [min, initial].includes(stored[1])) {
+      throw new Error("scaled sidebar width clamp changed shape");
+    }
+    const at = anchor + scaled[0].length - 4;
+    const scaleAt = at - min.length - 4;
+    const numeric = (pos, value) => regionTokens.some(t => t.start === pos && t.type.label === "num" && t.value === Number(value));
+    if (!numeric(at, px) || !numeric(scaleAt, scale)) throw new Error("invalid sidebar width literals");
+    const detail = `Minimum is the largest of ${want}px, ${mode === "native" ? 13 : 8} times the font size and the measured title bar controls`;
+    if (px === want && keyMatch[2] === wantKey) return { state: "already", text, detail };
+    const next = text.slice(0, scaleAt) + (mode === "native" ? "13" : "8 ") +
+      text.slice(scaleAt + 2, at) + want + text.slice(at + 3);
+    return { state: "patched", text: withKey(next), detail };
+  }
   // Newer builds share one minimum constant across all three clamps. Bind its
   // name through the anchored declaration, then confirm every clamp uses it.
-  const shared = region.match(/^([\w$]+)=`chat_thread_sidebar_width`,[\w$]+=256,([\w$]+)=(208|140);/);
+  const shared = region.match(/^([\w$]+)=`chat_(?:thread|native)_sidebar_width`,[\w$]+=256,([\w$]+)=(208|140);/);
   if (shared) {
     const name = shared[2].replace(/[$]/g, "\\$");
     const checks = [
@@ -885,28 +1111,28 @@ function unitMinWidth(text) {
     const at = anchor + shared[0].lastIndexOf(shared[3]);
     const number = regionTokens.find((t) => t.start === at);
     if (number?.type.label !== "num" || number.value !== Number(shared[3]) || number.end !== at + 3) throw new Error("sidebar minimum is not a number literal");
-    if (shared[3] === "140") return { state: "already", text };
-    return { state: "patched", text: text.slice(0, at) + "140" + text.slice(at + 3) };
+    if (shared[3] === want && keyMatch[2] === wantKey) return { state: "already", text };
+    return { state: "patched", text: withKey(text.slice(0, at) + want + text.slice(at + 3)) };
   }
   const found = MIN_WIDTH_PATTERNS.map((re) => [...region.matchAll(re)]);
   if (found.some((m) => m.length !== 1)) throw new Error("sidebar width clamp changed shape");
   const values = found.map(([m]) => m[1]);
-  if (values.every((v) => v === "140")) return { state: "already", text };
-  if (!values.every((v) => v === "208")) throw new Error("sidebar width clamp is half-patched");
-  const spots = found.map(([m]) => anchor + m.index + m[0].indexOf("208")).sort((a, b) => a - b);
+  if (!values.every((v) => v === values[0])) throw new Error("sidebar width clamp is half-patched");
+  if (values[0] === want && keyMatch[2] === wantKey) return { state: "already", text };
+  const spots = found.map(([m]) => anchor + m.index + m[0].indexOf(values[0])).sort((a, b) => a - b);
   let i = 0;
   for (const t of acorn.tokenizer(text, { ...PARSE, sourceType: "module" })) {
-    if (t.start > spots[i]) throw new Error("208 is not a token of its own");
+    if (t.start > spots[i]) throw new Error(`${values[0]} is not a token of its own`);
     if (t.start === spots[i]) {
-      if (t.type.label !== "num" || t.value !== 208 || t.end !== t.start + 3) throw new Error("208 is not a number literal");
+      if (t.type.label !== "num" || t.value !== Number(values[0]) || t.end !== t.start + 3) throw new Error(`${values[0]} is not a number literal`);
       i += 1;
       if (i === spots.length) break;
     }
   }
-  if (i !== spots.length) throw new Error("208 literals not found by the tokenizer");
+  if (i !== spots.length) throw new Error(`${values[0]} literals not found by the tokenizer`);
   let next = text;
-  for (const at of spots) next = next.slice(0, at) + "140" + next.slice(at + 3);
-  return { state: "patched", text: next };
+  for (const at of spots) next = next.slice(0, at) + want + next.slice(at + 3);
+  return { state: "patched", text: withKey(next) };
 }
 
 const RULE_FROM = "- 3-8 words, fewer than 40 characters.";
@@ -1252,6 +1478,9 @@ function absorb(text, targetBytes, sourceType, comments = null) {
 }
 
 const ANTIGRAVITY_UA_MARK = "`antigravity/hub/";
+// The quota call that probe makes. Nightly 0.1.13-nightly.20261125.5258 removed the probe and this
+// call together; while neither appears in any server bundle, geminiQuota has nothing to fix ("absent").
+const GEMINI_QUOTA_ENDPOINT = "retrieveUserQuotaSummary";
 const ANTIGRAVITY_UA_FROM = "`antigravity/hub/1.0.0 (aidev_client;";
 const ANTIGRAVITY_UA_TO = "`antigravity/hub/2.24.0 (aidev_client;";
 const ANTIGRAVITY_UA_RE = /`antigravity\/hub\/(\d+)\.(\d+)\.(\d+) \(aidev_client;/g;
@@ -1280,8 +1509,8 @@ const isDarwinTest = (t) =>
   [t.left, t.right].some((x) => x.type === "Literal" && x.value === "darwin");
 
 /**
- * firstClick: Electron's acceptFirstMouse, added to the darwin branch of
- * getWindowTitleBarOptions, which the main window spreads into its BrowserWindow options.
+ * firstClick: add Electron's acceptFirstMouse to the main Mac window only.
+ * Use the helper only on older builds where no popout shares it.
  * Without it, the first click on an inactive T3 window only brings the window forward.
  * Main-process code, so it starts at T3's next launch. Byte balance is done in plan().
  */
@@ -1289,7 +1518,46 @@ function unitFirstClick(text) {
   const ast = acorn.parse(text, { ...PARSE, sourceType: "script" });
   const fns = ast.body.filter((n) => n.type === "FunctionDeclaration" && n.id?.name === "getWindowTitleBarOptions");
   if (fns.length !== 1) throw new Error(`getWindowTitleBarOptions declared ${fns.length} times`);
-  if (text.split("...getWindowTitleBarOptions(").length !== 2) throw new Error("the main window no longer spreads getWindowTitleBarOptions");
+  // Newer desktop builds share this helper with a popout. Change only the
+  // main window's Mac options. The single-spread legacy path is unchanged.
+  const spreads = [], mainOptions = new Set();
+  walkAst(ast, n => {
+    if ((n.type === "NewExpression" && (n.callee.name === "BrowserWindow" ||
+         (n.callee.object?.name === "electron" && n.callee.property?.name === "BrowserWindow"))) ||
+        (n.type === "CallExpression" && n.callee.type === "MemberExpression" &&
+         n.callee.object.name === "electronWindow" && n.callee.property.name === "create")) {
+      mainOptions.add(n.arguments[0]);
+    }
+    if (n.type === "ObjectExpression" && n.properties.some(p => p.type === "SpreadElement" &&
+        p.argument.type === "CallExpression" && p.argument.callee.name === "getWindowTitleBarOptions")) spreads.push(n);
+  });
+  if (spreads.length === 2) {
+    const main = spreads.filter(n => mainOptions.has(n) && n.properties.some(p => keyName(p) === "webPreferences") &&
+      n.properties.some(p => keyName(p) === "title" && text.slice(p.value.start, p.value.end) === "environment.displayName"));
+    const popup = spreads.filter(n => n.properties.some(p => keyName(p) === "width" &&
+      text.slice(p.value.start, p.value.end).includes("THREAD_POPOUT_SIZE.width")));
+    if (main.length !== 1 || popup.length !== 1 || main[0] === popup[0] ||
+        spreads.some(n => n.properties.filter(p => p.type === "SpreadElement" &&
+          text.slice(p.argument.start, p.argument.end) === "getWindowTitleBarOptions(shouldUseDarkColors, environment.platform)").length !== 1)) {
+      throw new Error("ambiguous window title bar consumers");
+    }
+    const branches = main[0].properties.filter(p => p.type === "SpreadElement" &&
+      p.argument.type === "ConditionalExpression" && isDarwinTest(p.argument.test) &&
+      text.slice(p.argument.test.left.start, p.argument.test.left.end) === "environment.platform");
+    const mac = branches[0]?.argument.consequent;
+    if (branches.length !== 1 || mac?.type !== "ObjectExpression" || !mac.properties.some(p => keyName(p) === "disableAutoHideCursor")) {
+      throw new Error("main window Mac options changed shape");
+    }
+    const count = text.split("acceptFirstMouse").length - 1;
+    if (count === 1 && mac.properties.some(p => keyName(p) === "acceptFirstMouse" && p.value.value === true)) return { state: "already", text };
+    if (count) throw new Error("T3 now sets acceptFirstMouse itself");
+    return { state: "patched", text: text.slice(0, mac.start + 1) + FIRST_CLICK + text.slice(mac.start + 1) };
+  }
+  if (spreads.length !== 1 || !mainOptions.has(spreads[0]) ||
+      spreads[0].properties.some(p => keyName(p) === "width" && text.slice(p.value.start, p.value.end).includes("THREAD_POPOUT_SIZE")) ||
+      text.split("...getWindowTitleBarOptions(").length !== 2) {
+    throw new Error("the main window no longer spreads getWindowTitleBarOptions");
+  }
   const branches = fns[0].body.body.filter((s) => s.type === "IfStatement" && isDarwinTest(s.test));
   if (branches.length !== 1) throw new Error("the Mac branch of getWindowTitleBarOptions changed shape");
   let ret = branches[0].consequent;
@@ -1658,14 +1926,26 @@ function topLevelDecls(ast) {
   return out;
 }
 
+// Most bundles contain Unicode escapes inside strings. Avoid parsing them
+// all for every target, while still accepting escaped JS identifiers. The
+// AST, never this prefilter, decides whether a declaration really exists.
+function mayContainIdentifier(text, name) {
+  if (text.includes(name)) return true;
+  if (!text.includes("\\u")) return false;
+  return text.replace(/\\u(?:([\da-fA-F]{4})|\{([\da-fA-F]+)\})/g, (raw, fixed, braced) => {
+    const code = Number.parseInt(fixed || braced, 16);
+    return code < 128 ? String.fromCharCode(code) : raw;
+  }).includes(name);
+}
+
 function hasTopLevelFunction(text, name, getAst = null) {
-  if (!text.includes(name) && !text.includes("\\u")) return false;
+  if (!mayContainIdentifier(text, name)) return false;
   const ast = getAst ? getAst() : parseTopModule(text);
   return topLevelDecls(ast).some((n) => n.type === "FunctionDeclaration" && n.id?.name === name);
 }
 
 function hasTopLevelArrayVar(text, name, getAst = null) {
-  if (!text.includes(name) && !text.includes("\\u")) return false;
+  if (!mayContainIdentifier(text, name)) return false;
   const ast = getAst ? getAst() : parseTopModule(text);
   return topLevelDecls(ast)
     .filter((n) => n.type === "VariableDeclaration")
@@ -2008,14 +2288,18 @@ function unitAntigravitySteer(text, opts = {}) {
     });
     if (getFnMatches.length !== 1) throw new Error("AcpAdapterV2.steerWithPrompt Ref.get(activeTurn) binding changed shape");
     const getFn = getFnMatches[0];
-    const cbCalls = [];
+    // Later builds also use this callback for acknowledgements and error recovery.
+    // Only the callback producing "steered" owns the dispatch and its context mutations.
+    const dispatchCalls = [];
     walkAst(steerFn.body, (n) => {
-      if (n.type === "CallExpression" && n.callee.type === "Identifier" && n.callee.name === "runRuntimeCallbackAtGeneration" && n.arguments.length === 2) {
-        cbCalls.push(n);
-      }
+      if (n.type !== "VariableDeclarator" || n.id?.name !== "steered" ||
+          n.init?.type !== "YieldExpression" || !n.init.delegate) return;
+      const call = n.init.argument;
+      if (call?.type === "CallExpression" && call.callee.type === "Identifier" &&
+          call.callee.name === "runRuntimeCallbackAtGeneration" && call.arguments.length === 2) dispatchCalls.push(call);
     });
-    if (cbCalls.length !== 1) throw new Error(`runRuntimeCallbackAtGeneration inside steerWithPrompt found ${cbCalls.length} times`);
-    const genArg = cbCalls[0].arguments[1];
+    if (dispatchCalls.length !== 1) throw new Error(`steer dispatch callback found ${dispatchCalls.length} times`);
+    const genArg = dispatchCalls[0].arguments[1];
     const cbFn = genArg?.type === "CallExpression" ? genArg.arguments[0] : null;
     if (cbFn?.type !== "FunctionExpression" || !cbFn.generator || cbFn.body?.type !== "BlockStatement" || cbFn.body.body.length < 1) {
       throw new Error("steerWithPrompt callback generator changed shape");
@@ -2213,12 +2497,14 @@ function unitAntigravitySteer(text, opts = {}) {
       throw new Error("dispatchQueuedMessagePromoteToSteer signature changed shape");
     }
     const promoteBody = promoteFn.body.body;
-    const goalIfIdx = promoteBody.findIndex((s) =>
-      s.type === "IfStatement" &&
-      s.test.type === "LogicalExpression" && s.test.operator === "||" &&
-      countIdentifiers(s.test.left, "goalCommand") > 0 &&
-      countIdentifiers(s.test.right, "isSlashCommand") > 0
-    );
+    const isGoalOrSlash = (test) => test?.type === "LogicalExpression" && test.operator === "||" &&
+      countIdentifiers(test.left, "goalCommand") > 0 && countIdentifiers(test.right, "isSlashCommand") > 0;
+    const commandIdx = promoteBody.findIndex((s) => s.type === "VariableDeclaration" && s.kind === "const" &&
+      s.declarations.some((d) => d.id?.name === "isCommand" && isGoalOrSlash(d.init)));
+    const goalIfIdx = promoteBody.findIndex((s, i) => s.type === "IfStatement" && (isGoalOrSlash(s.test) ||
+      (commandIdx >= 0 && i > commandIdx && s.test.type === "LogicalExpression" && s.test.operator === "||" &&
+       s.test.left.type === "Identifier" && s.test.left.name === "isCommand" &&
+       s.test.right.type === "Identifier" && s.test.right.name === "needsOwnTurn")));
     if (goalIfIdx < 0) throw new Error("dispatchQueuedMessagePromoteToSteer goal/slash branch changed shape");
     const goalIf = promoteBody[goalIfIdx];
     const stopsDecls = [];
@@ -2275,7 +2561,7 @@ function unitAntigravitySteer(text, opts = {}) {
   return { state: "patched", text: next };
 }
 
-const AG_QUOTA_MARK = "/*t3-keeper-ag-quota-v1*/";
+const AG_QUOTA_MARK = "/*t3-keeper-ag-quota-v2*/"; // v2: guards a missing `now`, keeps RESETS_IN
 const AG_QUOTA_STATUS_ERROR_SRC = "/(CANCELLED|UNKNOWN|INVALID_ARGUMENT|DEADLINE_EXCEEDED|NOT_FOUND|ALREADY_EXISTS|PERMISSION_DENIED|RESOURCE_EXHAUSTED|FAILED_PRECONDITION|ABORTED|OUT_OF_RANGE|UNIMPLEMENTED|INTERNAL|UNAVAILABLE|DATA_LOSS|UNAUTHENTICATED) \\(code (\\d{3})\\): (\\P{Cc}+)/u";
 const AG_QUOTA_EXHAUSTED_SRC = '/(?:"reason"\\s*:\\s*"QUOTA_EXHAUSTED"|\\breason:QUOTA_EXHAUSTED\\b)/';
 const AG_QUOTA_RESET_TS_SRC = '/(?:"quotaResetTimeStamp"\\s*:\\s*"([^"\\s]+)"|\\bquotaResetTimeStamp:([^\\s\\],}]+))/';
@@ -2335,7 +2621,49 @@ function normalizeMicro(s) {
   return s.replaceAll("\\u00b5", "\u00b5").replaceAll("\\u03bc", "\u03bc");
 }
 
-function buildResetAtFrom({ textParam, nowParam, isSomeFn, makeFn, formatIsoFn, addFn }) {
+// Delay sources resetAtFrom reads, in upstream's order. Nightly 5245 (upstream #42339) adds
+// RESETS_IN ("Resets in 1h28m46s" in the status text) as a third, last fallback.
+const AG_QUOTA_DELAY_CHAINS = [
+  ["RESET_DELAY", "RETRY_DELAY"],
+  ["RESET_DELAY", "RETRY_DELAY", "RESETS_IN"],
+];
+
+function isKnownDelayChain(names) {
+  return Array.isArray(names) &&
+    AG_QUOTA_DELAY_CHAINS.some((c) => c.length === names.length && c.every((n, i) => n === names[i]));
+}
+
+// Flattens a left-associative `a ?? b ?? c` chain into [a, b, c].
+function flattenNullish(node, out = []) {
+  if (node?.type === "LogicalExpression" && node.operator === "??") {
+    flattenNullish(node.left, out);
+    out.push(node.right);
+  } else {
+    out.push(node);
+  }
+  return out;
+}
+
+// Each element through `nameOf` (regex identifier or null); null unless every element maps
+// and the whole chain is one of AG_QUOTA_DELAY_CHAINS.
+function delayChainNames(node, nameOf) {
+  const names = flattenNullish(node).map(nameOf);
+  return names.every((n) => typeof n === "string") && isKnownDelayChain(names) ? names : null;
+}
+
+// RESETS_IN is upstream's own regex; the keeper only reads it, so check it still captures a Go duration
+// in group 1 (every shape that reads it, upstream's `RESETS_IN.exec(text)?.[1]` included, reads group 1).
+function checkDelaySources(ast, names) {
+  if (!names.includes("RESETS_IN")) return;
+  const re = compileQuotaRegex(findUniqueTopVar(ast, "RESETS_IN"), ast);
+  const ok = re && !re.global && !re.sticky &&
+    re.exec("Individual quota reached. Resets in 1h28m46s.")?.[1] === "1h28m46s" &&
+    re.exec("Resets in 0.5s")?.[1] === "0.5s" &&
+    re.exec("Resets in soon.") === null;
+  if (!ok) throw new Error("RESETS_IN has unexpected shape");
+}
+
+function buildResetAtFrom({ textParam, nowParam, isSomeFn, makeFn, formatIsoFn, addFn, delaySources }) {
   return [
     `function resetAtFrom(${textParam}, ${nowParam}) {`,
     `\t${AG_QUOTA_MARK}`,
@@ -2349,8 +2677,9 @@ function buildResetAtFrom({ textParam, nowParam, isSomeFn, makeFn, formatIsoFn, 
     `\t};`,
     `\tconst timestamp = pick(RESET_TIMESTAMP.exec(${textParam}));`,
     `\tconst validTimestamp = timestamp !== void 0 && ${isSomeFn}(${makeFn}(timestamp));`,
+    `\tif (${nowParam} == null) return validTimestamp ? timestamp : void 0;`,
     `\tif (validTimestamp && Date.parse(timestamp) > Date.parse(${formatIsoFn}(${nowParam}))) return timestamp;`,
-    `\tconst delayMs = parseDelay(RESET_DELAY) ?? parseDelay(RETRY_DELAY);`,
+    `\tconst delayMs = ${delaySources.map((re) => `parseDelay(${re})`).join(" ?? ")};`,
     `\treturn delayMs !== void 0 ? ${formatIsoFn}(${addFn}(${nowParam}, { milliseconds: delayMs })) : validTimestamp ? timestamp : void 0;`,
     `}`,
   ].join("\n");
@@ -2430,6 +2759,53 @@ function isDurationProduct(expr, amount, unit) {
   return (isAmount(expr.left) && isUnitLookup(expr.right)) || (isAmount(expr.right) && isUnitLookup(expr.left));
 }
 
+// `let delayMs = 0;` then
+// `for (const [, amount, unit] of delay.matchAll(GO_DURATION_PART)) delayMs += Number(amount) * (GO_DURATION_UNIT_MS[unit] ?? 0);`
+// Returns the accumulator's name, or null.
+function durationAccumulator(initStmt, loopStmt, delayIdent) {
+  if (initStmt?.type !== "VariableDeclaration" || (initStmt.kind !== "let" && initStmt.kind !== "var") || initStmt.declarations.length !== 1) return null;
+  const initDecl = initStmt.declarations[0];
+  if (initDecl.id?.type !== "Identifier" || initDecl.init?.type !== "Literal" || initDecl.init.value !== 0) return null;
+  const acc = initDecl.id.name;
+  if (loopStmt?.type !== "ForOfStatement" || loopStmt.left.type !== "VariableDeclaration" || loopStmt.left.declarations.length !== 1) {
+    return null;
+  }
+  const pat = loopStmt.left.declarations[0].id;
+  if (pat?.type !== "ArrayPattern" || pat.elements.length !== 3 ||
+      pat.elements[1]?.type !== "Identifier" || pat.elements[2]?.type !== "Identifier") {
+    return null;
+  }
+  const amount = pat.elements[1].name;
+  const unit = pat.elements[2].name;
+  if (loopStmt.right.type !== "CallExpression" ||
+      !isMemberIdent(loopStmt.right.callee, delayIdent, "matchAll") ||
+      loopStmt.right.arguments.length !== 1 ||
+      loopStmt.right.arguments[0].type !== "Identifier" ||
+      loopStmt.right.arguments[0].name !== "GO_DURATION_PART") {
+    return null;
+  }
+  let loopBody = loopStmt.body;
+  if (loopBody.type === "BlockStatement") {
+    if (loopBody.body.length !== 1) return null;
+    loopBody = loopBody.body[0];
+  }
+  if (loopBody.type !== "ExpressionStatement" || loopBody.expression.type !== "AssignmentExpression") return null;
+  const assign = loopBody.expression;
+  if (assign.left.type !== "Identifier" || assign.left.name !== acc) return null;
+  const validAccum = (assign.operator === "+=" && isDurationProduct(assign.right, amount, unit)) ||
+    (assign.operator === "=" && assign.right.type === "BinaryExpression" && assign.right.operator === "+" &&
+     ((assign.right.left.type === "Identifier" && assign.right.left.name === acc && isDurationProduct(assign.right.right, amount, unit)) ||
+      (assign.right.right.type === "Identifier" && assign.right.right.name === acc && isDurationProduct(assign.right.left, amount, unit))));
+  return validAccum ? acc : null;
+}
+
+// `acc > 0` or `0 < acc`
+function isPositiveTest(test, acc) {
+  return test?.type === "BinaryExpression" &&
+    ((test.operator === ">" && test.left.type === "Identifier" && test.left.name === acc && test.right.type === "Literal" && test.right.value === 0) ||
+     (test.operator === "<" && test.right.type === "Identifier" && test.right.name === acc && test.left.type === "Literal" && test.left.value === 0));
+}
+
 function isDurationLoopBody(stmts, delayIdent) {
   if (stmts.length !== 4) return false;
   const [guardStmt, initStmt, loopStmt, retStmt] = stmts;
@@ -2449,48 +2825,13 @@ function isDurationLoopBody(stmts, delayIdent) {
   if (!missingDelay || guardRet.type !== "ReturnStatement" || (guardRet.argument !== null && !isUndefinedNode(guardRet.argument))) {
     return false;
   }
-  // 2. let delayMs = 0;
-  if (initStmt.type !== "VariableDeclaration" || (initStmt.kind !== "let" && initStmt.kind !== "var") || initStmt.declarations.length !== 1) return false;
-  const initDecl = initStmt.declarations[0];
-  if (initDecl.id?.type !== "Identifier" || initDecl.init?.type !== "Literal" || initDecl.init.value !== 0) return false;
-  const acc = initDecl.id.name;
-  // 3. for (const [, amount, unit] of delay.matchAll(GO_DURATION_PART)) delayMs += Number(amount) * (GO_DURATION_UNIT_MS[unit] ?? 0);
-  if (loopStmt.type !== "ForOfStatement" || loopStmt.left.type !== "VariableDeclaration" || loopStmt.left.declarations.length !== 1) {
-    return false;
-  }
-  const pat = loopStmt.left.declarations[0].id;
-  if (pat?.type !== "ArrayPattern" || pat.elements.length !== 3 ||
-      pat.elements[1]?.type !== "Identifier" || pat.elements[2]?.type !== "Identifier") {
-    return false;
-  }
-  const amount = pat.elements[1].name;
-  const unit = pat.elements[2].name;
-  if (loopStmt.right.type !== "CallExpression" ||
-      !isMemberIdent(loopStmt.right.callee, delayIdent, "matchAll") ||
-      loopStmt.right.arguments.length !== 1 ||
-      loopStmt.right.arguments[0].type !== "Identifier" ||
-      loopStmt.right.arguments[0].name !== "GO_DURATION_PART") {
-    return false;
-  }
-  let loopBody = loopStmt.body;
-  if (loopBody.type === "BlockStatement") {
-    if (loopBody.body.length !== 1) return false;
-    loopBody = loopBody.body[0];
-  }
-  if (loopBody.type !== "ExpressionStatement" || loopBody.expression.type !== "AssignmentExpression") return false;
-  const assign = loopBody.expression;
-  if (assign.left.type !== "Identifier" || assign.left.name !== acc) return false;
-  const validAccum = (assign.operator === "+=" && isDurationProduct(assign.right, amount, unit)) ||
-    (assign.operator === "=" && assign.right.type === "BinaryExpression" && assign.right.operator === "+" &&
-     ((assign.right.left.type === "Identifier" && assign.right.left.name === acc && isDurationProduct(assign.right.right, amount, unit)) ||
-      (assign.right.right.type === "Identifier" && assign.right.right.name === acc && isDurationProduct(assign.right.left, amount, unit))));
-  if (!validAccum) return false;
+  // 2-3. let delayMs = 0; for (...) delayMs += ...;
+  const acc = durationAccumulator(initStmt, loopStmt, delayIdent);
+  if (!acc) return false;
   // 4. return delayMs > 0 ? Math.ceil(delayMs) : void 0;
   if (retStmt.type !== "ReturnStatement" || retStmt.argument?.type !== "ConditionalExpression") return false;
   const cond = retStmt.argument;
-  const positiveTest = cond.test.type === "BinaryExpression" &&
-    ((cond.test.operator === ">" && cond.test.left.type === "Identifier" && cond.test.left.name === acc && cond.test.right.type === "Literal" && cond.test.right.value === 0) ||
-     (cond.test.operator === "<" && cond.test.right.type === "Identifier" && cond.test.right.name === acc && cond.test.left.type === "Literal" && cond.test.left.value === 0));
+  const positiveTest = isPositiveTest(cond.test, acc);
   const ceilAcc = cond.consequent.type === "CallExpression" &&
     isMemberIdent(cond.consequent.callee, "Math", "ceil") &&
     cond.consequent.arguments.length === 1 &&
@@ -2562,12 +2903,15 @@ function isValidUpstreamResetAtFrom(fnNode, ast, textParam, nowParam) {
   // Remaining statements in resetAtFrom must be exactly the 5-step flow:
   // 1) timestamp = matchFn(RESET_TIMESTAMP.exec(text))
   // 2) parsedTimestamp / validTimestamp
+  //    (optional) if (now === void 0) return valid ? timestamp : void 0   (PR #40244 head, 24 Nov 2026)
   // 3) if (valid && future) return timestamp
-  // 4) delayMs = parse(RESET_DELAY) ?? parse(RETRY_DELAY)
+  // 4) delayMs = parse(RESET_DELAY) ?? parse(RETRY_DELAY) [?? parse(RESETS_IN)]
   // 5) return delayMs !== void 0 ? formatIso(add(now, { milliseconds: delayMs })) : ...
   const rest = body.slice(idx);
-  if (rest.length !== 5) return false;
-  const [tsStmt, validStmt, futureIf, delayStmt, finalRet] = rest;
+  if (rest.length !== 5 && rest.length !== 6) return false;
+  const [tsStmt, validStmt] = rest;
+  const nowGuard = rest.length === 6 ? rest[2] : null;
+  const [futureIf, delayStmt, finalRet] = rest.slice(-3);
 
   // Step 1: timestamp
   if (tsStmt.type !== "VariableDeclaration" || tsStmt.declarations.length !== 1) return false;
@@ -2607,6 +2951,12 @@ function isValidUpstreamResetAtFrom(fnNode, ast, textParam, nowParam) {
     ? isIsSomeCall(n, (a) => a?.type === "Identifier" && a.name === validVar)
     : (n?.type === "Identifier" && n.name === validVar);
 
+  // Optional missing-`now` guard: exactly `if (now === void 0) return <valid> ? timestamp : void 0;`
+  if (nowGuard && !isNowGuard(nowGuard, nowParam, (n) => isTsValidExpr(n.test) &&
+      n.consequent?.type === "Identifier" && n.consequent.name === tsVar && isVoidZeroOrNull(n.alternate))) {
+    return false;
+  }
+
   // Step 3: future-only early return
   if (futureIf.type !== "IfStatement" || futureIf.alternate) return false;
   let futureRet = futureIf.consequent;
@@ -2641,24 +2991,30 @@ function isValidUpstreamResetAtFrom(fnNode, ast, textParam, nowParam) {
     (isTsValidExpr(futureTerms[1]) && isFutureTerm(futureTerms[0]));
   if (!validFutureCheck) return false;
 
-  // Step 4: delayMs = parse(RESET_DELAY) ?? parse(RETRY_DELAY) (strictly direct CallExpressions; rejects discarded sequences)
+  // Step 4: delayMs = parse(RESET_DELAY) ?? parse(RETRY_DELAY) [?? parse(RESETS_IN)]
+  // (strictly direct CallExpressions; rejects discarded sequences)
   if (delayStmt.type !== "VariableDeclaration" || delayStmt.declarations.length !== 1) return false;
   const delayDecl = delayStmt.declarations[0];
   if (delayDecl.id?.type !== "Identifier" || delayDecl.init?.type !== "LogicalExpression" || delayDecl.init.operator !== "??") {
     return false;
   }
   const delayVar = delayDecl.id.name;
-  const isDelayCall = (n, reName) => {
+  const delayCallRegex = (n) => {
     if (n?.type !== "CallExpression" || n.callee.type !== "Identifier" || n.callee.name !== delayParserName || n.arguments.length !== 1) {
-      return false;
+      return null;
     }
-    return delayParserKind === "localRe"
-      ? (n.arguments[0].type === "Identifier" && n.arguments[0].name === reName)
-      : isMatchedRegexCall(n.arguments[0], matchFnName, reName, textParam);
+    const arg = n.arguments[0];
+    if (delayParserKind === "localRe") return arg.type === "Identifier" ? arg.name : null;
+    // RESETS_IN has a single capture group, so a rebase may read it as `RESETS_IN.exec(text)?.[1]`
+    // (checkDelaySources then confirms group 1 holds the duration).
+    if (group1ExecName(arg, textParam) === "RESETS_IN") return "RESETS_IN";
+    const exec = arg.type === "CallExpression" && arg.callee.type === "Identifier" && arg.callee.name === matchFnName &&
+      arg.arguments.length === 1 ? arg.arguments[0] : null;
+    const re = unwrapChain(exec?.callee)?.object;
+    return re?.type === "Identifier" && isRegexExecCall(exec, re.name, textParam) ? re.name : null;
   };
-  if (!isDelayCall(delayDecl.init.left, "RESET_DELAY") || !isDelayCall(delayDecl.init.right, "RETRY_DELAY")) {
-    return false;
-  }
+  const delaySources = delayChainNames(delayDecl.init, delayCallRegex);
+  if (!delaySources) return false;
 
   // Step 5: return delayMs !== void 0 ? formatIso(add(now, { milliseconds: delayMs })) : ...
   if (finalRet.type !== "ReturnStatement" || finalRet.argument?.type !== "ConditionalExpression") return false;
@@ -2695,13 +3051,129 @@ function isValidUpstreamResetAtFrom(fnNode, ast, textParam, nowParam) {
      isTsValidExpr(fallbackBranch.test) &&
      fallbackBranch.consequent?.type === "Identifier" && fallbackBranch.consequent.name === tsVar &&
      isVoidZeroOrNull(fallbackBranch.alternate));
-  return validFallback;
+  return validFallback ? { delaySources } : false;
+}
+
+// `now === void 0` / `now == null` (either side) as a whole test expression.
+function isNowMissingTest(t, nowParam) {
+  if (t?.type !== "BinaryExpression") return false;
+  const isNow = (n) => n?.type === "Identifier" && n.name === nowParam;
+  if (t.operator === "===") return (isNow(t.left) && isUndefinedNode(t.right)) || (isNow(t.right) && isUndefinedNode(t.left));
+  if (t.operator === "==") return (isNow(t.left) && isVoidZeroOrNull(t.right)) || (isNow(t.right) && isVoidZeroOrNull(t.left));
+  return false;
+}
+
+// `if (<now missing>) return <cond>;` with no else, where retOk(cond) checks the ConditionalExpression.
+function isNowGuard(stmt, nowParam, retOk) {
+  if (stmt?.type !== "IfStatement" || stmt.alternate || !isNowMissingTest(stmt.test, nowParam)) return false;
+  let ret = stmt.consequent;
+  if (ret.type === "BlockStatement" && ret.body.length === 1) ret = ret.body[0];
+  return ret.type === "ReturnStatement" && ret.argument?.type === "ConditionalExpression" && retOk(ret.argument);
+}
+
+// `RE.exec(text)?.[1]` -> "RE", else null.
+function group1ExecName(node, textParam) {
+  const m = unwrapChain(node);
+  if (m?.type !== "MemberExpression" || !m.computed || m.property.type !== "Literal" || m.property.value !== 1) return null;
+  const re = unwrapChain(m.object?.callee)?.object;
+  return re?.type === "Identifier" && isRegexExecCall(m.object, re.name, textParam) ? re.name : null;
+}
+
+/**
+ * Upstream's pre-fix resetAtFrom, matched statement by statement so a new upstream branch
+ * fails closed instead of being overwritten. Three shapes have shipped:
+ *   20 Nov 2026 (5051):  RESET_DELAY ?? RETRY_DELAY,              if (delay === void 0) return void 0;
+ *   23 Nov 2026:         RESET_DELAY ?? RETRY_DELAY,              if (delay === void 0 || now === void 0) return void 0;
+ *   24 Nov 2026 (5245):  RESET_DELAY ?? RETRY_DELAY ?? RESETS_IN,  if (delay === void 0 || now === void 0) return void 0;
+ * Returns { delaySources, isSomeFn, makeFn, formatIsoFn, addFn } or null.
+ */
+function matchPreFixResetAtFrom(fnNode, textParam, nowParam) {
+  const body = fnNode.body.body;
+  if (body.length !== 7) return null;
+  const [tsStmt, tsIf, delayStmt, guardIf, initStmt, loopStmt, retStmt] = body;
+  const isId = (n, name) => n?.type === "Identifier" && n.name === name;
+  const singleDecl = (s) => s?.type === "VariableDeclaration" && s.declarations.length === 1 && s.declarations[0].id?.type === "Identifier"
+    ? s.declarations[0] : null;
+  const asReturn = (s) => (s?.type === "BlockStatement" && s.body.length === 1 ? s.body[0] : s);
+
+  // const timestamp = RESET_TIMESTAMP.exec(text)?.[1];
+  const tsDecl = singleDecl(tsStmt);
+  if (!tsDecl || group1ExecName(tsDecl.init, textParam) !== "RESET_TIMESTAMP") return null;
+  const tsVar = tsDecl.id.name;
+
+  // if (timestamp !== void 0 && isSome(make(timestamp))) return timestamp;
+  if (tsIf?.type !== "IfStatement" || tsIf.alternate) return null;
+  const tsRet = asReturn(tsIf.consequent);
+  if (tsRet?.type !== "ReturnStatement" || !isId(tsRet.argument, tsVar)) return null;
+  const tsTerms = collectAndTerms(tsIf.test);
+  if (tsTerms.length !== 2) return null;
+  const [defined, someCall] = tsTerms;
+  const isTsDefined = defined?.type === "BinaryExpression" && defined.operator === "!==" &&
+    ((isId(defined.left, tsVar) && isUndefinedNode(defined.right)) || (isId(defined.right, tsVar) && isUndefinedNode(defined.left)));
+  // `inner` is set only when someCall is a one-argument call, so it also guards someCall.callee.
+  const inner = someCall?.type === "CallExpression" && someCall.arguments.length === 1 ? someCall.arguments[0] : null;
+  if (!isTsDefined || !inner || someCall.callee.type !== "Identifier" || calleeBaseName(someCall.callee) !== "isSome" ||
+      inner?.type !== "CallExpression" || inner.callee.type !== "Identifier" || calleeBaseName(inner.callee) !== "make" ||
+      inner.arguments.length !== 1 || !isId(inner.arguments[0], tsVar)) {
+    return null;
+  }
+
+  // const delay = RESET_DELAY.exec(text)?.[1] ?? RETRY_DELAY.exec(text)?.[1] [?? RESETS_IN.exec(text)?.[1]];
+  const delayDecl = singleDecl(delayStmt);
+  const delaySources = delayDecl && delayChainNames(delayDecl.init, (n) => group1ExecName(n, textParam));
+  if (!delaySources) return null;
+  const delayVar = delayDecl.id.name;
+
+  // if (delay === void 0 [|| now === void 0]) return void 0;
+  if (guardIf?.type !== "IfStatement" || guardIf.alternate) return null;
+  const guardRet = asReturn(guardIf.consequent);
+  if (guardRet?.type !== "ReturnStatement" || (guardRet.argument !== null && !isUndefinedNode(guardRet.argument))) return null;
+  const guardTerms = guardIf.test?.type === "LogicalExpression" && guardIf.test.operator === "||"
+    ? [guardIf.test.left, guardIf.test.right] : [guardIf.test];
+  const isDelayMissing = (t) => t?.type === "BinaryExpression" && t.operator === "===" &&
+    ((isId(t.left, delayVar) && isUndefinedNode(t.right)) || (isId(t.right, delayVar) && isUndefinedNode(t.left)));
+  if (!isDelayMissing(guardTerms[0]) || (guardTerms.length === 2 && !isNowMissingTest(guardTerms[1], nowParam))) return null;
+
+  // let delayMs = 0; for (const [, amount, unit] of delay.matchAll(GO_DURATION_PART)) delayMs += ...;
+  const accVar = durationAccumulator(initStmt, loopStmt, delayVar);
+  if (!accVar) return null;
+
+  // return delayMs > 0 ? formatIso(add(now, { milliseconds: delayMs })) : void 0;
+  if (retStmt?.type !== "ReturnStatement" || retStmt.argument?.type !== "ConditionalExpression") return null;
+  const cond = retStmt.argument;
+  if (!isPositiveTest(cond.test, accVar) || !isUndefinedNode(cond.alternate)) return null;
+  const iso = cond.consequent;
+  const added = iso?.type === "CallExpression" && iso.arguments.length === 1 ? iso.arguments[0] : null;
+  const opts = added?.type === "CallExpression" && added.arguments.length === 2 ? added.arguments[1] : null;
+  if (iso?.callee?.type !== "Identifier" || calleeBaseName(iso.callee) !== "formatIso" ||
+      added?.callee?.type !== "Identifier" || calleeBaseName(added.callee) !== "add" || !isId(added.arguments[0], nowParam) ||
+      opts?.type !== "ObjectExpression" || opts.properties.length !== 1 ||
+      staticPropKey(opts.properties[0]) !== "milliseconds" || !isId(opts.properties[0].value, accVar)) {
+    return null;
+  }
+  return { delaySources, isSomeFn: someCall.callee.name, makeFn: inner.callee.name, formatIsoFn: iso.callee.name, addFn: added.callee.name };
+}
+
+// The keeper's own helper: `const delayMs = parseDelay(A) ?? parseDelay(B) [?? parseDelay(C)];` -> [A, B(, C)].
+function ownHelperDelaySources(fnNode) {
+  const hits = [];
+  for (const s of fnNode.body.body) {
+    if (s.type !== "VariableDeclaration" || s.declarations.length !== 1) continue;
+    const d = s.declarations[0];
+    if (d.id?.type !== "Identifier" || d.id.name !== "delayMs") continue;
+    hits.push(delayChainNames(d.init, (n) =>
+      n?.type === "CallExpression" && n.callee.type === "Identifier" && n.callee.name === "parseDelay" &&
+      n.arguments.length === 1 && n.arguments[0].type === "Identifier" ? n.arguments[0].name : null));
+  }
+  return hits.length === 1 ? hits[0] : null;
 }
 
 function classifyResetAtFrom(fnNode, ast, text) {
   if (fnNode.params.length !== 2 || fnNode.params[0].type !== "Identifier" || fnNode.params[1].type !== "Identifier") {
     throw new Error("resetAtFrom parameter list changed shape");
   }
+  // An async or generator resetAtFrom returns a Promise or iterator; the sync helper would change that.
+  if (fnNode.async || fnNode.generator) throw new Error("resetAtFrom has unexpected shape");
   const textParam = fnNode.params[0].name;
   const nowParam = fnNode.params[1].name;
   const src = text.slice(fnNode.start, fnNode.end);
@@ -2726,43 +3198,34 @@ function classifyResetAtFrom(fnNode, ast, text) {
     }
   });
 
-  // 1. Our own keeper helper (exact match -> already; older keeper version -> upgrade in place).
+  // 1. Our own keeper helper (exact match -> already; older keeper version -> upgrade in place,
+  //    keeping the delay sources it was written with).
   if (src.includes("/*t3-keeper-ag-quota-")) {
-    if (isSomeHits.length !== 1 || formatAddHits.length !== 1) {
+    const delaySources = ownHelperDelaySources(fnNode);
+    if (!delaySources || isSomeHits.length !== 1 || formatAddHits.length !== 1) {
       throw new Error("resetAtFrom keeper helper is malformed; run --restore first");
     }
-    const want = buildResetAtFrom({ textParam, nowParam, ...isSomeHits[0], ...formatAddHits[0] });
+    checkDelaySources(ast, delaySources);
+    const want = buildResetAtFrom({ textParam, nowParam, ...isSomeHits[0], ...formatAddHits[0], delaySources });
     if (src === want) return { state: "ready" };
     return { state: "old", replacement: want };
   }
 
-  // 2. Known pre-fix shape: reads only ?.[1], returns valid timestamp unconditionally without checking > now.
-  const body = fnNode.body.body;
-  const readsOnlyGroup1 = (() => {
-    let g1 = 0, g2 = 0;
-    walkAst(fnNode.body, (n) => {
-      if (n.type === "MemberExpression" && n.computed && n.property.type === "Literal") {
-        if (n.property.value === 1) g1 += 1;
-        if (n.property.value === 2) g2 += 1;
-      }
-    });
-    return g1 === 3 && g2 === 0;
-  })();
-  const hasEarlyUnconditionalTsReturn = body.some((s) =>
-    s.type === "IfStatement" &&
-    s.consequent.type === "ReturnStatement" &&
-    s.consequent.argument?.type === "Identifier" && s.consequent.argument.name === "timestamp" &&
-    !text.slice(s.test.start, s.test.end).includes("Date.parse") &&
-    !text.slice(s.test.start, s.test.end).includes("isGreaterThan")
-  );
-  if (readsOnlyGroup1 && hasEarlyUnconditionalTsReturn && isSomeHits.length === 1 && formatAddHits.length === 1) {
-    return { state: "old", replacement: buildResetAtFrom({ textParam, nowParam, ...isSomeHits[0], ...formatAddHits[0] }) };
+  // 2. Known pre-fix shape (statement by statement): reads only ?.[1] and returns a valid timestamp
+  //    even when it has passed. The replacement keeps upstream's delay sources (RESETS_IN on 5245).
+  const preFix = matchPreFixResetAtFrom(fnNode, textParam, nowParam);
+  if (preFix) {
+    checkDelaySources(ast, preFix.delaySources);
+    return { state: "old", replacement: buildResetAtFrom({ textParam, nowParam, ...preFix }) };
   }
 
   // 3. Upstream fixed shape (e.g. PR #40244): structurally verify dual-capture helper,
-  //    real duration conversion loop with Math.ceil(delayMs), future-only timestamp guard,
-  //    direct RESET_DELAY ?? RETRY_DELAY fallback, and add(now, { milliseconds: delayMs }).
-  if (isValidUpstreamResetAtFrom(fnNode, ast, textParam, nowParam)) {
+  //    real duration conversion loop with Math.ceil(delayMs), optional missing-`now` guard,
+  //    future-only timestamp guard, direct RESET_DELAY ?? RETRY_DELAY [?? RESETS_IN] fallback,
+  //    and add(now, { milliseconds: delayMs }). A RESETS_IN it reads must still capture a Go duration.
+  const upstream = isValidUpstreamResetAtFrom(fnNode, ast, textParam, nowParam);
+  if (upstream) {
+    checkDelaySources(ast, upstream.delaySources);
     return { state: "ready" };
   }
   throw new Error("resetAtFrom has unexpected shape");
@@ -2999,15 +3462,21 @@ function findTargets(fd, layout) {
     }
     return hits.length === 1 ? hits[0] : null;
   };
-  return {
+  const noneMatch = (dir, nameRe, matches) => listDir(layout.header, dir).filter((n) => nameRe.test(n)).every((name) => {
+    const rel = `${dir}/${name}`;
+    const entry = entryAt(layout.header, rel);
+    return !entry || entry.unpacked || typeof entry.size !== "number" || !matches(readCached(rel));
+  });
+  const targets = {
     index: entryAt(layout.header, `${CLIENT}/index.html`) ? `${CLIENT}/index.html` : null,
-    mainJs: pickUnique(ASSETS, /^main-[\w-]+\.js$/, (t) => t.includes("chat_thread_sidebar_width")),
+    mainJs: pickUnique(ASSETS, /^main-[\w-]+\.js$/, (t) => t.includes(WIDTH_KEYS.custom) || t.includes(WIDTH_KEYS.native)),
     binCli: pickUnique(SERVER, /\.mjs$/, (t, ast) => hasTopLevelFunction(t, "subagentThreadTitle", ast)),
     sanitizeTitles: pickUnique(SERVER, /\.mjs$/, (t, ast) => hasTopLevelFunction(t, "sanitizeThreadTitle", ast)),
     ruleFile: pickUnique(SERVER, /\.mjs$/, (t) => t.includes(RULE_FROM) || t.includes(RULE_TO)),
     titleGuideFile: pickUnique(SERVER, /\.mjs$/, (t, ast) => hasTopLevelArrayVar(t, "T3_CODE_ORCHESTRATION_SECTIONS", ast)),
     delegatedTitles: pickUnique(SERVER, /\.mjs$/, (t, ast) => hasTopLevelFunction(t, "threadTitle", ast)),
     geminiProbe: pickUnique(SERVER, /\.mjs$/, (t) => t.includes(ANTIGRAVITY_UA_MARK)),
+    geminiProbeGone: noneMatch(SERVER, /\.mjs$/, (t) => t.includes(ANTIGRAVITY_UA_MARK) || t.includes(GEMINI_QUOTA_ENDPOINT)),
     antigravityFlavor: pickUnique(SERVER, /\.mjs$/, (t, ast) => hasTopLevelFunction(t, "makeAntigravityAcpAdapterFlavor", ast)),
     acpSteer: pickUnique(SERVER, /\.mjs$/, (t) => t.includes("AcpAdapterV2.steerWithPrompt") && t.includes("AcpAdapterV2.steerTurn")),
     dispatchPolicy: pickUnique(SERVER, /\.mjs$/, (t, ast) => hasTopLevelFunction(t, "resolveMessageDispatchIntent", ast)),
@@ -3015,14 +3484,85 @@ function findTargets(fd, layout) {
     antigravityOutcome: pickUnique(SERVER, /\.mjs$/, (t, ast) => hasTopLevelFunction(t, "resetAtFrom", ast) && t.includes("AntigravityTurnOutcome.watch")),
     desktopMain: entryAt(layout.header, DESKTOP_MAIN) ? DESKTOP_MAIN : null,
   };
+
+  // Current T3 splits and minifies the server. A missing legacy marker or a
+  // build number cannot identify a replacement. Check each owner separately
+  // and leave the legacy planner (including its failures) as the fallback.
+  const native = {};
+  const fn = (file, name) => {
+    if (!file) return "";
+    const node = topLevelDecls(astFor(file)()).find(n => n.type === "FunctionDeclaration" && n.id?.name === name);
+    return node ? readCached(file).slice(node.start, node.end) : "";
+  };
+  const titles = targets.sanitizeTitles;
+  const rules = fn(titles, "titleStyleRules");
+  if (rules.includes("Follow the user's title instructions") && rules.includes("24 characters and 2-4 words") &&
+      fn(titles, "threadTitlePromptSuffix").includes("Title instructions from the user:") &&
+      noneMatch(SERVER, /\.mjs$/, t => t.includes(RULE_FROM) || t.includes(RULE_TO))) {
+    native.rule = "T3 uses the user's title instructions and a short built-in default";
+  }
+  const sanitize = fn(titles, "sanitizeThreadTitle");
+  const child = fn(targets.binCli, "subagentThreadTitle");
+  const delegate = fn(targets.delegatedTitles, "threadTitle");
+  if (native.rule && sanitize.includes("sliceWholeGraphemes(") && sanitize.includes(".length<=120") &&
+      fn(titles, "sliceWholeGraphemes").includes(".segment(") &&
+      child.includes(".segment(") && child.includes(".length<=72") && child.includes(".ordinal") &&
+      delegate.includes(".segment(") && delegate.includes(".length<=80") && delegate.includes("firstLineTitle(") &&
+      [titles, targets.binCli, targets.delegatedTitles].every(file => !readCached(file).includes("t3KeeperFitTitle"))) {
+    native.fit = "Keeper 40/42 fitter retired on this layout. T3 uses 120/72/80 limits";
+  }
+  if (native.rule && noneMatch(SERVER, /\.mjs$/, t => t.includes("T3_CODE_ORCHESTRATION_SECTIONS")) &&
+      pickUnique(SERVER, /\.mjs$/, (t, ast) => {
+        if (!t.includes("t3CodeOrchestrationSections")) return false;
+        const body = findTopLevelFnLike(ast(), "t3CodeOrchestrationSections")?.body;
+        return body?.type === "ArrayExpression" &&
+          body.elements[0]?.quasis?.[0]?.value.cooked?.startsWith("## T3 Code orchestration");
+      })) {
+    native.titleGuide = "Keeper Titles section retired on this layout. T3 builds instructions dynamically";
+  }
+
+  const ag = targets.antigravityOutcome;
+  const reset = fn(ag, "resetAtFrom");
+  const failure = fn(ag, "turnFailure");
+  // Bind reset fields to the actual regex declarations used by resetAtFrom.
+  // Mentioning a key in a log or comment must not suppress a repair failure.
+  const regexes = ag ? topLevelDecls(astFor(ag)()).flatMap(n => n.declarations ?? [])
+    .filter(d => d.id.type === "Identifier" && d.init?.regex) : [];
+  const usesResetField = key => {
+    const matches = regexes.filter(d => d.init.regex.pattern.startsWith("\\b" + key + '"?\\s*:\\s*"?'));
+    if (matches.length !== 1) return false;
+    const variable = matches[0].id.name.replaceAll("$", "\\$");
+    return new RegExp(`(?:^|[^\\w$])${variable}\\.exec\\(`).test(reset);
+  };
+  if (reset.includes(".matchAll(") && reset.includes("milliseconds:") && reset.includes("??") &&
+      fn(ag, "statusError").includes(".exec(") && failure.includes("statusError(") &&
+      failure.includes("RESOURCE_EXHAUSTED") && failure.includes("usage_limit") && failure.includes("resetAtFrom(") &&
+      ["quotaResetTimeStamp", "quotaResetDelay", "retryDelay"].every(usesResetField)) {
+    native.antigravityQuotaOutcome = "T3 parses structured quota errors. Legacy prefix and expired-reset fixes are inactive";
+  }
+  const adapter = pickUnique(SERVER, /\.mjs$/, t => t.includes("AcpAdapter.steerWithPrompt") && t.includes("AcpAdapter.steerTurn"));
+  const promote = pickUnique(SERVER, /\.mjs$/, t => t.includes("Orchestrator.dispatchQueuedMessagePromoteToSteer"));
+  if (adapter && promote && !targets.acpSteer && !targets.orchestratorSteer &&
+      noneMatch(SERVER, /\.mjs$/, t => t.includes("AcpAdapterV2.steerWithPrompt")) &&
+      fn(targets.dispatchPolicy, "resolveMessageDispatchIntent").includes("supportsActiveSteering")) {
+    const acp = readCached(adapter), runtime = readCached(promote);
+    const prompt = acp.slice(acp.indexOf("AcpAdapter.steerWithPrompt"), acp.indexOf("AcpAdapter.steerTurn"));
+    if (/runRuntimeCallbackAtGeneration\([^;]+;if\(\w+&&\(\(yield\*[^;]+\.size>0\|\|[\w$]+\.size>0\)\)return yield\*new [\w$]+\(\{driver:/.test(prompt) &&
+        acp.includes("ProviderAdapterSteerDeclinedError") && runtime.includes("ProviderAdapterSteerDeclinedError") &&
+        runtime.includes("Automatic completion deliveries cannot be promoted to Steer.")) {
+      native.antigravitySteer = "T3 checks pending requests and handles declined steers. No extra keeper mailbox guard";
+    }
+  }
+  return { ...targets, native };
 }
 
 /** Run every unit against the current bytes; returns per-unit results and the files that would change. */
-function plan(fd, layout, targets) {
+function plan(fd, layout, targets, { sidebarMode = sidebarTarget().mode } = {}) {
   const ctx = {
     desktopMain: entryAt(layout.header, DESKTOP_MAIN) ? readEntry(fd, layout, DESKTOP_MAIN).toString("utf8") : "",
     disabled: loadDisabled(),
     loaderKey: readLoaderKey(),
+    sidebarMode,
   };
   const originals = {};
   const results = {};
@@ -3060,6 +3600,11 @@ function plan(fd, layout, targets) {
     }
   };
   for (const unit of UNITS) {
+    if (targets.native?.[unit.name]) {
+      results[unit.name] = ctx.disabled.has(unit.name) ? { state: "disabled" }
+        : { state: ["fit", "titleGuide"].includes(unit.name) ? "retired" : "native", detail: targets.native[unit.name] };
+      continue;
+    }
     if (unit.name === "fit") {
       try {
         const wrapperTargets = [
@@ -3135,6 +3680,10 @@ function plan(fd, layout, targets) {
       continue;
     }
     const targetFile = resolveSlot(unit.file);
+    if (!targetFile && unit.name === "geminiQuota" && targets.geminiProbeGone === true) {
+      results.geminiQuota = { state: "absent" }; // no probe and no quota call: nothing to fix
+      continue;
+    }
     if (!targetFile) {
       markFailed(unit.name, `${unit.file} not found in this build`);
       continue;
@@ -3163,7 +3712,9 @@ function plan(fd, layout, targets) {
         // "removed"/"blocked"); record that as a step so a failed byte balance is reported, not dropped.
         if (out.state === "patched" || (targetFile === "desktopMain" && out.text !== before)) recordStep(targetFile, unit.name, (src) => unit.run(src, ctx).text);
       }
-      results[unit.name] = { state: out.state, ...(out.error ? { error: out.error } : {}) };
+      results[unit.name] = unit.name === "antigravityQuestions" && out.state === "already" && !before.includes(ANTIGRAVITY_QUESTIONS_FN)
+        ? { state: "native", detail: "T3 supplies its own question handler" }
+        : { state: out.state, ...(out.error ? { error: out.error } : {}), ...(out.detail ? { detail: out.detail } : {}) };
       texts[targetFile] = out.text;
     } catch (error) {
       markFailed(unit.name, error);
@@ -3298,6 +3849,13 @@ function scanWrapHooks(fd, layout) {
   for (const name of listDir(layout.header, ASSETS).filter(n => n.endsWith(".js"))) {
     const text = readEntry(fd, layout, `${ASSETS}/${name}`).toString("utf8");
     for (const hook of missing) if (text.includes(hook)) missing.delete(hook);
+    // The configurable row layout owns its height and title wrapping. Keep
+    // checking all four containers and require both live title alternatives.
+    if (text.includes("sidebar-row-card") && text.includes("min-w-0 text-start text-sm transition-opacity") &&
+        text.includes("line-clamp-2 break-words whitespace-normal`:`truncate`")) {
+      missing.delete("h-[4.875rem]");
+      missing.delete("min-w-0 flex-1 text-start text-sm");
+    }
   }
   return [...missing];
 }
@@ -3381,16 +3939,119 @@ function cmdTrialReport() {
   console.log(JSON.stringify({ trial: c.trial, ...groups }, null, 2));
 }
 
-function inspect(asarPath = ASAR, checked = null) {
+function inspect(asarPath = ASAR, checked = null, opts = undefined) {
   const fd = fs.openSync(asarPath, "r");
   try {
     if (checked && !sameFile(identityOfFd(fd), checked)) throw new Error("app.asar was replaced; will retry");
     const layout = readLayout(fd);
     const targets = findTargets(fd, layout);
-    return { layout, targets, ...plan(fd, layout, targets) };
+    return { layout, targets, ...plan(fd, layout, targets, opts) };
   } finally {
     fs.closeSync(fd);
   }
+}
+
+/**
+ * Read index.html and main-*.js back from app.asar on disk and check them against `mode`:
+ * wrap, minWidth and the loader (when the loader is switched on and has a key) must all be
+ * exactly what the keeper writes for that mode. Reads only; never throws.
+ */
+function verifySidebar(asarPath, mode) {
+  let fd;
+  try {
+    fd = fs.openSync(asarPath, "r");
+    const layout = readLayout(fd);
+    const index = `${CLIENT}/index.html`;
+    const mains = listDir(layout.header, ASSETS).filter((n) => /^main-[\w-]+\.js$/.test(n)).map((n) => `${ASSETS}/${n}`)
+      .filter((rel) => {
+        const t = readEntry(fd, layout, rel).toString("utf8");
+        return t.includes(WIDTH_KEYS.custom) || t.includes(WIDTH_KEYS.native);
+      });
+    if (!entryAt(layout.header, index) || mains.length !== 1) return { ok: false, reason: "T3's sidebar files were not found in this build", units: null };
+    const ctx = {
+      desktopMain: entryAt(layout.header, DESKTOP_MAIN) ? readEntry(fd, layout, DESKTOP_MAIN).toString("utf8") : "",
+      disabled: loadDisabled(),
+      loaderKey: readLoaderKey(),
+      sidebarMode: mode,
+    };
+    const html = readEntry(fd, layout, index).toString("utf8");
+    const units = {};
+    for (const [name, run, text] of [["wrap", unitWrap, html], ["minWidth", unitMinWidth, readEntry(fd, layout, mains[0]).toString("utf8")], ["extras", unitExtras, html]]) {
+      try {
+        units[name] = run(text, ctx).state;
+      } catch (error) {
+        units[name] = `failed: ${error.message}`;
+      }
+    }
+    // Ready needs the loader too: it carries the page's mode marker and the add-ons.
+    if (units.extras === "disabled" || units.extras === "removed") return { ok: false, units, reason: "the add-ons loader is switched off (keeper.mjs --enable extras)" };
+    if (units.extras === "blocked") return { ok: false, units, reason: "the add-ons loader has no key (install t3-extras first)" };
+    const ok = units.wrap === "already" && units.minWidth === "already" && units.extras === "already";
+    return { ok, units, reason: ok ? null : `on disk: ${Object.entries(units).map(([k, v]) => `${k} ${v === "already" ? "matches" : v === "patched" ? "does not match" : v}`).join(", ")}` };
+  } catch (error) {
+    return { ok: false, reason: `couldn't read T3's app to check it (${error.code ?? error.message})`, units: null };
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+// T3's desktop process is the bare executable (reminders.mjs classifyProcess). It serves the
+// windows' t3code://app files, so only its open copy decides what Shift-Cmd-R shows; T3's
+// helpers, servers and bridges also open app.asar, often a newer copy than the desktop's.
+const DESKTOP_EXE = `${APP}/Contents/MacOS/${path.basename(APP, ".app")}`;
+
+function t3Running() {
+  try {
+    return execFileSync("/bin/ps", ["-axo", "args="], { encoding: "utf8" }).split("\n").some((l) => l.trim() === DESKTOP_EXE);
+  } catch {
+    return false;
+  }
+}
+
+/** True only when T3's desktop process has this exact app.asar (same inode) open. */
+function desktopHasIt(identity) {
+  let out;
+  try {
+    out = execFileSync("/usr/sbin/lsof", ["-nP", "-F", "pi", "--", ASAR], { encoding: "utf8" });
+  } catch {
+    return false;
+  }
+  let pid = null;
+  for (const line of out.split("\n")) {
+    if (line[0] === "p") pid = Number(line.slice(1));
+    else if (line[0] === "i" && pid && pid !== process.pid && Number(line.slice(1)) === identity.ino) {
+      try {
+        if (psField(pid, "args").trim() === DESKTOP_EXE) return true;
+      } catch {}
+    }
+  }
+  return false;
+}
+
+/**
+ * After a run: read the result back from disk and write applied.json (verified only when it matches).
+ * live: "closed" (T3 not running), "reload" (the copy T3 has open has these bytes, so Shift-Cmd-R
+ * shows them), or "restart" (T3 still has an older copy open: quit and reopen to finish).
+ */
+function recordSidebar(target, version, out = null, error = null) {
+  if (!version) return null;
+  if (error && /will retry$/.test(error.message)) return null; // transient: the next pass tries again
+  const check = error ? null : verifySidebar(ASAR, target.mode);
+  // Failed: keep this build's earlier verified mode only while disk still verifies it.
+  const earlier = readSidebarReceipt().verified?.find((v) => v?.version === version);
+  const stale = !check?.ok && earlier && !verifySidebar(ASAR, earlier.mode).ok;
+  const live = !t3Running() ? "closed" : out?.t3Copy ? "reload" : "restart";
+  const reason = error ? (error.code === "EPERM" || error.code === "EACCES"
+    ? "macOS did not allow the keeper to update T3 (App Management)"
+    : `the keeper couldn't apply it: ${error.message}`) : out?.sidebarError ?? null;
+  return writeSidebarReceipt({ target, version, check, live, reason, dropVersion: Boolean(stale) });
+}
+
+/** A build T3 hasn't opened yet (Gatekeeper's first launch): say so once per build and request. */
+function recordSidebarWaiting(target, version) {
+  const r = readSidebarReceipt();
+  if (!version || (r.state === "waiting" && r.version === version && r.generation === target.generation && r.mode === target.mode)) return;
+  writeSidebarReceipt({ target, version, state: "waiting", live: t3Running() ? "restart" : "closed", reason: "T3 hasn't opened this build yet" });
 }
 
 // ---------- caches and backups ----------
@@ -3461,17 +4122,37 @@ function reminderTick() {
 }
 
 /** Plan read-only against the approved app.asar; commit only when something changes. */
-function apply({ reason, checked = asarIdentity(), version = bundleVersion(), guard, hooks }) {
+const SIDEBAR_UNITS = ["wrap", "minWidth", "extras"];
+
+function apply({ reason, checked = asarIdentity(), version = bundleVersion(), guard, hooks, target = sidebarTarget() }) {
   try {
     reminders.reconcileJournal({ home: HOME, actual: checked, build: version });
   } catch (error) {
     log(`reminders reconcile: ${error.message}`);
     if (error.code === "corrupt" || error.code === "unreadable" || error.code === "busy") throw error;
   }
-  const planned = inspect(ASAR, checked);
+  // Whether T3's desktop process has this exact file open (then a write reaches what it reloads).
+  const t3HasIt = desktopHasIt(checked);
+  let sidebarMode = target.mode;
+  let planned = inspect(ASAR, checked, { sidebarMode });
+  // Never leave a half-switched sidebar: if the requested mode can't be staged completely,
+  // stage the last verified mode for this build (else custom) and report the failure.
+  let sidebarError = null;
+  const failedSidebar = SIDEBAR_UNITS.filter((u) => planned.results[u]?.state === "failed"
+    || (u === "extras" && !["already", "patched"].includes(planned.results[u]?.state)));
+  if (failedSidebar.length) {
+    const why = (u) => planned.results[u].error ?? (planned.results[u].state === "blocked" ? "the add-ons loader has no key" : "the add-ons loader is switched off");
+    sidebarError = `the keeper couldn't stage ${target.mode === "native" ? "T3 sidebar" : "My custom sidebar"} on this build (${failedSidebar.map((u) => `${u}: ${why(u)}`).join("; ")})`;
+    const fallback = readSidebarReceipt().verified?.find((v) => v?.version === version)?.mode ?? "custom";
+    if (fallback !== sidebarMode) {
+      sidebarMode = fallback;
+      planned = inspect(ASAR, checked, { sidebarMode });
+    }
+  }
   const items = Object.values(planned.files);
   let live = "skipped";
   let produced = null;
+  let inPlace = false;
   if (items.length > 0) {
     const { produced: ours } = loadState();
     const producedByUs = Boolean(ours && ours.build === version && sameFile(ours.identity, checked));
@@ -3479,14 +4160,20 @@ function apply({ reason, checked = asarIdentity(), version = bundleVersion(), gu
       throw new Error("the originals for this build are not backed up, so the keeper will not patch its own output again");
     }
     saveBackup(version, checked, items, producedByUs);
-    ({ live, produced } = commit({
-      checked, version, layout: planned.layout, items, guard, hooks,
-      reminder: reminderPlanFrom(planned.results, planned.files),
-    }));
+    const sidebarFiles = new Set([planned.targets.index, planned.targets.mainJs].filter(Boolean));
+    inPlace = producedByUs && t3HasIt && items.every((f) => sidebarFiles.has(f.rel));
+    ({ live, produced } = inPlace
+      ? commitInPlace({ checked, version, layout: planned.layout, items, guard })
+      : commit({
+        checked, version, layout: planned.layout, items, guard, hooks,
+        reminder: reminderPlanFrom(planned.results, planned.files),
+      }));
   }
   const failed = Object.entries(planned.results).filter(([, v]) => v.state === "failed").map(([k]) => k);
-  log(`${reason}: build ${version}: ${summary(planned.results)}${planned.missingHooks.length ? `; missing hooks ${planned.missingHooks.join(", ")}` : ""}`);
-  return { version, wrote: items.length > 0, live, produced, checked, failed, results: planned.results, missingHooks: planned.missingHooks, mainJs: planned.targets.mainJs ? path.basename(planned.targets.mainJs) : null };
+  // T3's open copy matches disk: written in place, live-written into the file T3 had open, or nothing to write.
+  const t3Copy = t3HasIt && (items.length === 0 || live === "updated");
+  log(`${reason}: build ${version}: ${summary(planned.results)}; sidebar ${sidebarMode}${sidebarError ? ` (${target.mode} failed)` : ""}${inPlace ? " in place" : ""}${planned.missingHooks.length ? `; missing hooks ${planned.missingHooks.join(", ")}` : ""}`);
+  return { version, wrote: items.length > 0, live, produced, checked, failed, results: planned.results, missingHooks: planned.missingHooks, mainJs: planned.targets.mainJs ? path.basename(planned.targets.mainJs) : null, sidebarMode, sidebarError, t3Copy, inPlace };
 }
 
 function cmdRestore() {
@@ -3515,7 +4202,10 @@ function cmdRestore() {
     }
     const out = commit({ checked, version, layout, items, reminder: false });
     // Keyed to the restored file, so --auto leaves it alone until T3's next update.
-    saveState({ keeperVersion: KEEPER_VERSION, loaderKey: loaderKeyId(), key: asarKey(out.produced), status: "restored", build: version, produced: null });
+    const target = sidebarTarget();
+    saveState({ keeperVersion: KEEPER_VERSION, loaderKey: loaderKeyId(), key: asarKey(out.produced), status: "restored", build: version, produced: null, sidebarKey: target.key });
+    // T3's original bytes: no add-ons loader and no mode, so nothing is verified for this build now.
+    writeSidebarReceipt({ target, version, state: "restored", reason: "the keeper's changes were removed with --restore; it re-applies them at the next T3 update" });
     try {
       reminders.noteRestored({ home: HOME, actual: out.produced });
     } catch (error) {
@@ -3538,12 +4228,15 @@ function cmdStatus() {
   const { targets, results, missingHooks } = inspect();
   const units = Object.fromEntries(
     Object.entries(results).map(([k, v]) => [k, {
-      already: "patched",
+      already: v.detail ?? "patched",
+      native: v.detail,
+      retired: v.detail,
       patched: "not patched",
       disabled: "switched off",
       removed: "switched off (still in the app until --apply)",
       retained: "switched off (still in the app until --restore)",
       blocked: v.error || "install t3-extras first",
+      absent: "not needed (this build has no Antigravity limits probe)",
     }[v.state] ?? `cannot patch: ${v.error}`]),
   );
   console.log(JSON.stringify({
@@ -3556,6 +4249,7 @@ function cmdStatus() {
     compat: compatStatus(missingHooks),
     targets,
     switchedOff: [...loadDisabled()],
+    sidebar: { request: readSidebarRequest(), applied: readSidebarReceipt() },
     state: loadState(),
   }, null, 2));
 }
@@ -3591,15 +4285,17 @@ function cmdDryRun() {
   }
 }
 
-function recordApply(out) {
+function recordApply(out, target = sidebarTarget()) {
   const prev = loadState();
-  saveState({ keeperVersion: KEEPER_VERSION, loaderKey: loaderKeyId(), key: asarKey(out.produced ?? out.checked), build: out.version, mainJs: out.mainJs, status: out.failed.length ? "partial" : "patched", results: out.results, produced: out.produced ? { build: out.version, identity: out.produced } : prev.produced ?? null, lastPatchedAt: out.wrote ? new Date().toISOString() : prev.lastPatchedAt ?? null });
+  saveState({ keeperVersion: KEEPER_VERSION, loaderKey: loaderKeyId(), key: asarKey(out.produced ?? out.checked), build: out.version, mainJs: out.mainJs, status: out.failed.length ? "partial" : "patched", results: out.results, produced: out.produced ? { build: out.version, identity: out.produced } : prev.produced ?? null, lastPatchedAt: out.wrote ? new Date().toISOString() : prev.lastPatchedAt ?? null, sidebarKey: target.key, sidebarMode: out.sidebarMode });
+  recordSidebar(target, out.version, out);
   return out.failed.length ? 2 : 0;
 }
 
 function cmdApply() {
   return withLock(() => {
-    const code = recordApply(apply({ reason: "manual" }));
+    const target = sidebarTarget();
+    const code = recordApply(apply({ reason: "manual", target }), target);
     reminderTick();
     return code;
   });
@@ -3623,9 +4319,10 @@ function cmdSwitch(on) {
       console.log(`${unit} switched ${on ? "on" : "off"}; T3 isn't running this build, so the background job applies it after T3 starts`);
       return 0;
     }
-    const out = apply({ reason: `${on ? "enable" : "disable"} ${unit}`, checked: identity, guard: () => launchedByT3(identity) });
+    const target = sidebarTarget();
+    const out = apply({ reason: `${on ? "enable" : "disable"} ${unit}`, checked: identity, guard: () => launchedByT3(identity), target });
     console.log(`${unit} switched ${on ? "on" : "off"} (${out.results[unit].state}); press Shift-Cmd-R in T3 to see it`);
-    const code = recordApply(out);
+    const code = recordApply(out, target);
     reminderTick();
     return code;
   });
@@ -3637,21 +4334,28 @@ function cmdAuto() {
     reminderTick(); // before the handled-archive return, including a build that is already patched
     const state = loadState();
     const identity = asarIdentity();
-    if (state.key === asarKey(identity) && state.keeperVersion === KEEPER_VERSION && state.loaderKey === loaderKeyId()) return 0; // this exact app.asar was handled, with this key
+    const target = sidebarTarget(); // one snapshot of the request per pass; a newer one gets the next pass
+    if (state.key === asarKey(identity) && state.keeperVersion === KEEPER_VERSION && state.loaderKey === loaderKeyId() && state.sidebarKey === target.key) return 0; // this exact app.asar was handled, with this key and sidebar request
     const version = bundleVersion();
-    if (!launchedByT3(identity)) {
+    // Gatekeeper scans a build at its first launch, so a build is patched only once T3 has opened it.
+    // The keeper's own output for this build has had that launch already, so a later change to it
+    // (a sidebar switch) may be written while T3 is closed.
+    const ours = Boolean(state.produced && state.produced.build === version && sameFile(state.produced.identity, identity));
+    if (!ours && !launchedByT3(identity)) {
       if (state.status !== "waiting-first-launch" || state.waitingFor !== version) {
         log(`build ${version}: waiting for its first launch so Gatekeeper scans it unpatched`);
         saveState({ ...state, mainJs: state.build === version ? state.mainJs : null, key: null, build: version, status: "waiting-first-launch", waitingFor: version });
       }
+      recordSidebarWaiting(target, version);
       return 0;
     }
-    // After a failure on this same file, wait 10 minutes before trying again (planning parses ~13 MB).
-    if (state.status === "error" && state.errorKey === asarKey(identity) && Date.now() - (state.errorAt ?? 0) < 10 * 60 * 1000) return 0;
+    // After a failure on this same file and request, wait 10 minutes before trying again (planning
+    // parses ~13 MB). A new request (the app's Apply or Retry) tries again at once.
+    if (state.status === "error" && state.errorKey === asarKey(identity) && state.errorSidebarKey === target.key && Date.now() - (state.errorAt ?? 0) < 10 * 60 * 1000) return 0;
     let out;
     try {
       fs.closeSync(fs.openSync(ASAR, "r+")); // cheap App Management check before the expensive part
-      out = apply({ reason: "auto", checked: identity, version, guard: () => launchedByT3(identity) });
+      out = apply({ reason: "auto", checked: identity, version, guard: () => ours || launchedByT3(identity), target });
     } catch (error) {
       const denied = error.code === "EPERM" || error.code === "EACCES";
       log(`build ${version}: ${denied ? "macOS blocked the write (App Management not granted)" : error.message}`);
@@ -3660,7 +4364,8 @@ function cmdAuto() {
           ? "Can't re-apply the T3 sidebar fix: switch on node in System Settings > Privacy & Security > App Management (a Homebrew node update can switch it off)."
           : `T3 sidebar fix failed on build ${version}: ${error.message}`);
       }
-      saveState({ ...state, mainJs: state.build === version ? state.mainJs : null, key: null, build: version, status: "error", errorBuild: version, error: error.message, errorKey: asarKey(identity), errorAt: Date.now() });
+      saveState({ ...state, mainJs: state.build === version ? state.mainJs : null, key: null, build: version, status: "error", errorBuild: version, error: error.message, errorKey: asarKey(identity), errorSidebarKey: target.key, errorAt: Date.now() });
+      recordSidebar(target, version, null, error);
       return 1;
     }
     const status = out.failed.length === 0 ? "patched" : out.failed.length === UNITS.length ? "failed" : "partial";
@@ -3675,7 +4380,10 @@ function cmdAuto() {
       status,
       results: out.results,
       lastPatchedAt: out.wrote ? new Date().toISOString() : (state.lastPatchedAt ?? null),
+      sidebarKey: target.key,
+      sidebarMode: out.sidebarMode,
     });
+    recordSidebar(target, version, out);
     reminderTick();
     return 0;
   });
@@ -3685,6 +4393,7 @@ function cmdAuto() {
 export {
   unitWrap, unitMinWidth, unitRule, unitFit, unitTitleGuide, unitGeminiQuota, unitAntigravityQuestions, unitAntigravitySteer, unitAntigravityQuotaOutcome, unitExtras, unitFirstClick, unitExtrasOrigin, finishBinCli, absorb, FIT_TITLE, FIT_TITLE_COMPACT, FIT_TITLE_V9, TITLE_GUIDE, ANTIGRAVITY_QUESTIONS_HELPER, WRAP_CSS, TMP_PREFIX,
   extrasBoot, EXTRAS_ID, STYLE_ID, cspAllowsLoader,
+  WRAP_OFF, WIDTH_KEYS, commitInPlace, desktopHasIt, t3Running, readSidebarRequest, readSidebarReceipt, sidebarTarget, verifySidebar, writeSidebarReceipt, recordSidebar,
   readLayout, readEntry, writeEntries, findTargets, inspect, apply, asarIdentity, sha, removeStaleTemps, launchedByT3,
 };
 

@@ -68,6 +68,25 @@ test("a fresh install writes the personal defaults, then drops the marker", () =
   const plist = JSON.parse(spawnSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", path.join(root, "Library/LaunchAgents/com.cornishandy.t3-sidebar-keeper.plist")], { encoding: "utf8" }).stdout);
   assert.equal(plist.ProgramArguments[0], nodePath);
   assert.equal(plist.Label, "com.cornishandy.t3-sidebar-keeper");
+  // The sidebar app's Apply starts a pass at once; T3's restart still does too.
+  assert.equal(plist.WatchPaths.length, 2);
+  assert.match(plist.WatchPaths[0], /\/\.t3\/userdata\/server-runtime\.json$/);
+  assert.match(plist.WatchPaths[1], /\/Library\/Application Support\/T3 Sidebar\/request\.json$/);
+  assert.equal(plist.StartInterval, 30);
+});
+
+test("an upgrade keeps this job's check interval and both watch paths", () => {
+  const root = fs.mkdtempSync(path.join(scratch, "cadence-"));
+  const file = path.join(root, "Library/LaunchAgents/com.cornishandy.t3-sidebar-keeper.plist");
+  const first = install(root, process.execPath);
+  assert.equal(first.status, 0, first.stderr);
+  const before = read(file);
+  const edit = spawnSync("/usr/bin/plutil", ["-replace", "StartInterval", "-integer", "300", file]);
+  assert.equal(edit.status, 0);
+  const upgrade = install(root, process.execPath);
+  assert.equal(upgrade.status, 0, upgrade.stderr);
+  assert.match(upgrade.stdout, /checks every 300 s/);
+  assert.equal(read(file), before.replace("<integer>30</integer>", "<integer>300</integer>"));
 });
 
 test("an interrupted fresh install finishes defaults and does not replace a disabled.json", () => {

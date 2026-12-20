@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { serverArchive } from "./server-archive.mjs";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
@@ -22,6 +23,7 @@ const BUILD = JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-
 const REAL_BACKUP = path.join(os.homedir(), ".local/share/t3-sidebar-keeper/backups", `${BUILD}.json.gz`);
 process.env.T3_ASAR_PATH = asar;
 process.env.T3_KEEPER_HOME = path.join(tmp, "home");
+process.env.T3_SIDEBAR_DIR = path.join(tmp, "sidebar"); // never the real T3 Sidebar request or receipt
 process.env.T3_KEEPER_QUIET = "1";
 process.env.T3_USER_DATA_DIR = path.join(tmp, "userdata");
 process.env.T3_TEMP_DIR = path.join(tmp, "tempdir");
@@ -367,16 +369,40 @@ test("non-Antigravity or malformed schemas return undefined to fall back to pars
 
 // ---------- Real installed app.asar integration ----------
 
-test("patches the real installed server bundle, preserves exact bytes, parses with acorn, and runs live", () => {
+test("the installed question handler survives a keeper pass without a second extractor", () => {
   fresh();
+  const pass = K.inspect(asar);
+  const file = pass.targets.antigravityFlavor;
+  assert.ok(file);
+  const fd = fs.openSync(asar, "r");
+  try {
+    const src = K.readEntry(fd, K.readLayout(fd), file).toString();
+    const expected = src.includes("extractElicitationForm:") ? "native" : "patched";
+    assert.equal(pass.results.antigravityQuestions.state, expected);
+    if (expected === "native") {
+      assert.equal(K.unitAntigravityQuestions(src).text, src);
+      const staged = Object.values(pass.files).find(f => f.rel === file);
+      assert.ok(!staged?.buf.includes("t3KeeperAntigravityElicitationForm"));
+    }
+  } finally { fs.closeSync(fd); }
+});
+
+function legacyQuestions() {
+  fs.rmSync(path.join(process.env.T3_KEEPER_HOME, "disabled.json"), { force: true });
+  fs.copyFileSync(syntheticAsar({ "server-test.mjs": "function threadTitle(v){return v.title;}\n" + flavorFixture() + "/*\n" + " ".repeat(18000) + "*/" }), asar);
+}
+
+test("patches a legacy server bundle, preserves exact bytes, parses with acorn, and runs live", () => {
+  legacyQuestions();
+  const originalSize = fs.statSync(asar).size;
   const beforeInspect = K.inspect(asar);
-  assert.equal(beforeInspect.results.antigravityQuestions.state, "patched");
+  assert.equal(beforeInspect.results.antigravityQuestions.state, "patched", beforeInspect.results.antigravityQuestions.error);
   const serverRel = beforeInspect.targets.antigravityFlavor ?? beforeInspect.targets.delegatedTitles;
   assert.ok(serverRel, "server bundle target found");
 
   const first = K.apply({ reason: "agq-integration" });
   assert.equal(first.results.antigravityQuestions.state, "patched");
-  assert.equal(fs.statSync(asar).size, fs.statSync(pristine).size);
+  assert.equal(fs.statSync(asar).size, originalSize);
 
   const fd = fs.openSync(asar, "r");
   let serverSrc;
@@ -418,7 +444,7 @@ test("patches the real installed server bundle, preserves exact bytes, parses wi
 });
 
 test("antigravityQuestions still patches server bundle cleanly when fit is disabled or fails", () => {
-  fresh();
+  legacyQuestions();
   fs.writeFileSync(path.join(process.env.T3_KEEPER_HOME, "disabled.json"), JSON.stringify({ disabled: ["fit"] }));
   const dis = K.inspect(asar);
   assert.equal(dis.results.fit.state, dis.targets.binCli ? "disabled" : "failed");
@@ -430,7 +456,7 @@ test("antigravityQuestions still patches server bundle cleanly when fit is disab
   assert.ok(!disSrc.includes("function t3KeeperFitTitle("));
 
   // Break threadTitle so fit fails; antigravityQuestions must still succeed cleanly
-  fresh();
+  legacyQuestions();
   const fd = fs.openSync(asar, "r+");
   try {
     const layout = K.readLayout(fd);
@@ -465,23 +491,7 @@ function syntheticAsar(servers) {
     "function subagentThreadTitle(t){return t;}",
     pad(10000),
   ].join("\n");
-  const entries = { "runtimeLayer-x.mjs": runtime, ...servers };
-  let offset = 0;
-  const archiveEntries = {};
-  for (const [name, source] of Object.entries(entries)) {
-    const size = Buffer.byteLength(source);
-    archiveEntries[name] = { size, offset: String(offset) };
-    offset += size;
-  }
-  const json = Buffer.from(JSON.stringify({
-    files: { apps: { files: { server: { files: { dist: { files: archiveEntries } } } } } },
-  }));
-  const header = Buffer.alloc(16 + Math.ceil(json.length / 4) * 4);
-  [4, header.length - 8, header.length - 12, json.length].forEach((v, i) => header.writeUInt32LE(v, i * 4));
-  json.copy(header, 16);
-  const outPath = path.join(tmp, `synth-${crypto.randomUUID()}.asar`);
-  fs.writeFileSync(outPath, Buffer.concat([header, ...Object.values(entries).map((s) => Buffer.from(s))]));
-  return outPath;
+  return serverArchive(tmp, { "runtimeLayer-x.mjs": runtime, ...servers });
 }
 
 test("Sol regressions: separate server chunks, tight byte budget isolation, comments, whitespace/attachment consts, and 1-char/4-word headers", () => {

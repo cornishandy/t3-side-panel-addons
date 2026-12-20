@@ -22,7 +22,7 @@ function inspectFixture(titleClass) {
     UNITS: ['wrap', 'fit'].map(name => ({name, file:name === 'wrap' ? 'index' : 'binCli', run:text => ({state:'already', text})})),
     ASSETS: "assets", listDir: () => ["main.js"],
     DESKTOP_MAIN: 'desktop', entryAt: () => false,
-    loadDisabled: () => new Set(), readLoaderKey: () => null,
+    loadDisabled: () => new Set(), readLoaderKey: () => null, sidebarTarget: () => ({ mode: 'custom' }),
     readEntry: (_fd, _layout, rel) => Buffer.from(rel === 'main' || rel === 'assets/main.js' ? input : rel === 'runtime' ? 'function threadTitle(){}' : '<html>already wrapped</html>'),
   });
   vm.runInContext(source.slice(hooks.start, hooks.end) + '\n' + source.slice(planner.start, planner.end) + '\n' + source.slice(decl('scanWrapHooks').start, decl('scanWrapHooks').end), context);
@@ -51,4 +51,14 @@ function scan(chunks) {
 test('all JS chunks count; unrelated thread-title occurrences satisfy nothing and index.html is ignored', () => {
   assert.equal(scan({'main.js':'thread-title-instructions data-thread-title-chevron', 'index.html':containers+' '+TITLE}).length,6);
   assert.deepEqual(scan({'main.js':'thread-title-instructions', 'other.js':containers+' '+TITLE}),[]);
+});
+
+test('configurable rows require the actual one-line and two-line branches plus all four containers', () => {
+  const layout = containers.replace('h-[4.875rem]', 'min-w-0 text-start text-sm transition-opacity');
+  const text = layout + ' double?`line-clamp-2 break-words whitespace-normal`:`truncate`';
+  assert.deepEqual(scan({'rows.js':text}), []);
+  assert.deepEqual(scan({'rows.js':text.replace('sidebar-row-slim', '')}), ['sidebar-row-slim']);
+  for (const key of ['line-clamp-2', 'truncate', 'text-start']) {
+    assert.ok(scan({'rows.js':text.replace(key, '')}).includes('min-w-0 flex-1 text-start text-sm'));
+  }
 });
