@@ -226,8 +226,14 @@ export function parseLeanFooterLines(lines, startIdx) {
       // Markdown soft wraps are still part of this verdict. A condition on
       // the next line must not turn its first line into a complete approval.
       statuses[statuses.length - 1] += " " + trimmed;
-    } else if (current === "needs you" && /^(?:\s*[-*•]\s+|\s*\d+[.)]\s+)/.test(raw)) {
-      needsParts.push(trimmed.replace(/^[-*•]\s+/, ""));
+    } else if (current === "needs you") {
+      // A label may end the line. The next line is its value even when
+      // Markdown renders a soft wrap, a plain sentence or a leading emoji.
+      if (!needsParts.length || /^(?:[-*•]\s+|(?:🔴\s*)?\d+[.)]\s+)/.test(trimmed)) {
+        needsParts.push(trimmed.replace(/^[-*•]\s+/, ""));
+      } else if (/^\s/.test(raw)) {
+        needsParts[needsParts.length - 1] += " " + trimmed;
+      }
     } else if (!statuses.length) {
       break;
     }

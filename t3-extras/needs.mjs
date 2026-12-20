@@ -62,7 +62,7 @@ export function createNeeds(opts = {}) {
   let lastStats = null;
 
   // Persisted live observations & off-thread fingerprints (hashes & IDs only, never user text)
-  const NEEDS_PARSER_VERSION = 5; // bump when parseNeedsFooter/SQL pre-filter recognizes new footer formats so stale cleanFps re-evaluate once
+  const NEEDS_PARSER_VERSION = 6; // bump when parseNeedsFooter/SQL pre-filter recognizes new footer formats so stale cleanFps re-evaluate once
   let persisted = { parserVersion: NEEDS_PARSER_VERSION, lastSeq: null, liveCardMap: {}, finalWrites: {}, actionSeqs: {}, threadSv: {}, cleanFps: {} };
   let persistedDirty = false;
   let lastSaveAt = 0;

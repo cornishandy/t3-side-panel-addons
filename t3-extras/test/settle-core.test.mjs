@@ -157,6 +157,22 @@ test("line wrapping and adjacent columns cannot detach a condition from a verdic
   }
 });
 
+test("wrapped requests protect both Done and departure, including emoji before a number", () => {
+  for (const status of ["🟢 Done", "Safe to settle", "Wrapped up", "🔴 Don't settle yet", "Read first"]) {
+    for (const value of ["  🔴 1. Approve the push", "Approve the push", "  Approve the\n  push"]) {
+      const body = "---\n- **Status:** " + status + "\n- **Needs you:**\n" + value + "\n- **Meta:** ok";
+      const footer = parseReplyFooter(body), preview = parseNeedsFooter(body);
+      assert.equal(footer.needsCount, 1, body);
+      assert.equal(preview.n, 1, body);
+      assert.match(preview.topics[0], /Approve the push/);
+      const facts = { lastMsgRole: "assistant", lastReplyId: "r", leftReplyId: "r", footer, explicitDone: true };
+      assert.equal(classifyThreadState(facts).autoSettleAllowed, false);
+      assert.equal(classifyThreadState(facts, { mode: "done", replyId: "r" }).manualDoneReady, false);
+    }
+  }
+  assert.equal(parseNeedsFooter("---\nStatus: Done\nNeeds you:\n  none\nMeta: ok").kind, "clear");
+});
+
 test("unresolved requests survive uncertain verdicts and historical table headings", () => {
   for (const block of [
     "Status: Safe to settle once approved\nNeeds you: 1. Approve",
