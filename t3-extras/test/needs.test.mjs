@@ -1573,9 +1573,10 @@ test("Astra R5 gate regressions (B1 cross-stream foreign resolve, B2 deferred st
     };
 
     // The SQLite prefilter must pass plain and historical verdicts to the Needs you parser.
-    for (const [i, title] of ["🟢 Done", "Safe to settle", "Wrapped up", "Not wrapped up", "📖 Read first"].entries()) {
+    for (const [i, title] of ["🟢 Done", "Safe to settle", "Safe to settle once approved", "Wrapped up", "Not wrapped up", "📖 Read first"].entries()) {
       const footers = [
         "Status: " + title + "\nNeeds you: 1. Pick a date",
+        "| " + title + " | **Needs you:** 1. Pick a date | |\n|---|---|---|",
         "| " + title + " | | |\n|---|---|---|\n| Needs you | 1. Pick a date | |",
       ];
       for (const [j, footer] of footers.entries()) {

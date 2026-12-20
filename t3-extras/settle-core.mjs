@@ -79,6 +79,7 @@ export function findLastTopLevelHr(lines) {
   let lastHr = -1;
   let fence = null;
   let detailsDepth = 0;
+  let rawEnd = null;
   let inParagraph = false;
 
   for (let i = 0; i < lines.length; i++) {
@@ -86,6 +87,17 @@ export function findLastTopLevelHr(lines) {
     const trimmed = raw.trimEnd();
     if (fence) {
       if (isFenceClose(trimmed, fence)) fence = null;
+      continue;
+    }
+    if (rawEnd) {
+      if (rawEnd.test(raw)) rawEnd = null;
+      continue;
+    }
+    const rawOpen = /^ {0,3}<(pre|script|style|textarea)(?:[\s>]|$)/i.exec(raw);
+    if (rawOpen || /^ {0,3}<!--/.test(raw)) {
+      const end = rawOpen ? new RegExp("</" + rawOpen[1] + "\\s*>", "i") : /-->/;
+      if (!end.test(raw)) rawEnd = end;
+      inParagraph = false;
       continue;
     }
     if (!trimmed.trim()) {
@@ -137,7 +149,7 @@ function classifyStatusText(raw) {
     || /\bdo\s+not\s+settle\b/i.test(plain)
     || /\b(?:not(?:\s+(?:yet|quite))?|isn['’]?t|never|no longer)\s+(?:(?:safe|ready) to settle|wrapped up|done)\b/i.test(plain)
     || /\bunsafe to settle\b|\b(?:can['’]?t|cannot|shouldn['’]?t|should not|must not) settle\b/i.test(plain)
-    || /^(?:🟢\s*)?safe to settle\s*[—–·:(-]\s*no(?:[.!)]|$)/i.test(plain)
+    || /^(?:🟢\s*)?safe to settle\s*[—–·:(-]\s*no(?:[.!?,;—–)-]|$|\s+[—–-])/i.test(plain)
   ) {
     const m = /(?:don['’]?t\s+settle(?:\s+yet)?|do\s+not\s+settle|not\s+wrapped\s+up)\s*(?:[—–:]|\s-\s)\s*(.+)$/i.exec(plain);
     return { verdict: "red", reason: m ? cleanShort(m[1]) : null };
@@ -155,11 +167,13 @@ function classifyStatusText(raw) {
   // contingent instructions must never become permission to settle on leave.
   const legacy = /^(?:🟢\s*)?safe to settle(?:[.!]?|(?:\s*[—–·:]|\s+-\s+)\s*(.+)|\s*\(([^()]+)\)[.!]?)$/i.exec(plain);
   const note = (legacy?.[1] || legacy?.[2] || "").trim();
-  const conditional = /^(?:if|when|once|unless|after|until|pending|wait(?:ing)?|hold|maybe|perhaps|probably|likely|possibly|almost|nearly|still|except|but|however|not|nope|false|never|needs?)\b/i;
+  // Free-form text after a legacy label can reverse its meaning. Only known
+  // completion notes are affirmative. Other wording still retains any asks.
+  const complete = /^(?:done|completed?|wrapped(?: up)?|deployed|shipped|fixed|resolved|(?:all )?(?:checks|tests) passed|no (?:open |pending )?(?:items|issues|asks|changes|blockers)|all set|all done|nothing pending|no action needed)[.!]?$/i;
   const affirmative = /^(?:🟢\s*)?(?:done|wrapped up)[.!]?$/i.test(plain);
   const tagged = /<[\w:-]+\s+[^>]*\bitemprop\s*=\s*["'][^"']*\bsettle-yes\b/i.test(s)
     && /^(?:🟢\s*)?(?:all set|all done)[.!]?$/i.test(plain);
-  if (affirmative || tagged || (legacy && !plain.includes("?") && !conditional.test(note))) {
+  if (affirmative || tagged || (legacy && (!note || complete.test(note)))) {
     return { verdict: "green", reason: cleanShort(note) };
   }
   return { verdict: null, reason: null };
@@ -227,12 +241,11 @@ export function parseLeanFooterLines(lines, startIdx) {
 
   if (!foundStatus || statusLine === null) return null;
   const st = classifyStatusText(statusLine);
-  if (!st.verdict) return null;
-
   const items = [];
   for (const part of needsParts) {
     for (const item of splitNeedsList(part)) items.push(item);
   }
+  if (!st.verdict && !items.length) return null;
   return {
     format: "lean",
     verdict: st.verdict,
@@ -242,7 +255,15 @@ export function parseLeanFooterLines(lines, startIdx) {
   };
 }
 
-function inlineNeeds(header) {
+function tableStatus(header) {
+  const status = classifyStatusText(header[0]);
+  // An explicit hold in another column still protects a finished reply.
+  if (status.verdict !== "green") return status;
+  const other = header.slice(1).map(classifyStatusText);
+  return other.find(s => s.verdict === "red") ?? other.find(s => s.verdict === "read") ?? status;
+}
+
+export function inlineNeeds(header) {
   return header.slice(1).flatMap(cell => {
     const match = /^needs you\s*:\s*(.+)$/i.exec(stripInlineMarkup(cell));
     return match ? splitNeedsList(match[1]) : [];
@@ -254,8 +275,8 @@ function parseTableFooterLines(lines, startIdx) {
   const header = splitTableRow(lines[startIdx]);
   const sep = splitTableRow(lines[startIdx + 1]);
   if (!header || !sep || header.length < 3 || !isSeparatorRow(sep) || header.length !== sep.length) return null;
-  const st = classifyStatusText(header[0]);
-  if (!st.verdict) return null;
+  const st = tableStatus(header);
+  if (!st.verdict && !/\b(?:safe to settle|settle-yes|done|wrapped up)\b/i.test(header[0])) return null;
   const col2Reason = cleanShort(header[1]);
 
   const items = inlineNeeds(header);
@@ -281,6 +302,7 @@ function parseTableFooterLines(lines, startIdx) {
       }
     }
   }
+  if (!st.verdict && !items.length) return null;
   return {
     format: "table",
     verdict: st.verdict,
@@ -290,7 +312,7 @@ function parseTableFooterLines(lines, startIdx) {
   };
 }
 
-function parseLegacyItempropTail(lines) {
+export function parseLegacyItempropTail(lines) {
   let fence = null;
   let detailsDepth = 0;
   const topLines = [];
@@ -318,13 +340,17 @@ function parseLegacyItempropTail(lines) {
   }
   const tail = topLines.filter((ln) => ln.trim()).slice(-25);
   for (let i = tail.length - 1; i >= 0; i--) {
+    // Without a divider, only the final top-level table can be a footer.
+    // Never take a nested example or an older table above a newer paragraph.
+    if (!tail[i].startsWith("|")) return null;
     const line = tail[i].trim();
-    if (line.startsWith("|") && /itemprop\s*=\s*["'][^"']*\bsettle-(?:yes|no|read)\b/i.test(line)) {
-      const header = splitTableRow(line) ?? [line.slice(1).trim()];
+    if (/itemprop\s*=\s*["'][^"']*\bsettle-(?:yes|no|read)\b/i.test(line)) {
+      // Some old single-row footers escaped all column separators.
+      const header = splitTableRow(line) ?? splitTableRow(line.replace(/\\\|/g, "|")) ?? [line.slice(1).trim()];
       const cell = header[0];
-      if (!/itemprop\s*=\s*["'][^"']*\bsettle-(?:yes|no|read)\b/i.test(cell)) continue;
-      const st = classifyStatusText(cell);
-      if (!st.verdict) return null;
+      const markup = cell.replace(/<!--.*?-->|`[^`]*`/g, "");
+      if (!/<[\w:-]+\s+[^>]*\bitemprop\s*=\s*["'][^"']*\bsettle-(?:yes|no|read)\b/i.test(markup)) continue;
+      const st = tableStatus(header);
       const items = inlineNeeds(header);
       let inNeeds = false;
       for (let k = i + 1; k < tail.length; k++) {
@@ -339,6 +365,7 @@ function parseLegacyItempropTail(lines) {
           if (t) items.push(t);
         }
       }
+      if (!st.verdict && !items.length) return null;
       return {
         format: "table",
         verdict: st.verdict,
@@ -364,7 +391,7 @@ export function parseReplyFooter(text) {
   if (lastHr >= 0) {
     let idx = lastHr + 1;
     while (idx < lines.length && !lines[idx].trim()) idx++;
-    if (idx < lines.length) {
+    if (idx < lines.length && !/^(?: {4}| {0,3}\t)/.test(lines[idx])) {
       const parsed = parseLeanFooterLines(lines, idx) || parseTableFooterLines(lines, idx);
       if (parsed) return parsed;
     }

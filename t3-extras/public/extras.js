@@ -8694,6 +8694,11 @@
       return;
     }
     const findHit = (card, ownerDetails = null) => {
+      if (!ownerDetails) {
+        const inline = [...card.querySelectorAll("thead th:not(:first-child)")].find((cell) =>
+          /^needs you\s*:\s*\S/i.test(cell.textContent.trim()));
+        if (inline) return inline;
+      }
       const rows = [...card.querySelectorAll("tbody tr")];
       return rows.find((tr) => {
         if (tr.closest("details, [data-markdown-details]") !== ownerDetails) return false;
@@ -8769,7 +8774,7 @@
       const h0 = ths[0];
       const verdict = '[itemprop~="settle-yes"], [itemprop~="settle-no"], [itemprop~="settle-read"]';
       if (h0.matches(verdict) || h0.querySelector(verdict)) return true;
-      return /^(?:[^\p{L}\p{N}]*\s*)?(?:Done|Safe to settle|Not (?:yet )?safe to settle|Don['’]t settle yet|(?:Not )?Wrapped up|Read first|Settle (?:after|but) reading)[.!]?$/iu.test((h0.textContent || "").trim());
+      return /^(?:[^\p{L}\p{N}]*\s*)?(?:Done(?:\s+[—–-].*)?|Safe to settle\b.*|Not (?:yet )?safe to settle|Don['’]t settle yet|(?:Not )?Wrapped up|Read first|Settle (?:after|but) reading)[.!]?$/iu.test((h0.textContent || "").trim());
     };
     const FOOTER_TABLE_CAND = ".chat-markdown > hr:last-of-type + .chat-markdown-table-container";
     const findFooterCards = (root) => {

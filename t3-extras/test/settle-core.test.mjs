@@ -57,6 +57,9 @@ test("historical verdicts use the same departure, exact reply and hold checks as
   const historical = [
     "- **Status:** `🟢 Safe to settle`\n- **Needs you:** none",
     "Status: Safe to settle — Complete",
+    "Status: 🟢 Safe to settle (done)",
+    "Status: Safe to settle — all checks passed.",
+    'Status: <span itemprop="settle-yes">All done</span>',
     "Status: Wrapped up",
     "Status: 🟢 Wrapped up",
     '| <span itemprop="settle-yes">All set</span> | | |',
@@ -85,6 +88,10 @@ test("historical verdicts use the same departure, exact reply and hold checks as
 test("negative and speculative references never authorize settlement", () => {
   for (const status of ["Not safe to settle", "Not yet safe to settle", "Is it safe to settle?",
     "It may be safe to settle", "Safe to settle?", "Safe to settle once approved", "Done — but not safe to settle", "Not wrapped up", "📖 Read first — safe to settle later",
+    "Safe to settle: No, still blocked", "Safe to settle — only after approval",
+    "Safe to settle — only if approved", "Safe to settle — complete once merged",
+    "Safe to settle — blocked", "Safe to settle — checks failed", "Safe to settle — done, if approved",
+    '<span itemprop="settle-yes">Blocked</span>', '<span title="settle-yes">All set</span>',
     'Safe to settle — if approved', 'Safe to settle: no', 'Safe to settle — not yet',
     '<span itemprop="settle-yes">Safe to settle once approved</span>',
     '<span itemprop="settle-yes">Not safe to settle</span>']) {
@@ -94,10 +101,51 @@ test("negative and speculative references never authorize settlement", () => {
   }
 });
 
+test("unresolved requests survive uncertain verdicts and historical table headings", () => {
+  for (const block of [
+    "Status: Safe to settle once approved\nNeeds you: 1. Approve",
+    "Status: 🟢 Done — pushed\nNeeds you: 1. Approve",
+    "| Done — pushed | | |\n|---|---|---|\n| Needs you | 1. Approve | |",
+    "Status: Safe to settle?\nNeeds you: 1. Approve",
+    "Status: Safe to settle — only after approval\nNeeds you: 1. Approve",
+    "| Wrapped up | **Needs you:** 1. Approve | |\n|---|---|---|",
+    "| Safe to settle — complete | | Needs you: 1. Approve |\n|---|---|---|",
+    "| Safe to settle once approved | | |\n|---|---|---|\n| Needs you | 1. Approve | |",
+  ]) {
+    const text = "Answer.\n\n---\n" + block;
+    const footer = parseReplyFooter(text);
+    assert.deepEqual(footer.needsItems, ["1. Approve"], block);
+    assert.deepEqual(parseNeedsFooter(text), { kind: "items", n: 1, topics: ["1. Approve"], more: 0 }, block);
+    const facts = { footer, lastMsgRole: "assistant", lastReplyId: "r", leftReplyId: "r", explicitDone: true };
+    const state = classifyThreadState(facts, { replyId: "r", mode: "done" });
+    assert.equal(state.state, "needs", block);
+    assert.equal(state.manualDoneReady, false, block);
+    assert.equal(state.autoSettleAllowed, false, block);
+  }
+});
+
 test("old table markup cannot hide an ask or outweigh a newer reply section", () => {
   const marker = '<span itemprop="settle-yes">🟢 Safe to settle</span>';
   const header = "| " + marker + " | **Needs you:** 1. Check | |";
   assert.equal(parseReplyFooter(header).needsCount, 1);
+  for (const example of ["<pre>\n---\nStatus: Done\n</pre>", "<!--\n---\nStatus: Done\n-->",
+    "    | " + marker + " | | |", "| " + marker + " | | |\nStill waiting.", "| `" + marker + "` | | |"]) {
+    assert.equal(parseReplyFooter(example).verdict, null, example);
+  }
+  assert.equal(parseNeedsFooter(header).n, 1);
+  for (const example of ["    " + header, "<pre>\n" + header + "\n</pre>", "- Example\n\n  " + header, "<details>\n" + header + "\n</details>"]) {
+    assert.equal(parseNeedsFooter(example).kind, "none", example);
+    assert.equal(parseReplyFooter(example).verdict, null, example);
+  }
+  assert.equal(parseNeedsFooter("---\n" + header).n, 1);
+  assert.equal(parseNeedsFooter("---\n" + header + "\n|---|---|---|").n, 1);
+  assert.equal(parseReplyFooter("| " + marker + " \\| Finished \\| \\|").verdict, "green");
+  assert.equal(parseReplyFooter("| " + marker + " \\| Needs you: 1. Review \\| \\|").needsCount, 1);
+  for (const [other, verdict] of [['<span itemprop="settle-no">Blocked</span>', "red"], ["🔴 Waiting", "red"], ["Don’t settle yet", "red"], ["📖 Read first", "read"]]) {
+    const row = "| " + marker + " | " + other + " | |";
+    assert.equal(parseReplyFooter(row).verdict, verdict, row);
+    assert.equal(parseReplyFooter("---\n" + row + "\n|---|---|---|").verdict, verdict, row);
+  }
   assert.equal(parseReplyFooter("Answer.\n\n---\n" + header + "\n|---|---|---|").needsCount, 1);
   assert.equal(parseReplyFooter(header + "\n\n---\nStill checking.").verdict, null);
   assert.equal(parseReplyFooter("| Notes | " + marker + " | |").verdict, null);

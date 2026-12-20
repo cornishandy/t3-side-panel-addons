@@ -9,7 +9,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { parseLeanFooterLines } from "./settle-core.mjs";
+import { inlineNeeds, parseLeanFooterLines, parseLegacyItempropTail } from "./settle-core.mjs";
 
 const INF = Infinity;
 const KIND = Object.freeze({ clear: 0, items: 1, action: 2 });
@@ -1137,7 +1137,7 @@ function extractTopic(cell) {
   return head;
 }
 
-const VERDICT_PLAIN_RE = /^(?:[^\p{L}\p{N}]*\s*)?(?:Done|Safe to settle|Not (?:yet )?safe to settle|Don['’]t settle yet|(?:Not )?Wrapped up|Read first|Settle (?:after|but) reading)[.!]?$/iu;
+const VERDICT_PLAIN_RE = /^(?:[^\p{L}\p{N}]*\s*)?(?:Done(?:\s+[—–-].*)?|Safe to settle\b.*|Not (?:yet )?safe to settle|Don['’]t settle yet|(?:Not )?Wrapped up|Read first|Settle (?:after|but) reading)[.!]?$/iu;
 
 function isVerdictHeader(headerCells) {
   if (!headerCells || headerCells.length < 3) return false;
@@ -1288,8 +1288,20 @@ function applyDetailsTags(cleanLine, depth) {
   return d;
 }
 
+function needsFromFooter(footer) {
+  return {
+    kind: footer.needsCount ? "items" : "clear",
+    n: footer.needsCount,
+    topics: footer.needsItems.slice(0, 5),
+    more: Math.max(0, footer.needsCount - 5),
+  };
+}
+
 export function parseNeedsFooter(text) {
-  if (typeof text !== "string" || !FOOTER_PRECHECK_RE.test(text)) {
+  // A lean footer has Status, a plan table has a separator cell, and the
+  // oldest one-line tables use itemprop. Avoid splitting huge ordinary replies.
+  if (typeof text !== "string" || !FOOTER_PRECHECK_RE.test(text)
+    || !/\bstatus\b|\|[ \t]*:?-+:?[ \t]*\||\bitemprop\b/i.test(text)) {
     return { kind: "none", n: 0, topics: [], more: 0 };
   }
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
@@ -1301,6 +1313,7 @@ export function parseNeedsFooter(text) {
   let inParagraph = false;
   let inTable = false;
   let lastHr = -1;
+  let legacyRow = -1;
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i];
@@ -1402,6 +1415,9 @@ export function parseNeedsFooter(text) {
       inTable = false;
       continue;
     }
+    if (detailsDepth === 0 && trimmed.startsWith("|") && /itemprop\s*=\s*["'][^"']*\bsettle-(?:yes|no|read)\b/i.test(trimmed)) {
+      legacyRow = i;
+    }
     if (inTable) {
       if (rawLine.includes("|")) {
         inParagraph = false;
@@ -1420,7 +1436,13 @@ export function parseNeedsFooter(text) {
     }
     inParagraph = true;
   }
-  if (lastHr < 0) return { kind: "none", n: 0, topics: [], more: 0 };
+  // Old single-row itemprop footers can omit the rule and separator.
+  // Only recover outstanding asks here. An example must not clear a request.
+  const legacyAsks = () => {
+    const old = legacyRow > lastHr && parseLegacyItempropTail(lines.slice(legacyRow));
+    return old?.needsCount ? needsFromFooter(old) : { kind: "none", n: 0, topics: [], more: 0 };
+  };
+  if (lastHr < 0) return legacyAsks();
 
   // Find the first non-blank line after the last top-level HR; match either the Zero-Cruft lean
   // 3-line footer (`- **Status:**` / `- **Needs you:**`) OR the legacy 3-column verdict plan table.
@@ -1432,27 +1454,17 @@ export function parseNeedsFooter(text) {
   }
 
   const lean = parseLeanFooterLines(lines, idx);
-  if (lean) {
-    if (lean.needsCount === 0) return { kind: "clear", n: 0, topics: [], more: 0 };
-    return {
-      kind: "items",
-      n: lean.needsCount,
-      topics: lean.needsItems.slice(0, 5),
-      more: Math.max(0, lean.needsCount - 5),
-    };
-  }
+  if (lean) return needsFromFooter(lean);
 
-  if (idx + 1 >= lines.length || isIndentedCodeLine(lines[idx + 1])) {
-    return { kind: "none", n: 0, topics: [], more: 0 };
-  }
-
+  if (idx + 1 >= lines.length || isIndentedCodeLine(lines[idx + 1])) return legacyAsks();
   const headerCells = splitTableRow(lines[idx]);
   const sepCells = splitTableRow(lines[idx + 1]);
   if (!isVerdictHeader(headerCells) || !isSeparatorRow(sepCells) || headerCells.length !== sepCells.length) {
-    return { kind: "none", n: 0, topics: [], more: 0 };
+    return legacyAsks();
   }
 
   const { items, endIdx } = parseTableItemsFromLines(lines, idx + 2);
+  items.unshift(...inlineNeeds(headerCells));
 
   // Also allow immediately following footer <details> sibling(s) whose <summary> (same line or following line)
   // explicitly names Needs you items (e.g., long Thread health watch lists folded after the plan table).

@@ -834,7 +834,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       const origVerdictText = verdictSpan.textContent;
       verdictSpan.removeAttribute('itemprop');
       mainRows[0].scrollIntoView = () => { plainVerdictScrolled++; };
-      for (const label of [origVerdictText, "🟢 Done", "🟢 Safe to settle", "🟢 Wrapped up"]) {
+      for (const label of [origVerdictText, "🟢 Done", "🟢 Safe to settle", "🟢 Wrapped up", "Safe to settle once approved"]) {
         const beforeScroll = plainVerdictScrolled;
         verdictSpan.textContent = label;
         cardLi.querySelector('[data-t3x="needs"]').click();
@@ -843,6 +843,15 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
         }
         if (plainVerdictScrolled !== beforeScroll + 1) throw Error("Missing or duplicate scroll for " + label);
       }
+      const askCell = mdWrap.querySelector("thead th:nth-child(2)");
+      const originalAsk = askCell.innerHTML;
+      let inlineScrolls = 0;
+      askCell.textContent = "Needs you: 1. Check";
+      askCell.scrollIntoView = () => { inlineScrolls++; };
+      cardLi.querySelector('[data-t3x="needs"]').click();
+      for (let i = 0; i < 40 && !inlineScrolls; i++) await new Promise(r => setTimeout(r, 25));
+      if (inlineScrolls !== 1) throw Error("Inline request was not revealed");
+      askCell.innerHTML = originalAsk;
       verdictSpan.textContent = origVerdictText;
       if (verdictSpan && origVerdictProp) verdictSpan.setAttribute('itemprop', origVerdictProp);
 
@@ -892,7 +901,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
     assert.deepEqual(lateScroll.compactScroll, { forwarded: 1, scrolled: true }, "R4 B4b: marked compact row forwards click once and reaches its reply");
     assert.deepEqual(lateScroll.reusedRemoteRes.filter((x) => x.scrolled), [], "R5 B6a: reused <li> turned remote cancels scroll on click, Enter, and Space");
     assert.equal(lateScroll.mountedRowClicks, 1, "R5 B6b: pill forwards click to replacement mounted row button");
-    assert.equal(lateScroll.plainVerdictScrolled, 4, "R9 B6: plain verdict footer without itemprop still scrolls its Needs you row");
+    assert.equal(lateScroll.plainVerdictScrolled, 5, "R9 B6: plain verdict footer without itemprop still scrolls its Needs you row");
     assert.equal(lateScroll.earlierDetailsScrolled, 0, "R7 B2: earlier disclosure in reply body must NOT steal scroll from footer fold");
     assert.equal(lateScroll.nestedDetailsScrolled, 0, "R11 B4: nested example <details> inside footer fold must NOT steal scroll");
     assert.equal(lateScroll.detailsScrolled, 1, "R6 B3 & R7 B2: clicking pill scrolls details-only Needs you row inside open footer <details>");
