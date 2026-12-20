@@ -9,7 +9,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { inlineNeeds, parseLeanFooterLines, parseLegacyItempropTail } from "./settle-core.mjs";
+import { inlineNeeds, isNoneValue, parseLeanFooterLines, parseLegacyItempropTail, tableStatus } from "./settle-core.mjs";
 
 const INF = Infinity;
 const KIND = Object.freeze({ clear: 0, items: 1, action: 2 });
@@ -1128,7 +1128,7 @@ function stripInlineMarkup(s) {
 
 function extractTopic(cell) {
   const plain = stripInlineMarkup(cell);
-  if (!plain) return "";
+  if (isNoneValue(plain)) return "";
   // Prefer leading "N. Topic" before a middle dot or long explanation, falling back to clean snippet.
   const dotIdx = plain.indexOf(" · ");
   let head = dotIdx > 0 && dotIdx <= 64 ? plain.slice(0, dotIdx).trim() : plain;
@@ -1137,7 +1137,7 @@ function extractTopic(cell) {
   return head;
 }
 
-const VERDICT_PLAIN_RE = /^(?:[^\p{L}\p{N}]*\s*)?(?:Done(?:\s+[—–-].*)?|Safe to settle\b.*|Not (?:yet )?safe to settle|Don['’]t settle yet|(?:Not )?Wrapped up|Read first|Settle (?:after|but) reading)[.!]?$/iu;
+const VERDICT_PLAIN_RE = /^[^\p{L}\p{N}]*(?:Done|(?:Not (?:yet )?)?Safe to settle|Don['’]?t settle yet|Do not settle yet|(?:Not )?Wrapped up|Read first|Settle (?:after|but) reading)\b/iu;
 
 function isVerdictHeader(headerCells) {
   if (!headerCells || headerCells.length < 3) return false;
@@ -1209,7 +1209,7 @@ function parseTableItemsFromLines(lines, startIdx) {
  */
 const CM_HTML_BLOCK_OPEN = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:\s|\/?>|$)/i;
 const CM_RAW_HTML_OPEN = /^ {0,3}<(pre|script|style|textarea)(?:[\s>]|$)/i;
-const FOOTER_PRECHECK_RE = /\bdone\b|\bwrapped\s+up\b|settle\s+(?:after|but)\s+read|settle-(?:yes|no|read)|safe[^|\n]{0,16}settle|don['’]t[^|\n]{0,16}settle|read\s+first|needs\s+you\s*:/i;
+const FOOTER_PRECHECK_RE = /\bdone\b|\bwrapped\s+up\b|settle\s+(?:after|but)\s+read|settle-(?:yes|no|read)|safe[^|\n]{0,16}settle|don['’]t[^|\n]{0,16}settle|read\s+first|needs\s+you(?:\*\*|__)?\s*:/i;
 
 function isAnySepRow(cells) {
   return Boolean(cells && cells.length >= 1 && cells.every((c) => /^:?-{1,}:?$/.test(c.trim())));
@@ -1464,7 +1464,7 @@ export function parseNeedsFooter(text) {
   }
 
   const { items, endIdx } = parseTableItemsFromLines(lines, idx + 2);
-  items.unshift(...inlineNeeds(headerCells));
+  items.unshift(...inlineNeeds(headerCells.slice(1)));
 
   // Also allow immediately following footer <details> sibling(s) whose <summary> (same line or following line)
   // explicitly names Needs you items (e.g., long Thread health watch lists folded after the plan table).
@@ -1582,7 +1582,11 @@ export function parseNeedsFooter(text) {
     tailIdx = j;
   }
 
-  if (items.length === 0) return { kind: "clear", n: 0, topics: [], more: 0 };
+  // A qualifying note can invalidate a positive heading. With no new asks
+  // an ambiguous table, like an ambiguous lean footer, changes nothing.
+  if (!items.length) {
+    return { kind: tableStatus(headerCells).verdict ? "clear" : "none", n: 0, topics: [], more: 0 };
+  }
   return {
     kind: "items",
     n: items.length,

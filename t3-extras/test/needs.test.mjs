@@ -109,12 +109,12 @@ test("cached misses from the old verdict filter are invalidated once", t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-verdict-cache-"));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const persistFile = path.join(tmp, "needs-state.json");
-  for (const parserVersion of [3, 4]) {
+  for (const parserVersion of [3, 4, 5]) {
     fs.writeFileSync(persistFile, JSON.stringify({ parserVersion, lastSeq: 42, cleanFps: { old: "fingerprint" } }));
     const svc = createNeeds({ persistFile });
     try {
       assert.equal(svc._persisted().lastSeq, 42);
-      assert.equal(svc._persisted().cleanFps.old, parserVersion === 3 ? undefined : "fingerprint");
+      assert.equal(svc._persisted().cleanFps.old, parserVersion < 5 ? undefined : "fingerprint");
     } finally {
       svc.dispose();
     }
@@ -1573,12 +1573,16 @@ test("Astra R5 gate regressions (B1 cross-stream foreign resolve, B2 deferred st
     };
 
     // The SQLite prefilter must pass plain and historical verdicts to the Needs you parser.
-    for (const [i, title] of ["🟢 Done", "Safe to settle", "Safe to settle once approved", "Wrapped up", "Not wrapped up", "📖 Read first"].entries()) {
+    for (const [i, title] of ["🟢 Done", "Safe to settle", "Safe to settle once approved", "Wrapped up", "Wrapped up — pushed", "Not wrapped up", "📖 Read first", "📖 Read first — notes", "🔴 Don’t settle yet — waiting"].entries()) {
       const footers = [
         "Status: " + title + "\nNeeds you: 1. Pick a date",
         "| " + title + " | **Needs you:** 1. Pick a date | |\n|---|---|---|",
         "| " + title + " | | |\n|---|---|---|\n| Needs you | 1. Pick a date | |",
       ];
+      if (i === 0) footers.push(
+        "- **Status:** 🔴 Blocked on push\n- **Needs you:** 1. Pick a date",
+        "Status: Waiting\n**Needs you**: 1. Pick a date",
+      );
       for (const [j, footer] of footers.entries()) {
         const text = "Answer.\n\n---\n" + footer;
         const { dbPath, db } = mkBase(`verdict-${i}-${j}`);

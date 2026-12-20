@@ -85,6 +85,26 @@ test("historical verdicts use the same departure, exact reply and hold checks as
   assert.equal(parseReplyFooter('| <span itemprop="settle-yes">🟢 Safe to settle</span> | | |').verdict, "green");
 });
 
+test("an uncertain header cannot clear a previous request", () => {
+  for (const title of ["Safe to settle once approved", "Safe to settle?", "Wrapped up — if confirmed"]) {
+    assert.equal(parseNeedsFooter("---\nStatus: " + title).kind, "none", title);
+    assert.equal(parseNeedsFooter("---\n| " + title + " | | |\n|---|---|---|").kind, "none", title);
+  }
+});
+
+test("explicit empty requests stay clear in old tables and the group preview", () => {
+  for (const label of ["Done", "🟢 Safe to settle", "Wrapped up"]) {
+    for (const empty of ["none", "**None.**", "none yet", "—", "no open items"]) {
+      const text = "---\n| " + label + " | | |\n|---|---|---|\n| Needs you | " + empty + " | |";
+      const footer = parseReplyFooter(text);
+      const needsOverride = parseNeedsFooter(text);
+      assert.equal(needsOverride.kind, "clear", text);
+      assert.equal(classifyThreadState({ lastMsgRole: "assistant", lastReplyId: "r", leftReplyId: "r",
+        footer, needsOverride }).autoSettleAllowed, true, text);
+    }
+  }
+});
+
 test("negative and speculative references never authorize settlement", () => {
   for (const status of ["Not safe to settle", "Not yet safe to settle", "Is it safe to settle?",
     "It may be safe to settle", "Safe to settle?", "Safe to settle once approved", "Done — but not safe to settle", "Not wrapped up", "📖 Read first — safe to settle later",
@@ -101,14 +121,41 @@ test("negative and speculative references never authorize settlement", () => {
   }
 });
 
+test("line wrapping and adjacent columns cannot detach a condition from a verdict", () => {
+  for (const block of [
+    "Status: Safe to settle\n— only after approval",
+    "Status: Safe to settle\n  once approved\nNeeds you: none",
+    "Status: Safe to settle\n- only if approved\nMeta: update",
+    "Status: Read first\nStatus: Done",
+    "Status: 🔴 Don't settle yet\nStatus: Done",
+    "| Safe to settle | No, still blocked | |\n|---|---|---|",
+    "| Safe to settle | Only after approval | |\n|---|---|---|",
+    '| <span itemprop="settle-yes">Safe to settle</span> | checks failed | |',
+  ]) {
+    const footer = parseReplyFooter("---\n" + block);
+    assert.notEqual(footer.verdict, "green", block);
+    assert.equal(classifyThreadState({ footer, lastMsgRole: "assistant", lastReplyId: "r", leftReplyId: "r" }).autoSettleAllowed, false, block);
+  }
+  for (const block of ["Status: Done\nNeeds you: none\nMeta: reply\nCould do: Review",
+    "| Safe to settle | No open items | |\n|---|---|---|", "| Wrapped up | All checks passed | |\n|---|---|---|"]) {
+    assert.equal(parseReplyFooter("---\n" + block).verdict, "green", block);
+  }
+});
+
 test("unresolved requests survive uncertain verdicts and historical table headings", () => {
   for (const block of [
     "Status: Safe to settle once approved\nNeeds you: 1. Approve",
     "Status: 🟢 Done — pushed\nNeeds you: 1. Approve",
+    "Status: Waiting\n**Needs you**: 1. Approve",
+    "| 🔴 Don’t settle yet — waiting | | |\n|---|---|---|\n| Needs you | 1. Approve | |",
+    "| Read first — summary | Needs you: 1. Approve | |\n|---|---|---|",
     "| Done — pushed | | |\n|---|---|---|\n| Needs you | 1. Approve | |",
     "Status: Safe to settle?\nNeeds you: 1. Approve",
     "Status: Safe to settle — only after approval\nNeeds you: 1. Approve",
     "| Wrapped up | **Needs you:** 1. Approve | |\n|---|---|---|",
+    "| Wrapped up — pushed | Needs you: 1. Approve | |\n|---|---|---|",
+    "| Safe to settle | Summary · **Needs you:** 1. Approve | |\n|---|---|---|",
+    "Status: Done\nNeeds you: none\nMeta: summary · **Needs you:** 1. Approve",
     "| Safe to settle — complete | | Needs you: 1. Approve |\n|---|---|---|",
     "| Safe to settle once approved | | |\n|---|---|---|\n| Needs you | 1. Approve | |",
   ]) {
