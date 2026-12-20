@@ -17,13 +17,22 @@ window.__T3X_CHECK_TEST__={};window.copied=null;window.copyFails=false;
 Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{if(window.copyFails)throw Error('denied');window.copied=text;}}});
 if(!localStorage.getItem('t3x:settings:v1'))localStorage.setItem('t3x:settings:v1',JSON.stringify({fontThreadtitles:{family:'T3 system font',size:null},fontSources:{threadtitles:'own'},compactThreads:false,oneRowTitles:false,marker:'off',usageHeader:false,usageComposer:false,usageSidebar:false,burnTells:false,handoverButton:false,chainPill:false,foldOlder:false}));
 </script><script id="t3x-js">${js}</script></body></html>`;
-async function chrome(t,url,root) {
+async function chrome(t,url) {
   const base=path.join(os.homedir(),'.t3/tools/chrome-headless-shell/mac-arm64');
   const versions=fs.readdirSync(base).filter(v=>/^\d+(\.\d+)+$/.test(v)).sort((a,b)=>b.localeCompare(a,'en',{numeric:true}));
   const exe=path.join(base,versions[0],'chrome-headless-shell');
-  const profile=path.join(root,'chrome');
+  // The fixture deletes its server directory before this browser's after hook.
+  // Keep the profile separate so Chrome cannot recreate files during removal.
+  const profile=fs.mkdtempSync(path.join(os.tmpdir(),'t3x-check-chrome-'));
   const proc=spawn(exe,['--headless','--disable-gpu',`--user-data-dir=${profile}`,'--remote-debugging-port=0','about:blank'],{stdio:'ignore'});
-  let ws; t.after(()=>{ws?.close();proc.kill('SIGKILL');});
+  let ws;
+  const closed = new Promise(resolve => proc.once('close', resolve));
+  t.after(async () => {
+    ws?.close();
+    proc.kill('SIGKILL');
+    await closed;
+    fs.rmSync(profile, {recursive:true, force:true, maxRetries:3});
+  });
   let endpoint;
   for(let i=0;i<100&&!endpoint;i++) {await new Promise(r=>setTimeout(r,100));try {const [port]=fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n');endpoint=(await(await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(p=>p.type==='page')?.webSocketDebuggerUrl;}catch{}}
   assert.ok(endpoint,'headless debugger did not start');ws=new WebSocket(endpoint);await new Promise(r=>ws.addEventListener('open',r,{once:true}));
@@ -39,7 +48,7 @@ async function chrome(t,url,root) {
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 test('5465 thread titles use the chosen font in card, slim and folder rows', async t => {
   const f = await fixture(t, page);
-  const {ev} = await chrome(t, f.base + '/', f.dir);
+  const {ev} = await chrome(t, f.base + '/');
   await ev(`document.querySelector('#rows').innerHTML = ['card', 'slim', 'folder'].map(kind =>
     '<li data-thread-item="fixture-' + kind + '"><div data-sidebar-row="fixture-' + kind + '" data-testid="sidebar-row-' + kind + '">' +
     '<span class="truncate font-normal text-secondary-label text-xs">Project</span>' +
@@ -55,7 +64,7 @@ test('5465 thread titles use the chosen font in card, slim and folder rows', asy
 });
 
 test('break check on real 4736 rows, eligibility, agreement, recovery, warnings and private copy', {timeout:150000}, async t=>{
-  const f=await fixture(t,page), c=await chrome(t,f.base+'/',f.dir),{ev,until,send}=c;
+  const f=await fixture(t,page), c=await chrome(t,f.base+'/'),{ev,until,send}=c;
   const read=()=>ev('window.__T3X_CHECK_TEST__.read()');
   const wake=()=>ev('window.__T3X_CHECK_TEST__.cancel();window.__T3X_CHECK_TEST__.wake(true);1');
   const result=()=>ev('window.__T3X_CHECK_TEST__.snapshot().results');
@@ -244,7 +253,7 @@ const HOT={threads:{thread1:{tier:'hot',rateUsdPerHour:42,hotForMin:6}}};
 
 test('customizable title rows follow native wrapping across redraws and preference changes', async t => {
   const f = await fixture(t, namesPage);
-  const {ev, until, errors} = await chrome(t, f.base + '/', f.dir);
+  const {ev, until, errors} = await chrome(t, f.base + '/');
   await ev(`
     window.check = window.__T3X_CHECK_TEST__;
     check.change({oneRowTitles:true, compactThreads:true, settingsOpen:true});
@@ -298,7 +307,7 @@ test('header meters, handover history and older reply lists have independent con
   const f = await fixture(t, assets => namesPage(assets)
     .replace('<div data-workspace-titlebar-controls', '<header data-chat-header><div id="title-space"></div><div data-workspace-titlebar-controls')
     .replace('<div data-chat-composer-actions', '</header><div data-chat-composer-actions'));
-  const {ev, until, errors} = await chrome(t, f.base + '/#/local01/thread1', f.dir);
+  const {ev, until, errors} = await chrome(t, f.base + '/#/local01/thread1');
   const refresh = state => ev(`window.statePatch=${JSON.stringify(state)};window.__T3X_CHECK_TEST__.fetchState({fresh:true})`);
   await ev(`window.check=window.__T3X_CHECK_TEST__;check.change({settingsOpen:true,chainPill:true,usageHeader:true,burnTells:false});true`);
   await refresh({...LOCAL,usage:USAGE,handover:{mode:'auto',chain:null}});
@@ -327,7 +336,7 @@ test('header meters, handover history and older reply lists have independent con
 
 
 test('break-check names: approved labels, visible pieces, anchors, copy and refreshes', {timeout:150000},async t=>{
-  const f=await fixture(t,namesPage),c=await chrome(t,f.base+'/',f.dir),{ev,until,send}=c;
+  const f=await fixture(t,namesPage),c=await chrome(t,f.base+'/'),{ev,until,send}=c;
   const text=()=>ev(`document.querySelector('.t3x-breakcheck > div')?.textContent??null`);
   const title=()=>ev(`document.querySelector('.t3x-star').title`);
   const dot=()=>ev(`Boolean(document.querySelector('.t3x-check-dot'))`);

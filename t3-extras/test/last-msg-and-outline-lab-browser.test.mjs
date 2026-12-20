@@ -398,6 +398,65 @@ test("Last-message timestamps across all row types/states + thread-group lone la
     // 8. Focus keeps timestamp visible; hover fades it out
     assert.ok(res.focusedOpacity > 0.5, `Focusing a row must keep timestamp visible, got opacity=${res.focusedOpacity}`);
     assert.equal(res.hoveredOpacity, 0, "Hovering a row must fade timestamp out for native hover actions");
+
+    // Hit the on-screen time with a real pointer. The age fades and ignores
+    // pointer events, so inspecting its title attribute alone is insufficient.
+    const moveTo = async (tid, selector) => {
+      const pos = await ev(`(() => {
+        const el = document.querySelector('[data-thread-item="env:${tid}"] ${selector}');
+        const r = el.getBoundingClientRect();
+        return { x:r.left + r.width/2, y:r.top + r.height/2 };
+      })()`);
+      await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...pos });
+    };
+    const readHint = () => ev(`document.querySelector('[data-t3x="time-tip"]')?.innerText || ""`);
+    const waitForHint = async (text) => {
+      for (let i = 0; i < 30; i++) {
+        if ((await readHint()) === text) return;
+        await new Promise(r => setTimeout(r, 50));
+      }
+      assert.equal(await readHint(), text);
+    };
+    await ev(`document.querySelector('[data-sidebar-row="env:se-1"]').setAttribute("aria-describedby","existing  existing")`);
+    await moveTo("se-1", '[data-t3x="last-msg"]');
+    const exactTimes = a["se-1"].titleAttr.replace(" · ", "\n");
+    await waitForHint(exactTimes);
+    assert.equal(await ev(`getComputedStyle(document.querySelector('[data-t3x="time-tip"]')).pointerEvents`), "none");
+    assert.equal(await ev(`document.querySelector('[data-sidebar-row="env:se-1"]').getAttribute("aria-describedby")`), "existing t3x-time-tip");
+    await ev(`document.querySelector('[data-thread-item="env:c-idle"]').dispatchEvent(new Event("scroll"))`);
+    assert.equal(await readHint(), exactTimes, "Scrolling outside the row leaves the time visible");
+    await send("Input.dispatchKeyEvent", {type:"keyDown", key:"Escape", code:"Escape"});
+    assert.equal(await readHint(), "");
+    assert.equal(await ev(`document.querySelector('[data-sidebar-row="env:se-1"]').getAttribute("aria-describedby")`), "existing");
+    await moveTo("c-idle", ".grow-title");
+    await waitForHint(a["c-idle"].titleAttr);
+    await ev(`document.querySelector("#vp").dispatchEvent(new Event("scroll"))`);
+    assert.equal(await readHint(), "", "Scrolling the sidebar dismisses a detached hint");
+    await moveTo("o-settled", ".grow-title");
+    await waitForHint(a["o-settled"].titleAttr.replace(" · ", "\n"));
+    await send("Input.dispatchMouseEvent", {type:"mouseMoved", x:310, y:5});
+    assert.equal(await readHint(), "");
+    await send("Input.dispatchKeyEvent", {type:"keyDown", key:"Tab", code:"Tab", windowsVirtualKeyCode:9});
+    await ev(`document.querySelector('[data-sidebar-row="env:se-1"]').focus()`);
+    await waitForHint(exactTimes);
+    await ev(`document.querySelector('[data-sidebar-row="env:se-1"]').blur()`);
+    assert.equal(await readHint(), "");
+    // Compact rows put the project icon next to its name. The project hint owns that target.
+    await ev(`(() => {
+      const header = document.querySelector('[data-sidebar-row="env:c-idle"] .card-inner').firstElementChild;
+      header.firstElementChild.replaceWith(...header.firstElementChild.children);
+      header.children[1].classList.add("min-w-0", "flex-1");
+      document.documentElement.setAttribute("data-t3x-compact", "");
+    })()`);
+    await moveTo("c-idle", ".grow-title");
+    await waitForHint(a["c-idle"].titleAttr);
+    await moveTo("c-idle", ".picon");
+    assert.equal(await readHint(), "", "Project icons take priority over the row time");
+    await moveTo("se-1", ".grow-title");
+    await waitForHint(exactTimes);
+    await ev(`window.t3xTeardown()`);
+    assert.equal(await readHint(), "");
+    assert.equal(await ev(`document.querySelector('[data-sidebar-row="env:se-1"]').getAttribute("aria-describedby")`), "existing");
   } finally {
     clearTimeout(timer);
     try { ws?.close(); } catch {}

@@ -62,6 +62,7 @@ Click **✦** in the sidebar's bottom row (next to Settings) to open the add-ons
 
 **Sidebar.**
 - **Title lines** follow **T3 Settings → Appearance → Sidebar thread rows**. Choose **One line** or **Wrap to two lines** there. Older builds without customizable rows keep the add-on’s line controls and trailing number.
+- **Last message time on all threads** shows the age of the last local message, even in Settled. Hover over the row or focus it with the keyboard for the message date and time. Settled rows also show the settlement time when available. T3 keeps its own time if there is no local message data.
 - **Compact threads** places the project icon beside the title when the title is in the middle. T3 keeps its layout for titles moved to the top or bottom. The project name and the branch line (branch or machine, diff counts, model icons) are hidden; hover the project icon for a small tooltip with the project name and the branch or machine. Hover actions (Settle, snooze) sit over the end of the title, so a row never re-wraps under the pointer. A short rule, a quarter of the row wide and lined up with the icons, separates neighbouring threads. While it's on, the three switches below don't apply and are hidden. CSS grid on T3's own row plus one tooltip listener; T3's nodes are not moved.
 - **Tighter rows:** less space between threads.
 - **Model icon beside the title:** on a thread whose bottom line held only the model icon, the icon moves next to the title and the empty line goes away. Rows that also show a branch or PR stay as they were.

@@ -128,6 +128,8 @@ test("client pure helpers: fmtShortAge, fmtLastMsgTooltip, classifyLastMsgSlot (
   assert.ok(tipActive.startsWith("Last message: "));
   assert.equal(tipActive.includes("Settled:"), false);
   const tipSettled = C.fmtLastMsgTooltip(now - 6 * 86400_000, now - 4 * 60_000, true, now);
+  assert.match(C.fmtLastMsgTooltip(now, now, true, now), /Last message: .+ · Settled: .+/);
+  assert.doesNotMatch(C.fmtLastMsgTooltip(now, null, true, now), /Settled:/);
   assert.ok(tipSettled.includes("Last message: ") && tipSettled.includes("Settled: "));
 
   // Option A slot classification across every native state

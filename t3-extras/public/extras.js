@@ -3490,7 +3490,7 @@
     if (!main) return "";
     if (isSettled && Number.isFinite(settledAtMs)) {
       const st = fmtLastMsgExact(settledAtMs, nowMs);
-      if (st && st !== main) return `Last message: ${main} · Settled: ${st}`;
+      if (st) return `Last message: ${main} · Settled: ${st}`;
     }
     return `Last message: ${main}`;
   }
@@ -4187,6 +4187,7 @@
     for (const [name, value] of Object.entries(rootAttrs(settings, nativeTitles))) (value === null ? r.removeAttribute(name) : r.setAttribute(name, value));
     if (!settings.fitTitles) r.removeAttribute(TITLE_FIT);
     if (!settings.compactThreads) hideProjectTip();
+    if (!settings.showLastMessageTime) hideTimeHint();
     // Initial load, local edits (including Reset) and changes from another window all pass here.
     detailsSync();
   }
@@ -4280,6 +4281,7 @@
   function showProjectTip(icon) {
     const { name, detail } = projectTipText(icon);
     if (!name && !detail) return;
+    hideTimeHint();
     projectTip?.remove();
     projectTip = h("div", { [OWN]: "project-tip", class: "t3x-ptip", role: "tooltip" },
       name ? h("strong", { text: name }) : null, detail ? h("span", { class: "t3x-ptip-sub", text: detail }) : null);
@@ -7874,8 +7876,11 @@
     if (nativeTitles) return;
     // 6465 also covers opening Settings before the first row mounts. Match the layout
     // itself on earlier builds or when the service cannot identify the build.
-    if (Number(lastState?.t3Build?.label) >= 6465 ||
-        D.querySelector("[data-thread-item] [data-sidebar-row] span.text-start.text-sm:is(.truncate, .line-clamp-2, .basis-0)")) {
+    // Plain truncate also appears on legacy slim and folder rows.
+    const build = Number(lastState?.t3Build?.label);
+    if (build >= 6465 ||
+        D.querySelector("[data-thread-item] [data-sidebar-row] span.text-start.text-sm:is(.line-clamp-2, .basis-0)") ||
+        (!build && D.querySelector('[data-thread-item] [data-sidebar-row][data-testid="sidebar-row-card"] span.text-start.text-sm.truncate'))) {
       nativeTitles = true;
       D.documentElement.removeAttribute("data-t3x-onerow");
       D.documentElement.removeAttribute("data-t3x-title-lines");
@@ -8114,6 +8119,7 @@
 
   function showNeedsTip(anchorEl, info, threadId = null) {
     if (!anchorEl || !info || !info.n) return hideNeedsTip();
+    hideTimeHint();
     hideNeedsTip();
     const topics = Array.isArray(info.topics) ? info.topics.slice(0, 5) : [];
     const more = Number(info.more) > 0 ? Number(info.more) : Math.max(0, info.n - topics.length);
@@ -8598,7 +8604,74 @@
     return threadTimesInflight;
   }
 
+  // The time lets pointer events through so the native row actions stay clickable.
+  // Anchor its tooltip to the row, which stays put when those actions replace it.
+  let timeHint = null;
+  function hideTimeHint() {
+    if (!timeHint) return;
+    const { timer, tip, row } = timeHint;
+    timeHint = null;
+    if (timer) { clearTimeout(timer); timers.delete(timer); }
+    if (!tip) return;
+    tip.remove();
+    const ids = (row.getAttribute("aria-describedby") || "").split(/\s+/).filter(id => id && id !== tip.id);
+    if (ids.length) row.setAttribute("aria-describedby", ids.join(" "));
+    else row.removeAttribute("aria-describedby");
+  }
+
+  function timeRow(target) {
+    const row = target?.closest?.(NEEDS_ROW_SEL);
+    if (!row || !row.closest("li[data-t3x-lm]") || projectIconOf(target)) return null;
+    const control = target.closest('button, a, input, [contenteditable="true"], [role="button"], [role="checkbox"], [data-t3x]');
+    return control && control !== row && row.contains(control) ? null : row;
+  }
+
+  function requestTimeHint(row, keyboard) {
+    if (!row || paused || disposed || !settings.showLastMessageTime) return;
+    if (timeHint?.row === row) return;
+    hideTimeHint();
+    const li = row.closest("li[data-t3x-lm]");
+    const entry = lastMsgNodes.get(li);
+    if (!entry?.el.title) return;
+    const hint = timeHint = { row, entry };
+    hint.timer = later(keyboard ? 0 : 350, () => {
+      hint.timer = 0;
+      if (timeHint !== hint) return;
+      if (!row.isConnected || !entry.el.isConnected || needsTipEl || settleTipEl || projectTip ||
+          !(keyboard ? row.matches(":focus-visible") : row.matches(":hover"))) return hideTimeHint();
+      const tip = hint.tip = h("div", { [OWN]: "time-tip", id: "t3x-time-tip", class: "t3x-needs-tip", role: "tooltip" },
+        ...entry.el.title.split(" · ").map(text => h("div", { text })));
+      D.body.append(tip);
+      const r = row.getBoundingClientRect();
+      const { width, height } = tip.getBoundingClientRect();
+      tip.style.left = Math.max(6, Math.min(r.right - width, W.innerWidth - width - 6)) + "px";
+      tip.style.top = (r.bottom + height + 12 <= W.innerHeight ? r.bottom + 6 : Math.max(6, r.top - height - 6)) + "px";
+      const ids = new Set((row.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean));
+      row.setAttribute("aria-describedby", [...ids.add(tip.id)].join(" "));
+    });
+  }
+
+  listen(D, "pointerover", e => {
+    if (e.pointerType !== "touch" && lastMsgNodes.size) requestTimeHint(timeRow(e.target), false);
+  }, true);
+  listen(D, "pointerout", e => {
+    if (timeHint && timeRow(e.relatedTarget) !== timeHint.row) hideTimeHint();
+  }, true);
+  listen(D, "focusin", e => {
+    if (lastMsgNodes.size && e.target.matches?.(NEEDS_ROW_SEL) && e.target.matches(":focus-visible")) requestTimeHint(e.target, true);
+  });
+  listen(D, "focusout", hideTimeHint);
+  listen(D, "keydown", e => { if (e.key === "Escape") hideTimeHint(); }, true);
+  listen(D, "pointerdown", hideTimeHint, true);
+  listen(D, "scroll", e => {
+    if (timeHint && (e.target === D || e.target?.contains?.(timeHint.row))) hideTimeHint();
+  }, true);
+  listen(W, "blur", hideTimeHint);
+  listen(W, "resize", hideTimeHint);
+  cleanups.push(hideTimeHint);
+
   function clearLastMsgRow(li, entry) {
+    if (timeHint?.entry === entry) hideTimeHint();
     if (entry?.el) entry.el.remove();
     li.removeAttribute("data-t3x-lm");
     li.style.removeProperty("--t3x-lm-pad");
@@ -8661,6 +8734,8 @@
           entry = { el, threadId: t.tid, sig: "", mode: "", pad: "", hasPos: false };
           lastMsgNodes.set(t.li, entry);
         }
+        if (timeHint?.entry === entry &&
+            (entry.threadId !== t.tid || timeHint.row !== t.row || entry.el.title !== t.tipText)) hideTimeHint();
         entry.threadId = t.tid;
         if (entry.el.parentElement !== t.li) t.li.append(entry.el);
         if (t.li.getAttribute("data-t3x-lm") !== t.mode) t.li.setAttribute("data-t3x-lm", t.mode);
@@ -9211,6 +9286,7 @@
 
   function showSettleTip(anchorEl, info, threadId = null) {
     if (!anchorEl || !info || !info.state || info.state === "none") return hideSettleTip();
+    hideTimeHint();
     hideSettleTip();
     const label = settleStateLabel(info);
     const guardText = info.onLeave ? "Settles on leaving" : "Stays open";
@@ -11663,7 +11739,7 @@
         sw("Stronger section headers", "workingHeader", "Working in blue with tinted threads, Snoozed in amber, Settled with a firm grey line."),
         sw("Christmas hats on snoozed threads", "snoozedHat", "A crooked Santa hat with holly on each snoozed thread's icon; keeps the project icon visible."),
         sw("Checkmarks on settled threads", "settledDone", "A green done section with solid checkmarks and a soft sage tint; hover reveals the project icon with a corner check."),
-        sw("Last message time on all threads", "showLastMessageTime", "Even in Settled, 2h means the last message was two hours ago. Without local data, T3 keeps its own time."),
+        sw("Last message time on all threads", "showLastMessageTime", "Even in Settled, 2h means the last message was two hours ago. Hover over the row for exact times. Without local data, T3 keeps its own time."),
         sw("Auto-fit sections", "fitSections", "Dynamically fits every section header and at least its first thread in view without scrolling. Prioritizes Working; click “N more” to expand."),
         shelfLimitRow("snoozed", "Snoozed when open", "rows, or waking within"),
         shelfLimitRow("settled", "Settled when open", "rows, or settled within"),
