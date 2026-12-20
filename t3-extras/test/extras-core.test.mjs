@@ -26,6 +26,9 @@ test("routes: only #/<environment>/<thread> is a thread; drafts and pages are no
   assert.deepEqual(plain(C.parseRoute(`#/${env}/${th}`)), { kind: "thread", environmentId: env, threadId: th });
   assert.equal(C.parseRoute(`#/${env}/${encodeURIComponent("mcp:" + th)}`).threadId, "mcp:" + th);
   assert.equal(C.parseRoute(`#/${env}/${th}?x=1#frag`).threadId, th);
+  const nested = "thread:command%3Amcp%3Asample";
+  assert.equal(C.parseRoute("#/" + env + "/" + encodeURIComponent(nested)).threadId, nested);
+  assert.notEqual(C.parseRoute("#/" + env + "/thread:bad%252Fpath").kind, "thread");
   assert.equal(C.parseRoute("#/draft/abc123456").kind, "draft");
   for (const h of ["#/settings/general", "#/projects/abcdef12", "#/pull-requests", "#/", "", "#/usage/abcdefgh", "#/a/b/c"]) {
     assert.notEqual(C.parseRoute(h).kind, "thread", h);
@@ -119,13 +122,13 @@ test("main text font: its own pick, off by default, two targets on by default, k
 test("Print only (default) hides partly joined and joined; the chips reveal them as specified", () => {
   const base = C.readSettings(null);
   const printOnly = names(C.fontOptions(fonts, base, "off"));
-  assert.equal(printOnly.length, 71 - 13 - 2);
+  assert.equal(printOnly.length, 83 - 13 - 2);
   assert.ok(!printOnly.includes("Caveat") && !printOnly.includes("SignPainter"));
   const partly = names(C.fontOptions(fonts, { ...base, showPartly: true }, "off"));
-  assert.equal(partly.length, 71 - 2);
+  assert.equal(partly.length, 83 - 2);
   assert.ok(partly.includes("Caveat") && !partly.includes("Over the Rainbow"));
   const all = names(C.fontOptions(fonts, { ...base, printOnly: false, showPartly: false }, "off"));
-  assert.equal(all.length, 71, "joined fonts appear when both chips are off");
+  assert.equal(all.length, 83, "joined fonts appear when both chips are off");
   // A migrated joined choice stays listed, labelled, never silently replaced.
   const kept = C.fontOptions(fonts, base, "SignPainter").flatMap((g) => g.options).find((o) => o.name === "SignPainter");
   assert.ok(kept.hidden);
@@ -134,16 +137,18 @@ test("Print only (default) hides partly joined and joined; the chips reveal them
   assert.match(kept.label, /hidden by the filter/);
 });
 
-test("pickers: three groups (Rounded print after Handwritten), narrowest first, tags from the measurements", () => {
+test("pickers: four groups (Small capitals first, Rounded print after Handwritten), narrowest first, tags from the measurements", () => {
   const groups = plain(C.fontOptions(fonts, C.readSettings(null), "off", () => true));
-  assert.deepEqual(groups.map((g) => g.label), ["Handwritten", "Rounded print", "Condensed print"]);
-  assert.deepEqual(groups[1].options.map((o) => o.name).sort(), ["Chiron GoRound TC", "Darumadrop One", "Gowun Dodum", "Kiwi Maru", "Mochiy Pop One", "Stick", "Tsukimi Rounded", "Zen Maru Gothic"]);
-  const hand = groups[0].options;
+  assert.deepEqual(groups.map((g) => g.label), ["Small capitals", "Handwritten", "Rounded print", "Condensed print"]);
+  assert.equal(groups[0].options.length, 7, "Small capitals: Patrick Hand SC, Amatic SC and five new list-5 faces");
+  assert.ok(groups[0].options.every((o) => fonts.find((f) => f.name === o.name).group === "sc"));
+  assert.deepEqual(groups[2].options.map((o) => o.name).sort(), ["Chiron GoRound TC", "Darumadrop One", "Dosis Semibold", "Gowun Dodum", "Kiwi Maru", "Mochiy Pop One", "Stick", "Tsukimi Rounded", "Zen Maru Gothic"]);
+  const hand = groups[1].options;
   assert.equal(hand[0].name, "Just Another Hand", "the narrowest hand first");
   const widths = hand.map((o) => fonts.find((f) => f.name === o.name).width);
   for (let i = 1; i < widths.length; i++) assert.ok(Math.round(widths[i] / 10) >= Math.round(widths[i - 1] / 10), "sorted by width");
   assert.match(hand[0].label, /★ · narrow, tall/);
-  assert.ok(groups[2].options.every((o) => fonts.find((f) => f.name === o.name).group === "cond"));
+  assert.ok(groups[3].options.every((o) => fonts.find((f) => f.name === o.name).group === "cond"));
   const mac = C.fontOptions(fonts, C.readSettings(null), "off", () => false).flatMap((g) => g.options).find((o) => o.name === "Noteworthy");
   assert.match(mac.label, /not on this Mac/);
 });
@@ -230,7 +235,8 @@ test("T3's record: only numbers, labels, times and status survive; nothing else 
   assert.equal(p.state, "ok");
   const text = JSON.stringify(p);
   for (const secret of ["SECRET", "andy@example.com", "secretSetting", "credentialFingerprint", "nextCreditId"]) assert.ok(!text.includes(secret), secret);
-  assert.deepEqual(Object.keys(p.providers[0]).sort(), ["canonical", "enabled", "lab", "limits"]);
+  assert.deepEqual(Object.keys(p.providers[0]).sort(), ["canonical", "enabled", "lab", "limits", "retired"]);
+  assert.equal(p.providers[0].retired, false);
 });
 
 test("T3's record keeps no provider or window ids of its own: known buckets get our fixed names, the rest are dropped", () => {
@@ -522,6 +528,18 @@ test("footer team list: four choices, start-open by default, always on <html>", 
   assert.equal(C.rootAttrs(d)["data-t3x-working"], "", "the stronger Working divider is on by default");
   assert.equal(C.rootAttrs(C.readSettings(JSON.stringify({ workingHeader: false })))["data-t3x-working"], null);
   assert.equal(C.readSettings(JSON.stringify({ workingHeader: "no" })).workingHeader, true, "a non-boolean is ignored");
+  assert.equal(d.snoozedHat, true, "snoozed nightcaps are on by default");
+  assert.equal(d.settledDone, true, "settled checkmarks are on by default");
+  assert.equal(C.rootAttrs(d)["data-t3x-snoozed-hat"], "");
+  assert.equal(C.rootAttrs(d)["data-t3x-settled-done"], "");
+  const onlyHatOff = C.readSettings(JSON.stringify({ snoozedHat: false }));
+  assert.equal(C.rootAttrs(onlyHatOff)["data-t3x-snoozed-hat"], null);
+  assert.equal(C.rootAttrs(onlyHatOff)["data-t3x-settled-done"], "", "settledDone stays independent of snoozedHat");
+  const onlySettledOff = C.readSettings(JSON.stringify({ settledDone: false }));
+  assert.equal(C.rootAttrs(onlySettledOff)["data-t3x-settled-done"], null);
+  assert.equal(C.rootAttrs(onlySettledOff)["data-t3x-snoozed-hat"], "", "snoozedHat stays independent of settledDone");
+  assert.equal(C.readSettings(JSON.stringify({ snoozedHat: "yes", settledDone: 0 })).snoozedHat, true, "non-boolean snoozedHat is ignored");
+  assert.equal(C.readSettings(JSON.stringify({ snoozedHat: "yes", settledDone: 0 })).settledDone, true, "non-boolean settledDone is ignored");
 });
 
 test("title lines: 2, 3 or no limit when one-row titles is off; 2 by default; set on <html> only then", () => {
@@ -1632,4 +1650,231 @@ test("sidebar shelf fold plan (A''): rows vs time mode, zero-match header anchor
   assert.equal(C.shelfScopeChanged(k("s", 35), k("s", 10), "settled"), true, "paginated 35 -> 10 scope reset clears expandedAll");
   assert.equal(C.shelfScopeChanged(k("a", 10), k("b", 10), "settled"), true, "disjoint project switch clears expandedAll");
   assert.equal(C.shelfScopeChanged(["a1"], ["b1"], "settled"), true, "disjoint singleton list clears expandedAll");
+});
+
+test("claudeVerdictParts preserves hub pooled Fable warning with plan name and stale marker", () => {
+  const parts = plain(C.claudeVerdictParts(
+    { tierName: "Direct", fablePaceNote: "Fable pace (hub: Ultra 2): running high", fablePaceClause: " · running high" },
+    true,
+    null,
+  ));
+  const stale = plain(C.claudeVerdictParts({ tierName: "Direct", poolStale: true, stops: ["Fable 90%"] }, true, null));
+  assert.deepEqual(parts, ["Direct", "Ultra 2: running high"]);
+  assert.deepEqual(stale, ["Direct (stale)", "stops: Fable 90%"]);
+});
+
+test("sidebar dynamic auto-fit (Option A): settings, Working priority, natural fit, protected rows, stable expand anchor, and merged shelf counts", () => {
+  // Default ON, boolean validated, rootAttr wired.
+  const d = C.readSettings(null);
+  assert.equal(d.fitSections, true, "fitSections is on by default");
+  assert.equal(C.rootAttrs(d)["data-t3x-fit"], "");
+  assert.equal(C.rootAttrs(C.readSettings(JSON.stringify({ fitSections: false })))["data-t3x-fit"], null);
+  assert.equal(C.readSettings(JSON.stringify({ fitSections: "no" })).fitSections, true, "non-boolean ignored");
+
+  const mkRows = (n, h = 36, prot = []) => Array.from({ length: n }, (_, i) => ({ height: h, protected: prot.includes(i) }));
+
+  // 1. Natural fit: everything fits -> zero folding, zero toggles.
+  const nat = plain(C.fitSectionsPlan([
+    { id: "pinned", items: mkRows(1) },
+    { id: "active", items: mkRows(3) },
+    { id: "working", items: mkRows(2) },
+    { id: "settled", items: mkRows(2, 30) },
+  ], 400, { foldHeight: 28 }));
+  assert.equal(nat.naturalFit, true);
+  assert.equal(nat.sections.active.showToggle, false);
+  assert.equal(nat.sections.working.showToggle, false);
+
+  // 2. Overflow with many Active + 3 Working: Working gets prioritized up to all 3 rows, Active takes remaining space and folds tail.
+  // Floor: pinned(1:36+28=64) + active(1:36+28=64) + working(1:36+28=64) + settled(1:30+28=58) = 250.
+  // With availableHeight = 360: rem = 110 -> Working gets row 2 (36) + row 3 (36-28=8, reclaims fold!) = 44 -> rem = 66.
+  // Phase 2 round-robin: Active +1 (36) -> rem 30; Pinned +1 (36-28=8, reclaims fold!) -> rem 22 -> Pinned 2/2, Working 3/3, Active 2/12!
+  const busy = plain(C.fitSectionsPlan([
+    { id: "pinned", items: mkRows(2, 36) },
+    { id: "active", items: mkRows(12, 36) },
+    { id: "working", items: mkRows(3, 36) },
+    { id: "settled", items: mkRows(3, 30), extraHidden: 7, shelfToggleH: 28 },
+  ], 360, { foldHeight: 28 }));
+  assert.equal(busy.naturalFit, false);
+  assert.deepEqual(busy.sections.working.folded, [false, false, false], "all 3 Working rows stay visible");
+  assert.equal(busy.sections.working.showToggle, false);
+  assert.deepEqual(busy.sections.pinned.folded, [false, false], "both Pinned rows fit after reclaiming fold height");
+  assert.equal(busy.sections.active.hiddenCount, 10, "Active folds excess cleanly");
+  assert.equal(busy.sections.active.toggleAfterIndex, 1);
+  assert.equal(busy.sections.active.toggleMode, "more");
+  // Settled hides 2 of its 3 rows and merges shelfLimits' 7 extraHidden -> displayHidden = 9, overridesShelfToggle = true!
+  assert.equal(busy.sections.settled.hiddenCount, 2);
+  assert.equal(busy.sections.settled.displayHidden, 9, "merges shelfLimits hidden count into one honest button");
+  assert.equal(busy.sections.settled.overridesShelfToggle, true);
+  assert.equal(busy.sections.settled.hideNativeMore, true);
+
+  // 3. Expanding Active keeps toggle anchored at index 1 (P6) and flips to "fewer".
+  const exp = plain(C.fitSectionsPlan([
+    { id: "pinned", items: mkRows(2, 36) },
+    { id: "active", items: mkRows(12, 36), expanded: true },
+    { id: "working", items: mkRows(3, 36) },
+    { id: "settled", items: mkRows(3, 30), extraHidden: 7, shelfToggleH: 28 },
+  ], 360, { foldHeight: 28 }));
+  assert.equal(exp.sections.active.hiddenCount, 0);
+  assert.equal(exp.sections.active.showToggle, true);
+  assert.equal(exp.sections.active.toggleAfterIndex, 1, "Show fewer stays at exact unexpanded anchor");
+  assert.equal(exp.sections.active.toggleMode, "fewer");
+
+  // 4. Protected open row below the cut (index 8) stays visible, and index 0 (section start) stays visible too.
+  // Floor: Active row 0 (36) + protected row 8 (36) + fold (28) + Working row 0 (36) + fold (28) = 164.
+  // At availableHeight = 180: rem = 16 -> Working finishes (cost 36-28=8, rem=8); Active keeps row 0 + protected row 8!
+  const prot = plain(C.fitSectionsPlan([
+    { id: "active", items: mkRows(12, 36, [8]) },
+    { id: "working", items: mkRows(2, 36) },
+  ], 180, { foldHeight: 28 }));
+  assert.equal(prot.sections.active.folded[0], false, "first item in Active stays visible");
+  assert.equal(prot.sections.active.folded[8], false, "protected open thread stays visible");
+  assert.equal(prot.sections.active.folded[1], true);
+  assert.equal(prot.sections.active.toggleAfterIndex, 0);
+
+  // 5. Protected row IS index 0: even in ultra-cramped (<= 0 availableHeight), row 0 stays visible and toggle anchors at index 0.
+  const cramped = plain(C.fitSectionsPlan([
+    { id: "active", items: mkRows(8, 36, [0]) },
+    { id: "working", items: mkRows(4, 36) },
+  ], -20, { foldHeight: 28 }));
+  assert.equal(cramped.naturalFit, false);
+  assert.equal(cramped.sections.active.folded[0], false);
+  assert.equal(cramped.sections.active.hiddenCount, 7);
+  assert.equal(cramped.sections.active.toggleAfterIndex, 0);
+  assert.equal(cramped.sections.working.folded[0], false);
+  assert.equal(cramped.sections.working.hiddenCount, 3);
+
+  // 6. User-expanded shelf via shelfLimits (userExpandedShelf) is never re-folded or given a duplicate Show fewer.
+  const userShelf = plain(C.fitSectionsPlan([
+    { id: "active", items: mkRows(10, 36) },
+    { id: "settled", items: mkRows(10, 30), userExpandedShelf: true },
+  ], 300, { foldHeight: 28 }));
+  assert.equal(userShelf.sections.settled.hiddenCount, 0);
+  assert.equal(userShelf.sections.settled.showToggle, false);
+  assert.equal(userShelf.sections.settled.overridesShelfToggle, false);
+
+  // 7. Click stability: protecting ANY already-visible row (including the last visible row right
+  // above "N more", or two rows simultaneously on mousedown) NEVER moves toggles or steals rows!
+  const mkStable = (aProt = [], wProt = [], sProt = [], sExp = false) => plain(C.fitSectionsPlan([
+    { id: "pinned", items: mkRows(2, 38) },
+    { id: "active", items: mkRows(14, 38, aProt) },
+    { id: "working", items: mkRows(5, 38, wProt) },
+    { id: "snoozed", items: mkRows(3, 32) },
+    { id: "settled", items: mkRows(10, 32, sProt), expanded: sExp },
+  ], 460, { foldHeight: 29 }));
+  const basePlan = mkStable([0]);
+  // Click last visible Active row (mousedown: [0, 1] both protected; post-click: [1] protected).
+  const lastActIdx = basePlan.sections.active.toggleAfterIndex;
+  assert.ok(lastActIdx >= 1, `expected >= 2 visible Active rows (got ${lastActIdx + 1})`);
+  assert.deepEqual(mkStable([0, lastActIdx]), basePlan, "mousedown on last visible Active row keeps exact layout & toggle anchor");
+  assert.deepEqual(mkStable([lastActIdx]), basePlan, "post-click on last visible Active row never jumps toggle above it");
+  // Click last visible Working row (mousedown + post-click).
+  const lastWorkIdx = basePlan.sections.working.toggleAfterIndex;
+  assert.ok(lastWorkIdx >= 2, `expected >= 3 visible Working rows (got ${lastWorkIdx + 1})`);
+  assert.deepEqual(mkStable([0], [lastWorkIdx]), basePlan, "mousedown on last visible Working row never shifts Active or Working toggle");
+  assert.deepEqual(mkStable([], [lastWorkIdx]), basePlan, "post-click on last visible Working row never shifts Active or Working toggle");
+  // Expanded Settled: clicking ANY expanded row never steals rows from Active/Working above it!
+  const expSettledBase = mkStable([0], [], [], true);
+  assert.deepEqual(mkStable([0], [], [5], true), expSettledBase, "mousedown on expanded Settled row steals zero rows from sections above");
+  assert.deepEqual(mkStable([], [], [5], true), expSettledBase, "post-click on expanded Settled row steals zero rows from sections above");
+
+  // 8. Native settled:more height is budgeted inside Settled (no fold/unfold chromeH oscillation).
+  const withNativeMore = plain(C.fitSectionsPlan([
+    { id: "active", items: mkRows(4, 36) },
+    { id: "settled", items: mkRows(4, 30), nativeMoreH: 28 },
+  ], 280, { foldHeight: 28 }));
+  // Natural total = 144 + 120 + 28 = 292 > 280 -> folds Settled cleanly and hides native settled:more.
+  assert.equal(withNativeMore.naturalFit, false);
+  assert.equal(withNativeMore.sections.settled.hideNativeMore, true);
+});
+
+test("sidebar result status groups & section order: defaults, normalization, move/reorder, classification, and Auto-Fit primaryOrder", () => {
+  const d = C.readSettings(null);
+  assert.equal(d.resultGroups, true, "resultGroups defaults to on");
+  assert.equal(C.rootAttrs(d)["data-t3x-result-groups"], "");
+  assert.equal(C.rootAttrs(C.readSettings(JSON.stringify({ resultGroups: false })))["data-t3x-result-groups"], null);
+  assert.deepEqual(plain(d.sectionOrder), ["needs-input", "dont-settle", "working", "read-first", "other", "snoozed", "settled"]);
+  assert.equal(C.sectionOrderIsDefault(d.sectionOrder), true);
+  assert.deepEqual(plain(d.resultGroupOpen), { "needs-input": true, "dont-settle": true, "read-first": true, other: true });
+
+  // Corrupted/partial sectionOrder & resultGroupOpen normalize safely without dropping sections or accepting unknown keys.
+  const norm = plain(C.readSettings(JSON.stringify({
+    sectionOrder: ["working", "safe-to-settle", "bogus", "working", "settled", "needs-input"],
+    resultGroupOpen: { "needs-input": false, "read-first": "no", bogus: false },
+  })));
+  assert.deepEqual(norm.sectionOrder, ["working", "settled", "needs-input", "dont-settle", "read-first", "other", "snoozed"]);
+  assert.equal(C.sectionOrderIsDefault(norm.sectionOrder), false);
+  assert.deepEqual(norm.resultGroupOpen, { "needs-input": false, "dont-settle": true, "read-first": true, other: true });
+
+  // moveSectionOrder & reorderSectionOrder clamp cleanly and stay pure.
+  const movedUp = plain(C.moveSectionOrder(d.sectionOrder, "working", -1));
+  assert.deepEqual(movedUp.slice(0, 3), ["needs-input", "working", "dont-settle"]);
+  assert.deepEqual(plain(C.moveSectionOrder(d.sectionOrder, "needs-input", -1)), plain(d.sectionOrder));
+  assert.deepEqual(plain(C.moveSectionOrder(d.sectionOrder, "settled", 1)), plain(d.sectionOrder));
+  const dragged = plain(C.reorderSectionOrder(d.sectionOrder, "other", "needs-input"));
+  assert.equal(dragged[0], "other");
+  assert.equal(dragged[1], "needs-input");
+
+  // classifyRowResultGroup maps /settle + /needs + DOM fallback deterministically.
+  assert.equal(C.classifyRowResultGroup({ state: "settle" }, { n: 1 }), "needs-input", "/needs count wins");
+  assert.equal(C.classifyRowResultGroup({ state: "needs" }, null), "needs-input");
+  assert.equal(C.classifyRowResultGroup({ state: "hold" }, null), "dont-settle");
+  assert.equal(C.classifyRowResultGroup({ state: "read" }, null), "read-first");
+  assert.equal(C.classifyRowResultGroup({ state: "settle" }, null), "other");
+  assert.equal(C.classifyRowResultGroup(null, null, "Approval"), "needs-input");
+  assert.equal(C.classifyRowResultGroup(null, null, "Failed"), "dont-settle");
+  assert.equal(C.classifyRowResultGroup({ state: "none" }, null, "5m"), "other");
+
+  // fitSectionsPlan respects primaryOrder when budgeting Result Status Groups.
+  const mkRows = (n, h = 36) => Array.from({ length: n }, () => ({ height: h, protected: false }));
+  const rgFit = plain(C.fitSectionsPlan([
+    { id: "needs-input", items: mkRows(6) },
+    { id: "dont-settle", items: mkRows(2) },
+    { id: "working", items: mkRows(2) },
+    { id: "read-first", items: mkRows(5) },
+    { id: "other", items: mkRows(6) },
+  ], 340, { foldHeight: 28, primaryOrder: ["needs-input", "dont-settle", "working", "read-first", "other"] }));
+  assert.equal(rgFit.naturalFit, false);
+  assert.equal(rgFit.sections["needs-input"].folded[0], false);
+  assert.equal(rgFit.sections["read-first"].folded[0], false);
+  assert.equal(rgFit.sections["other"].folded[0], false);
+  assert.equal(rgFit.sections["needs-input"].showToggle, true);
+
+  // Working group placement precedence: Needs input > Working > Don't settle > Read first > Other.
+  assert.equal(C.classifyRowResultGroup({ state: "working", workingKind: "running" }, null), "working");
+  assert.equal(C.classifyRowResultGroup({ state: "working", workingKind: "waiting" }, null), "working");
+  assert.equal(C.classifyRowResultGroup(null, null, "Working"), "working");
+  assert.equal(C.classifyRowResultGroup(null, null, "Waiting"), "working");
+  assert.ok(C.RESULT_GROUP_RANK["needs-input"] < C.RESULT_GROUP_RANK.working);
+  assert.ok(C.RESULT_GROUP_RANK.working < C.RESULT_GROUP_RANK["dont-settle"]);
+  assert.ok(C.RESULT_GROUP_RANK["dont-settle"] < C.RESULT_GROUP_RANK["read-first"]);
+  assert.ok(C.RESULT_GROUP_RANK["read-first"] < C.RESULT_GROUP_RANK["other"]);
+
+  // Structured failure-hold detection (never confuses red-footer or keep-open with failed/interrupted).
+  assert.equal(C.isFailureHold({ state: "hold", holdKind: "failed", reason: "Last run failed" }), true);
+  assert.equal(C.isFailureHold({ state: "hold", holdKind: "interrupted", reason: "Last run interrupted" }), true);
+  assert.equal(C.isFailureHold({ state: "hold", holdKind: "red-footer", reason: "CI still running" }), false);
+  assert.equal(C.isFailureHold({ state: "hold", holdKind: "keep-open", reason: "You asked to keep this open" }), false);
+  assert.equal(C.isFailureHold({ state: "hold", reason: "Last run failed" }), true, "legacy cached hold without holdKind");
+  assert.equal(C.isFailureHold(null, "Failed"), true);
+  assert.equal(C.workFailHeaderPillText(1), "1 failed");
+  assert.equal(C.workFailHeaderAriaSuffix(2), ", 2 failed threads");
+
+  // Leave-Working hysteresis holds briefly during subagent handoffs, NEVER delays Needs input, and never fires on first seen.
+  const holdMap = new Map();
+  assert.deepEqual(plain(C.resolveWorkingHysteresis("g1", "read-first", 1000, holdMap, 4000)), { bucket: "read-first", wakeAt: null });
+  assert.deepEqual(plain(C.resolveWorkingHysteresis("g1", "working", 1000, holdMap, 4000)), { bucket: "working", wakeAt: null });
+  assert.deepEqual(plain(C.resolveWorkingHysteresis("g1", "read-first", 2500, holdMap, 4000)), { bucket: "working", wakeAt: 5000 });
+  assert.deepEqual(plain(C.resolveWorkingHysteresis("g1", "read-first", 5000, holdMap, 4000)), { bucket: "read-first", wakeAt: null });
+  C.resolveWorkingHysteresis("g2", "working", 1000, holdMap, 4000);
+  assert.deepEqual(plain(C.resolveWorkingHysteresis("g2", "needs-input", 1500, holdMap, 4000)), { bucket: "needs-input", wakeAt: null }, "Needs input bypasses grace immediately");
+});
+
+test("leave never treats text, attached files, quoted replies or unreadable drafts as empty", () => {
+  const saved = value => JSON.stringify({ state: { draftsByThreadKey: { "env:thread": value, "else:thread": { prompt: "other" } } } });
+  assert.equal(C.hasDraft(saved({ prompt: " ", files: [], runtimeMode: "auto" }), "env", "thread"), false);
+  for (const draft of [{prompt:"later"}, {files:[{}]}, {persistedAttachments:[{}]}, {replyTo:{}}]) {
+    assert.equal(C.hasDraft(saved(draft), "env", "thread"), true);
+  }
+  assert.equal(C.hasDraft("{broken", "env", "thread"), true);
+  assert.equal(C.hasDraft("{}", "env", "thread"), true);
 });

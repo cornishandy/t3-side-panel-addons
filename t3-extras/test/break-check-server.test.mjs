@@ -66,3 +66,13 @@ test('a running old payload cannot overwrite a current healthy result after a co
   params.set('version',old);params.set('result','broken');params.set('matched','0');assert.equal((await f.get('/screen?'+params)).status,409);
   const lines=JSON.parse(fs.readFileSync(f.screen)).results;assert.equal(lines.length,2);assert.equal(lines.find(x=>x.version===current).result,'ok');
 });
+
+test('retired bolddigits is rejected by /screen and filtered from compat outcomes',async t=>{
+  const f=await fixture(t);
+  const version=await (await f.get('/version')).text();
+  const p=new URLSearchParams({kind:'result',build:'4736',addon:'bolddigits',result:'broken',version,checker:'1',seen:'2',matched:'0'});
+  assert.equal((await f.get('/screen?'+p)).status,400);
+  f.write(f.compat,{trial:{startedAt:'2026-11-15T00:00:00.000Z',endsAt:'2026-11-30T04:59:00.000Z'},outcomes:[{build:BUILD,addon:'Heavier digits for Bold fonts',outcome:'false-alarm',recordedAt:'2026-12-04T09:00:00.000Z'},{build:BUILD,addon:'Thread titles font',outcome:'false-alarm',recordedAt:'2026-12-06T01:00:00.000Z'}]});
+  const state=await (await f.get('/state')).json();
+  assert.deepEqual(state.compat.outcomes.map(({addon})=>addon),['Thread titles font']);
+});

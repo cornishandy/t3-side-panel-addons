@@ -26,7 +26,7 @@ const fontFile = (f) => FONT_DIRS.map((d) => path.join(d, f)).find((p) => fs.exi
 const FONTS = JSON.parse(fs.readFileSync(path.join(SRC, "fonts.json"), "utf8"));
 const FIXTURE = JSON.parse(fs.readFileSync(path.join(SRC, "test/fixtures/font-about.fixture.json"), "utf8"));
 const HAVE_FONTS = !!fontFile("klee-one-latin-400.woff2") && !!fontFile("zen-kurenaido-latin-400.woff2");
-// The shipped records (all 71 families), for the tests that need Yomogi's and Barlow Condensed's warnings or a filtered font.
+// The shipped records (all 83 families), for the tests that need Yomogi's and Barlow Condensed's warnings or a filtered font.
 const SHIPPED = fs.existsSync(path.join(SRC, "font-about.json")) ? JSON.parse(fs.readFileSync(path.join(SRC, "font-about.json"), "utf8")) : null;
 const HAVE_SHIPPED = HAVE_FONTS && !!SHIPPED && ["yomogi", "barlow-condensed", "kalam"].every((f) => fontFile(`${f}-latin-400.woff2`));
 // Families whose files this harness can serve. List 3's files are not in the installed folder, so a hover on one never draws a card.
@@ -41,7 +41,8 @@ const server = { aboutMode: "ok", aboutDelay: 0, catalogHits: 0, aboutHits: 0, b
 const page = () => `<!doctype html><html><head><meta charset="utf-8"><style>${THEME}</style><link rel="stylesheet" href="/extras.css"></head><body>${server.body}<button id="anchor" style="position:fixed;left:20px;bottom:20px">✦</button>
 <script>window.__T3X_PICK_TEST__ = {}; window.__errors = []; addEventListener("error", (e) => __errors.push(String(e.message))); addEventListener("unhandledrejection", (e) => __errors.push(String(e.reason)));</script><script src="/extras.js"></script></body></html>`;
 function aboutBody() {
-  const base = fontAboutProjection(server.records === "shipped" ? SHIPPED : FIXTURE, FONTS);
+  const withoutComicBold = () => { const { "Comic Relief Bold": _gone, ...rest } = SHIPPED.records; return { ...SHIPPED, records: rest }; };
+  const base = fontAboutProjection(server.records === "shipped" ? SHIPPED : server.records === "shipped-no-comic-bold" ? withoutComicBold() : FIXTURE, FONTS);
   if (server.aboutMode === "mismatch") return { ...base, listVersion: FONTS.listVersion + 1 };
   if (server.aboutMode === "html") return { ...base, records: { ...base.records, "Klee One": { ...base.records["Klee One"], desc: '<img src=x onerror="window.__xss=1"> & <b>bold</b>' } } };
   return base;
@@ -484,15 +485,18 @@ for (const popMove of [true, false]) {
   });
 }
 
-test("the menu: \"new\" on list 3, Iansui's note, Rounded print between Handwritten and Condensed print", { timeout: 60_000 }, async () => {
+test("the menu: \"new\" on list 5, Iansui's note, Small capitals first after T3 Code settings, Mochiy Pop One back in Rounded print", { timeout: 60_000 }, async () => {
   await load();
   await openFonts();
   const m = await ev(`(() => { const s = document.getElementById("t3x-font-family"); const labelOf = (o) => [...o.childNodes].filter((n) => !(n.classList && (n.classList.contains("mk") || n.classList.contains("mkt")))).map((n) => n.textContent).join(""); return { groups: [...s.querySelectorAll("optgroup")].map((g) => g.label), round: [...s.querySelectorAll("optgroup")].find((g) => g.label === "Rounded print") ? [...[...s.querySelectorAll("optgroup")].find((g) => g.label === "Rounded print").querySelectorAll("option")].map((o) => o.value).sort() : null, labels: Object.fromEntries([...s.querySelectorAll("option")].map((o) => [o.value, labelOf(o)])) }; })()`);
-  assert.deepEqual(m.groups, ["T3 Code settings", "Handwritten", "Rounded print", "Condensed print"]);
-  assert.deepEqual(m.round, ["Chiron GoRound TC", "Darumadrop One", "Gowun Dodum", "Kiwi Maru", "Mochiy Pop One", "Stick", "Tsukimi Rounded", "Zen Maru Gothic"]);
+  assert.deepEqual(m.groups, ["T3 Code settings", "Small capitals", "Handwritten", "Rounded print", "Condensed print"]);
+  assert.deepEqual(m.round, ["Chiron GoRound TC", "Darumadrop One", "Dosis Semibold", "Gowun Dodum", "Kiwi Maru", "Mochiy Pop One", "Stick", "Tsukimi Rounded", "Zen Maru Gothic"], "Mochiy Pop One returned and Dosis Semibold added to Rounded print in list 5");
   assert.equal(m.labels.Iansui, "Iansui · a darker Klee One");
   for (const n of ["Yomogi", "Yusei Magic", "LXGW Marker Gothic", "Gowun Dodum", "Kiwi Maru", "Zen Maru Gothic", "Tsukimi Rounded"]) assert.equal(m.labels[n], n);
-  for (const n of ["Chiron GoRound TC", "Mochiy Pop One", "Stick", "Darumadrop One", "Short Stack", "Itim", "Mali", "Comic Relief", "Crafty Girls", "Swanky and Moo Moo", "Fuzzy Bubbles", "Delius"]) assert.equal(m.labels[n], `${n} · new`);
+  for (const n of ["Chiron GoRound TC", "Mochiy Pop One", "Stick", "Darumadrop One", "Short Stack", "Itim", "Mali", "Comic Relief", "Crafty Girls", "Swanky and Moo Moo", "Fuzzy Bubbles", "Delius"]) assert.equal(m.labels[n], n, "list 3's twelve are no longer new");
+  for (const n of ["Walter Turncoat", "Alegreya Sans SC Medium", "Overlock SC", "Comic Relief Bold", "Balsamiq Sans", "Pangolin", "Dosis Semibold"]) assert.equal(m.labels[n], `${n} · new`);
+  assert.equal(m.labels["Alumni Sans SC Medium"], "Alumni Sans SC Medium · new, narrow");
+  for (const n of ["Amatic SC Bold", "Delicious Handrawn", "PT Sans Narrow", "Economica Bold"]) assert.equal(m.labels[n], `${n} · new, narrow, tall`);
   assert.equal(m.labels["Klee One"], "Klee One");
 });
 
@@ -675,6 +679,43 @@ test("7A: a font with no record: one muted line in the panel and docked card; ho
   await load({ aboutMode: "fail", settings: dekko });
   await openFonts();
   assert.equal(await ev(`${panel}.textContent`), "Font details couldn't load.Hide this fontHides it from every font list; Show hidden brings it back.", "a real failure keeps its line, then Hide");
+  assert.deepEqual(await ev("window.__errors"), []);
+});
+
+// List 5's twelve About records (Andy, 6 Dec 2026), and item G preserved on Kalam's trait.
+const NEW12_L5 = ["Walter Turncoat", "Amatic SC Bold", "Alumni Sans SC Medium", "Alegreya Sans SC Medium", "Overlock SC", "Comic Relief Bold", "Balsamiq Sans", "Pangolin", "Delicious Handrawn", "Dosis Semibold", "PT Sans Narrow", "Economica Bold"];
+const HAVE_NEW12_L5 = HAVE_SHIPPED && NEW12_L5.every((n) => fontFile(FONTS.families.find((f) => f.name === n).file));
+test("list 5: each of the twelve new faces shows its real About panel; Kalam keeps item G's trait", { timeout: 240_000, skip: !HAVE_NEW12_L5 && "shipped records or list-5 font files not found (set T3X_FONTS_DIR)" }, async () => {
+  const panel = `document.querySelector(".t3x-fabout:not(.t3x-fabout-docked)")`;
+  for (const name of NEW12_L5) {
+    const rec = SHIPPED.records[name];
+    await load({ records: "shipped", settings: { ...SETTINGS, fontMain: { family: name, size: null } } });
+    await openFonts();
+    const s = await ev(`(() => { const p = ${panel}; return { hidden: p.hidden, name: p.querySelector(".t3x-fabout-name")?.textContent ?? null, text: p.textContent, heads: [...p.querySelectorAll("h4")].map((h) => h.textContent) }; })()`);
+    assert.equal(s.hidden, false, name);
+    assert.equal(s.name, name, `${name}: its own panel`);
+    assert.doesNotMatch(s.text, /No details for this font/, name);
+    assert.ok(s.heads.includes("What sets it apart"), `${name}: ${s.heads}`);
+    for (const t of [...rec.apart, rec.weight, rec.letters]) assert.ok(s.text.includes(t), `${name}: shows "${t}"`);
+  }
+  await load({ records: "shipped", settings: { ...SETTINGS, fontMain: { family: "Kalam", size: null } } });
+  await openFonts();
+  const text = await ev(`document.querySelector(".t3x-fabout:not(.t3x-fabout-docked)").textContent`);
+  assert.ok(text.includes("Strokes as from a felt-tip or ballpoint pen"), "item G's wording");
+  assert.doesNotMatch(text, /Thin strokes, as from a felt-tip/);
+  assert.deepEqual(await ev("window.__errors"), []);
+});
+
+test("a record missing from the list (synthetic: no Comic Relief Bold): one muted line, nothing throws; Comic Relief's own card still shows", { timeout: 90_000, skip: (!HAVE_SHIPPED || !fontFile("comic-relief-latin-700.woff2") || !fontFile("comic-relief-latin-400.woff2")) && "shipped records or font files not found (set T3X_FONTS_DIR)" }, async () => {
+  await load({ records: "shipped-no-comic-bold", settings: { ...SETTINGS, fontMain: { family: "Comic Relief Bold", size: null } } });
+  await openFonts();
+  const panel = `document.querySelector(".t3x-fabout:not(.t3x-fabout-docked)")`;
+  assert.deepEqual(await ev(`[${panel}.hidden, ${panel}.textContent]`), [false, "No details for this font.Hide this fontHides it from every font list; Show hidden brings it back."], "no record: one line, then Hide");
+  await load({ records: "shipped-no-comic-bold", settings: { ...SETTINGS, fontMain: { family: "Comic Relief", size: null } } });
+  await openFonts();
+  const text = await ev(`${panel}.textContent`);
+  assert.doesNotMatch(text, /^No details for this font/);
+  assert.ok(text.length > 200, "Comic Relief's About panel has its record");
   assert.deepEqual(await ev("window.__errors"), []);
 });
 

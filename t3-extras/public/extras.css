@@ -49,6 +49,7 @@
 .t3x-b-tank { fill: var(--t3x-surface, var(--background)); stroke: currentColor; stroke-opacity: .8; stroke-width: 1.1; }
 .t3x-b-level.t3x-amber { fill: var(--warning); }
 .t3x-b-blocked { stroke: var(--destructive); stroke-width: 1.2; }
+.t3x-b-end { fill: var(--muted-foreground); }
 .t3x-b-zero { fill: var(--warning-foreground, var(--warning)); }
 .t3x-b-stop { stroke: currentColor; stroke-opacity: .75; stroke-width: 1.2; }
 .t3x-low { color: var(--warning-foreground, var(--warning)); }
@@ -68,7 +69,34 @@
 .t3x-hdr .t3x-pill { height: 26px; }
 .t3x-hdr-usage { gap: 7px; padding: 0 9px; color: var(--foreground); --t3x-surface: var(--background); }
 .t3x-glyph { display: inline-flex; align-items: center; }
+.t3x-glyph-hub + .t3x-glyph-hub { margin-left: -4px; }
+.t3x-meridiem { text-transform: lowercase; }
 .t3x-chain { color: var(--foreground); }
+.t3x-read-hdr {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  border-color: transparent;
+  cursor: pointer;
+}
+.t3x-read-hdr svg { width: 13px; height: 13px; flex: none; }
+.t3x-read-hdr[data-t3x-hdr-mode="read"] {
+  background: var(--foreground, #18181b);
+  color: var(--background, #ffffff);
+}
+.t3x-read-hdr[data-t3x-hdr-mode="read"]:hover {
+  background: color-mix(in oklab, var(--success, #15803d) 65%, #042814);
+  color: #f0fff6;
+}
+.t3x-read-hdr:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 1px; }
+@media (max-width: 900px) {
+  .t3x-read-hdr { padding: 0 7px; }
+  .t3x-read-hdr .t3x-read-hdr-lbl { display: none; }
+}
 /* Keep the thread title clear of the add-ons (T3 reserves 6rem for its own controls). */
 header[data-chat-header]:has([data-t3x="hdr"]:not([hidden])) > div:not([data-workspace-titlebar-controls]) {
   padding-right: calc(6rem + var(--t3x-hdr-w, 0px));
@@ -155,6 +183,11 @@ header[data-chat-header]:has([data-t3x="hdr"]:not([hidden])) > div:not([data-wor
 .t3x-fc-out { color: var(--warning-foreground, var(--warning)); }
 .t3x-fc-limit { color: var(--destructive); }
 .t3x-fc-stale, .t3x-fc-unavailable, .t3x-fc-none { color: var(--muted-foreground); font-weight: 500; }
+.t3x-hub-line { margin: 2px 0 10px; font-size: 13px; color: var(--popover-foreground, var(--foreground)); }
+.t3x-hub-tier { margin: -6px 0 10px; font-size: 12px; color: var(--muted-foreground); }
+.t3x-hub-tag, .t3x-hub-warn { font-weight: 400; text-transform: none; letter-spacing: normal; color: var(--muted-foreground); }
+.t3x-hub-warn, .t3x-fable-cool { font-weight: 500; color: var(--warning-foreground, var(--warning)); }
+.t3x-row-stale { opacity: .55; }
 .t3x-legend { margin: 6px 0 2px; color: var(--muted-foreground); font-size: 11.5px; line-height: 1.4; }
 .t3x-legend div + div { margin-top: 3px; }
 .t3x-swatch { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
@@ -175,6 +208,7 @@ header[data-chat-header]:has([data-t3x="hdr"]:not([hidden])) > div:not([data-wor
   color: var(--sidebar-icon-color, var(--sidebar-muted-foreground, var(--muted-foreground)));
   font-size: 15px;
   cursor: pointer;
+  -webkit-app-region: no-drag;
 }
 .t3x-star:hover, .t3x-star[aria-expanded="true"] { background: var(--sidebar-row-hover, var(--accent)); color: var(--sidebar-foreground, var(--foreground)); }
 
@@ -332,13 +366,17 @@ header[data-chat-header]:has([data-t3x="hdr"]:not([hidden])) > div:not([data-wor
 }
 
 /* ---------- sidebar polish: selected thread marker ----------
-   Nightly 5230 draws threads inside a project folder as data-testid="sidebar-row-folder". */
+   Nightly 5230 draws threads inside a project folder as data-testid="sidebar-row-folder".
+   Nightly 6145 draws grouped/nested threads as data-testid="sidebar-row-outline".
+   [data-thread-item] [data-sidebar-row][aria-current="page"] also covers future row variants. */
 
-html[data-t3x-marker] :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"], [data-testid="sidebar-draft-row"])[aria-current="page"],
+html[data-t3x-marker] :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"], [data-testid="sidebar-row-outline"], [data-testid="sidebar-draft-row"])[aria-current="page"],
+html[data-t3x-marker] [data-thread-item] [data-sidebar-row][aria-current="page"],
 html[data-t3x-marker] [data-slot="sidebar-menu-sub-button"][data-active="true"] {
   position: relative;
 }
-html[data-t3x-marker="bar"] :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"], [data-testid="sidebar-draft-row"])[aria-current="page"]::after,
+html[data-t3x-marker="bar"] :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"], [data-testid="sidebar-row-outline"], [data-testid="sidebar-draft-row"])[aria-current="page"]::after,
+html[data-t3x-marker="bar"] [data-thread-item] [data-sidebar-row][aria-current="page"]::after,
 html[data-t3x-marker="bar"] [data-slot="sidebar-menu-sub-button"][data-active="true"]::after {
   content: "";
   position: absolute;
@@ -351,14 +389,16 @@ html[data-t3x-marker="bar"] [data-slot="sidebar-menu-sub-button"][data-active="t
   background: var(--t3x-mark, var(--sidebar-foreground, currentColor));
   pointer-events: none;
 }
+html[data-t3x-marker="bar"] [data-thread-item] [data-sidebar-row][aria-current="page"] span.text-start.text-sm,
 html[data-t3x-marker="bar"] [data-thread-item] [aria-current="page"] span.min-w-0.flex-1.text-start,
-html[data-t3x-marker="bar"] :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"])[aria-current="page"] span[aria-hidden].flex-1,
+html[data-t3x-marker="bar"] :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"], [data-testid="sidebar-row-outline"])[aria-current="page"] span[aria-hidden].flex-1,
 html[data-t3x-marker="bar"] [data-testid="sidebar-draft-row"][aria-current="page"] .mt-0\.5.truncate,
 html[data-t3x-marker="bar"] [data-slot="sidebar-menu-sub-button"][data-active="true"] [data-testid^="thread-title-"] {
   font-weight: 600;
   color: var(--sidebar-foreground, var(--foreground));
 }
-html[data-t3x-marker="outline"] :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"], [data-testid="sidebar-draft-row"])[aria-current="page"],
+html[data-t3x-marker="outline"] :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"], [data-testid="sidebar-row-outline"], [data-testid="sidebar-draft-row"])[aria-current="page"],
+html[data-t3x-marker="outline"] [data-thread-item] [data-sidebar-row][aria-current="page"],
 html[data-t3x-marker="outline"] [data-slot="sidebar-menu-sub-button"][data-active="true"] {
   outline: 2px solid var(--t3x-mark, var(--sidebar-foreground, currentColor));
   outline-offset: -2px;
@@ -381,9 +421,11 @@ html[data-t3x-tight] :is([data-testid="sidebar-row-card"], [data-testid="sidebar
   min-height: 0;
   padding-block: .375rem;
 }
-html[data-t3x-tight] [data-testid="sidebar-row-slim"] { height: auto; min-height: 2rem; padding-block: .25rem; }
+html[data-t3x-tight] [data-testid="sidebar-row-slim"],
+html[data-t3x-tight] [data-testid="sidebar-row-outline"] { height: auto; min-height: 2rem; padding-block: .25rem; }
 html[data-t3x-tight] [data-thread-item] span.min-w-0.flex-1.text-start,
-html[data-t3x-tight] :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"]) span[aria-hidden].flex-1 { line-height: 1.25; }
+html[data-t3x-tight] [data-thread-item] [data-sidebar-row] span.text-start.text-sm,
+html[data-t3x-tight] :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"], [data-testid="sidebar-row-outline"]) span[aria-hidden].flex-1 { line-height: 1.25; }
 
 /* ---------- sidebar polish: model icon beside the title ----------
  * Only for card rows whose last line holds nothing but T3's spacer and the icon group
@@ -416,6 +458,95 @@ html[data-t3x-inline-icon]:not([data-t3x-compact]) [data-testid="sidebar-row-car
   order: -1;
   align-self: start;
   height: calc(.875rem * 1.3);
+}
+
+/* Collapse any thread row whose last line holds ONLY the lab/model icon(s) (plus optional
+ * empty spacers) onto the previous row, across EVERY section and state (active, pinned,
+ * working, snoozed, settled, renaming). Ungated from legacy inlineIcon so users with custom
+ * 2-row cards (inlineIcon: false) still get clean single-row thread groups & folders without
+ * altering their cards. Pure CSS; T3's React DOM stays untouched. */
+:is([data-testid="sidebar-row-outline"], [data-testid="sidebar-row-folder"]):has(
+  > div:nth-child(2):last-child > span[aria-hidden="true"].inline-flex
+):not(:has(
+  > div:nth-child(2):last-child > :not(span:empty, span[aria-hidden="true"].inline-flex)
+)) {
+  flex-direction: row;
+  align-items: center;
+  gap: .4375rem;
+  contain-intrinsic-size: auto 2.25rem;
+  & > div:nth-child(1),
+  & > div:nth-child(2):last-child {
+    display: contents;
+  }
+  & > div:nth-child(1) > .size-4 { order: -3; }
+  & > div:nth-child(2):last-child > span:empty { display: none; }
+  & > div:nth-child(2):last-child > span[aria-hidden="true"].inline-flex {
+    order: -2;
+    flex: none;
+    height: 1.5rem;
+    align-items: center;
+  }
+  &:has(> div:nth-child(1) > .size-4) > div:nth-child(2):last-child > span[aria-hidden="true"].inline-flex {
+    margin-left: -.125rem;
+  }
+  & > div:nth-child(1) > [data-testid^="sidebar-draft-indicator-"] { order: -1; }
+  & > div:nth-child(1) > :is(span.text-start, input) { order: 0; }
+  & > div:nth-child(1) > span[class*="max-w-[40%]"] { order: 1; }
+  & > div:nth-child(1) > span[class*="max-w-[40%]"]:empty { display: none; }
+  & > div:nth-child(1) > :not(.size-4):not([data-testid^="sidebar-draft-indicator-"]):not(span.text-start):not(input):not(span[class*="max-w-[40%]"]):not(span.relative.ml-auto):not(.sr-only) { order: 2; }
+  & > div:nth-child(1) > span.relative.ml-auto { order: 4; margin-left: auto; }
+}
+
+/* Kept-line 3-row cards in Nightly (when bottom row holds only the lab icon + optional spacers):
+ * pull the lab icon beside the row-2 title (Option L) and drop the wasted 3rd row.
+ * Never matches 2-row cards whose bottom row is empty (e.g. layout.bottom = []). */
+html:not([data-t3x-compact]) [data-testid="sidebar-row-card"] > div.relative:has(
+  > div:nth-child(3):last-child.min-h-4 > span[aria-hidden="true"].inline-flex
+):not(:has(
+  > div:nth-child(3):last-child.min-h-4 > :not(span:empty, span[aria-hidden="true"].inline-flex)
+)) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 6px;
+  align-content: start;
+  height: auto;
+  min-height: 0;
+  & > div:nth-child(1) { grid-column: 1 / -1; }
+  & > div:nth-child(2) { grid-column: 2; grid-row: 2; }
+  & > div:nth-child(3) { display: contents; }
+  & > div:nth-child(3) > span:empty { display: none; }
+  & > div:nth-child(3) > span[aria-hidden="true"].inline-flex {
+    grid-column: 1;
+    grid-row: 2;
+    align-self: start;
+    height: calc(.875rem * 1.3);
+    margin: .25rem 0 0;
+  }
+}
+
+/* Folded 2-row cards whose bottom row (div:nth-child(2).min-h-4) holds only the lab icon:
+ * pull the lab icon onto row 1 beside the header (Option L) and drop the wasted 2nd row. */
+html:not([data-t3x-compact]) [data-testid="sidebar-row-card"] > div.relative:has(
+  > div:nth-child(2):last-child.min-h-4 > span[aria-hidden="true"].inline-flex
+):not(:has(
+  > div:nth-child(2):last-child.min-h-4 > :not(span:empty, span[aria-hidden="true"].inline-flex)
+)) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 6px;
+  align-items: center;
+  height: auto;
+  min-height: 0;
+  & > div:nth-child(1) { grid-column: 2; grid-row: 1; }
+  & > div:nth-child(2) { display: contents; }
+  & > div:nth-child(2) > span:empty { display: none; }
+  & > div:nth-child(2) > span[aria-hidden="true"].inline-flex {
+    grid-column: 1;
+    grid-row: 1;
+    align-self: center;
+    height: 1.25rem;
+    align-items: center;
+  }
 }
 
 /* ---------- sidebar polish: project name in full ----------
@@ -452,7 +583,8 @@ html[data-t3x-working] {
   --t3x-work-wash: 6.5%;
   --t3x-work-wash-hover: 10%;
   --t3x-work-wash-active: 12.5%;
-  --t3x-work-label: var(--info-foreground, var(--info, currentColor));
+  --t3x-work-label: color-mix(in oklab, var(--info, #2563eb) 54%, var(--sidebar-foreground, currentColor));
+  --t3x-snooze-label: color-mix(in oklab, var(--warning, #b45309) 42%, var(--sidebar-foreground, currentColor));
   --t3x-snooze-band: 9%;
   --t3x-snooze-band-hover: 14%;
   --t3x-settled-band: 7.5%;
@@ -465,7 +597,8 @@ html.dark[data-t3x-working] {
   --t3x-work-wash: 7%;
   --t3x-work-wash-hover: 11.5%;
   --t3x-work-wash-active: 16%;
-  --t3x-work-label: color-mix(in oklab, var(--info-foreground, var(--info, currentColor)) 72%, var(--sidebar-foreground, currentColor));
+  --t3x-work-label: color-mix(in oklab, var(--info, #2563eb) 54%, var(--sidebar-foreground, currentColor));
+  --t3x-snooze-label: color-mix(in oklab, var(--warning, #b45309) 42%, var(--sidebar-foreground, currentColor));
   --t3x-snooze-band: 11%;
   --t3x-snooze-band-hover: 16%;
   --t3x-settled-line: 28%;
@@ -496,7 +629,9 @@ html[data-t3x-working] [data-testid="sidebar-working-shelf-toggle"] {
   }
 }
 
-html[data-t3x-working] :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"])[data-sidebar-parent="shelf:working"] {
+html[data-t3x-working] :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"])[data-sidebar-parent="shelf:working"],
+html[data-t3x-working] li[data-sidebar-section="working"] [data-testid="sidebar-row-outline"],
+html[data-t3x-working] li[data-t3x-rg-work-row] > :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"], [data-testid="sidebar-row-outline"]) {
   --t3x-wash: color-mix(in oklab, var(--info, currentColor) var(--t3x-work-wash), transparent);
   background-image: linear-gradient(var(--t3x-wash), var(--t3x-wash));
   &:hover { --t3x-wash: color-mix(in oklab, var(--info, currentColor) var(--t3x-work-wash-hover), transparent); }
@@ -505,15 +640,30 @@ html[data-t3x-working] :is([data-testid="sidebar-row-card"], [data-testid="sideb
     box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--sidebar-foreground, currentColor) 42%, transparent);
   }
 }
+[data-t3x-work-orig-count] { display: none !important; }
 
 html[data-t3x-working] [data-testid="sidebar-snoozed-shelf-toggle"] {
-  color: color-mix(in oklab, var(--warning-foreground, var(--warning, currentColor)) 85%, var(--sidebar-foreground, currentColor));
+  color: var(--t3x-snooze-label);
   font-weight: 600;
   background: color-mix(in oklab, var(--warning, currentColor) var(--t3x-snooze-band), transparent);
   &:hover { background: color-mix(in oklab, var(--warning, currentColor) var(--t3x-snooze-band-hover), transparent); }
   & > span[aria-hidden].flex-1 {
     background: color-mix(in oklab, var(--warning, currentColor) 50%, transparent);
   }
+}
+
+/* Keep Snoozed row titles and wake-time badges WCAG AA readable across all themes, including
+ * warm/light-surface dark themes (e.g. Orange Dusk) where --info-foreground / --warning-foreground
+ * are near-white and T3's text-secondary-label/70 fades titles below AA contrast. */
+html:is([data-t3x-working], [data-t3x-snoozed-hat]) :is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"])[data-sidebar-parent="shelf:snoozed"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) :is(span.min-w-0.flex-1, span[aria-hidden].flex-1, span.text-start.text-sm, span[data-t3x="sfx"]),
+html:is([data-t3x-working], [data-t3x-snoozed-hat]) li[data-sidebar-section="snoozed"] [data-testid="sidebar-row-outline"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) :is(span.min-w-0.flex-1, span[aria-hidden].flex-1, span.text-start.text-sm, span[data-t3x="sfx"]) {
+  color: color-mix(in oklab, var(--sidebar-foreground, currentColor) 88%, var(--sidebar-muted-foreground, var(--muted-foreground, currentColor)) 12%);
+}
+html:is([data-t3x-working], [data-t3x-snoozed-hat]) :is([data-sidebar-parent="shelf:snoozed"], li[data-sidebar-section="snoozed"] [data-sidebar-row]) .text-info-foreground {
+  color: color-mix(in oklab, var(--info, currentColor) 52%, var(--sidebar-foreground, currentColor));
+}
+html:is([data-t3x-working], [data-t3x-snoozed-hat]) :is([data-sidebar-parent="shelf:snoozed"], li[data-sidebar-section="snoozed"] [data-sidebar-row]) .text-warning-foreground {
+  color: color-mix(in oklab, var(--warning, #b45309) 42%, var(--sidebar-foreground, currentColor));
 }
 
 html[data-t3x-working] [data-testid="sidebar-settled-shelf-toggle"]:not(.text-primary) {
@@ -536,6 +686,263 @@ html[data-t3x-working] [data-testid="sidebar-settled-shelf-toggle"].text-primary
   }
 }
 
+/* ---------- sidebar polish: snoozed Christmas Santa hat & settled checkmarks ----------
+ * Scoped independently via html[data-t3x-snoozed-hat] and html[data-t3x-settled-done].
+ * Light mode is Nightly's default <html>; dark mode adds html.dark.
+ * - Snoozed rows get a crooked Christmas Santa hat with holly perched high on the top-left
+ *   corner of the project icon (no tiny zzz), leaving ~80% of the full-color icon clear;
+ *   titles and wake slots stay untouched.
+ * - Settled rows get a quiet slate-sage check-circle and 2.8% neutral recess at rest with
+ *   clean upright AA titles, revealing the full-color project icon + corner check over an
+ *   opaque state-matched halo on hover/focus/active and yielding cleanly on multi-select. */
+
+html[data-t3x-snoozed-hat] {
+  --t3x-nightcap-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -3 35 29'%3E%3Cg transform='rotate(-25 14 16)'%3E%3Cpath d='M4.2 15.8C5.4 8.2 10.2 2.8 17.0 2.8C23.0 2.8 27.0 7.2 28.8 16.4L25.4 17.1C24.0 12.2 22.1 9.6 19.3 8.4C20.4 10.5 20.6 13.0 20.1 15.8Z' fill='%23d4242a' stroke='%235c0d11' stroke-width='1.2' stroke-linejoin='round'/%3E%3Cpath d='M16.2 7.2C18.5 7.9 20.2 9.7 21.0 12.2' fill='none' stroke='%238f1419' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M7.6 12.2C8.6 7.9 11.4 5.1 15.2 4.5' fill='none' stroke='%23f87171' stroke-width='1.2' stroke-linecap='round' opacity='.55'/%3E%3Cpath d='M2.2 16.8C2.2 15.2 3.5 14.3 5.2 14.5C6.5 13.7 8.4 13.7 9.8 14.5C11.2 13.7 13.2 13.7 14.6 14.5C16.2 13.7 18.2 13.8 19.5 14.7C20.9 14.7 21.8 15.7 21.7 17.0C21.6 18.6 20.2 19.6 18.5 19.5H5.0C3.3 19.5 2.2 18.4 2.2 16.8Z' fill='%23ffffff' stroke='%235c0d11' stroke-width='1.15' stroke-linejoin='round'/%3E%3Cpath d='M6.0 16.6C4.0 14.4 4.8 12.2 7.6 13.3C7.2 15.0 6.7 16.0 6.0 16.6Z' fill='%2315803d'/%3E%3Cpath d='M7.2 16.8C9.2 14.8 11.4 15.4 10.5 17.9C9.0 17.8 7.9 17.4 7.2 16.8Z' fill='%2316a34a'/%3E%3Ccircle cx='6.7' cy='16.9' r='1.5' fill='%23dc2626'/%3E%3Ccircle cx='28.0' cy='18.6' r='3.9' fill='%23ffffff' stroke='%235c0d11' stroke-width='1.15'/%3E%3Ccircle cx='27.0' cy='17.5' r='1.2' fill='%23f1f5f9'/%3E%3C/g%3E%3C/svg%3E");
+  --t3x-nightcap-shadow: drop-shadow(0 1px 1px rgb(0 0 0 / .22));
+}
+html.dark[data-t3x-snoozed-hat] {
+  --t3x-nightcap-shadow: drop-shadow(0 1px 1.2px rgb(0 0 0 / .45));
+}
+
+html[data-t3x-settled-done] {
+  --t3x-done-ink: color-mix(in oklab, var(--success-foreground, #15803d) 84%, var(--sidebar-foreground, currentColor) 16%);
+  --t3x-done-wash: color-mix(in oklab, var(--success, #16a34a) 5.5%, transparent);
+  --t3x-done-rail: color-mix(in oklab, var(--success, #16a34a) 45%, transparent);
+  --t3x-settled-hdr-ink: color-mix(in oklab, var(--success, #16a34a) 42%, var(--sidebar-foreground, currentColor));
+  --t3x-settled-green-band: 11%;
+  --t3x-settled-green-band-hover: 15.5%;
+  --t3x-check-circle-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M8 1.2a6.8 6.8 0 1 0 0 13.6a6.8 6.8 0 1 0 0-13.6ZM4.3 8.2l2.4 2.4l5.0-5.2l-1.15-1.1L6.7 8.25L5.45 7.0Z' fill='black'/%3E%3C/svg%3E");
+  --t3x-check-corner-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill-rule='evenodd' d='M6 0.6a5.4 5.4 0 1 0 0 10.8a5.4 5.4 0 1 0 0-10.8ZM3.2 6.2l1.9 1.9l3.8-4.0l-1.0-0.95L5.1 6.1L4.15 5.15Z' fill='black'/%3E%3C/svg%3E");
+}
+html.dark[data-t3x-settled-done] {
+  --t3x-done-ink: color-mix(in oklab, var(--success, #22c55e) 72%, var(--sidebar-foreground, currentColor) 28%);
+  --t3x-done-wash: color-mix(in oklab, var(--success, #22c55e) 6.5%, transparent);
+  --t3x-done-rail: color-mix(in oklab, var(--success, #22c55e) 48%, transparent);
+  --t3x-settled-hdr-ink: color-mix(in oklab, var(--success, #22c55e) 42%, var(--sidebar-foreground, currentColor));
+  --t3x-settled-green-band: 13%;
+  --t3x-settled-green-band-hover: 18%;
+}
+
+html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:has(> .size-4) {
+  position: relative;
+  opacity: 1;
+  filter: none;
+  overflow: visible;
+}
+html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:has(> .size-4) > .size-4 {
+  opacity: .86;
+  filter: none;
+  transform: translateY(2.5px) scale(0.95);
+  transition: opacity 120ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:has(> .size-4) > .size-4 {
+    transition: none;
+  }
+}
+html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"]:is(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"]) > div > span:first-child:has(> .size-4) > .size-4 {
+  opacity: 1;
+  filter: none;
+}
+html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:has(> .size-4)::before {
+  content: "";
+  position: absolute;
+  left: -4.5px;
+  top: -7.5px;
+  width: 19.5px;
+  height: 15.5px;
+  background: var(--t3x-nightcap-svg) center / contain no-repeat;
+  pointer-events: none;
+  z-index: 3;
+  filter: var(--t3x-nightcap-shadow);
+}
+html[data-t3x-snoozed-hat][data-t3x-tight] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:has(> .size-4)::before {
+  left: -4.5px;
+  top: -7px;
+  width: 18.5px;
+  height: 14.8px;
+}
+html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:empty {
+  position: relative;
+  opacity: 1;
+  filter: none;
+  overflow: visible;
+}
+html[data-t3x-snoozed-hat] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:snoozed"] > div > span:first-child:empty::before {
+  content: "";
+  position: absolute;
+  left: -6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 15px;
+  height: 13px;
+  background: var(--t3x-nightcap-svg) center / contain no-repeat;
+  pointer-events: none;
+  z-index: 2;
+}
+html[data-t3x-snoozed-hat] [data-testid="sidebar-row-folder"][data-sidebar-parent="shelf:snoozed"]::before {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 17px;
+  background: var(--t3x-nightcap-svg) center / contain no-repeat;
+  pointer-events: none;
+  z-index: 2;
+  filter: var(--t3x-nightcap-shadow);
+}
+html[data-t3x-snoozed-hat] li[data-sidebar-section="snoozed"] [data-testid="sidebar-row-outline"] > div:first-child > .size-4 {
+  opacity: .86;
+  filter: none;
+  transform: translateY(2.5px) scale(0.95);
+  transition: opacity 120ms ease-out;
+}
+html[data-t3x-snoozed-hat] li[data-sidebar-section="snoozed"] [data-testid="sidebar-row-outline"]:is(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"]) > div:first-child > .size-4 {
+  opacity: 1;
+}
+html[data-t3x-snoozed-hat] li[data-sidebar-section="snoozed"] [data-testid="sidebar-row-outline"]::before {
+  content: "";
+  position: absolute;
+  left: 7.5px;
+  top: 2px;
+  width: 19px;
+  height: 15px;
+  background: var(--t3x-nightcap-svg) center / contain no-repeat;
+  pointer-events: none;
+  z-index: 3;
+  filter: var(--t3x-nightcap-shadow);
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-t3x-snoozed-hat] li[data-sidebar-section="snoozed"] [data-testid="sidebar-row-outline"] > div:first-child > .size-4 { transition: none; }
+}
+
+html[data-t3x-working][data-t3x-settled-done] [data-testid="sidebar-settled-shelf-toggle"]:not(.text-primary) {
+  color: var(--t3x-settled-hdr-ink);
+  background: color-mix(in oklab, var(--success, #16a34a) var(--t3x-settled-green-band), transparent);
+  &:hover { background: color-mix(in oklab, var(--success, #16a34a) var(--t3x-settled-green-band-hover), transparent); }
+  & > span[aria-hidden].flex-1 {
+    background: color-mix(in oklab, var(--success, #16a34a) 52%, transparent);
+  }
+}
+html[data-t3x-settled-done] :is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"])[data-sidebar-parent="shelf:settled"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected),
+html[data-t3x-settled-done] li[data-sidebar-section="settled"] [data-testid="sidebar-row-outline"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) {
+  background-image: linear-gradient(var(--t3x-done-wash), var(--t3x-done-wash));
+}
+html[data-t3x-settled-done] :is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"])[data-sidebar-parent="shelf:settled"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected, .shadow-lg, .ring-primary\/70),
+html[data-t3x-settled-done] li[data-sidebar-section="settled"] [data-testid="sidebar-row-outline"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected, .shadow-lg, .ring-primary\/70) {
+  box-shadow: inset 2px 0 0 var(--t3x-done-rail);
+}
+/* Specificity (0,6,2): beats Nightly's (0,4,0) text-secondary-label at rest; yields on hover/focus/highlight/active/selected */
+html[data-t3x-settled-done] :is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"])[data-sidebar-parent="shelf:settled"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) :is(span.min-w-0.flex-1, span[aria-hidden].flex-1, span.text-start.text-sm, span[data-t3x="sfx"]),
+html[data-t3x-settled-done] li[data-sidebar-section="settled"] [data-testid="sidebar-row-outline"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) :is(span.min-w-0.flex-1, span[aria-hidden].flex-1, span.text-start.text-sm, span[data-t3x="sfx"]) {
+  color: color-mix(in oklab, var(--sidebar-muted-foreground, var(--muted-foreground)) 84%, var(--sidebar-foreground, currentColor) 16%);
+  font-weight: 400;
+}
+html[data-t3x-settled-done] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:settled"]:not(.bg-sidebar-row-selected) > div > span:first-child:has(> .size-4) {
+  position: relative;
+  opacity: 1;
+  filter: none;
+  overflow: visible;
+}
+html[data-t3x-settled-done] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:settled"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) > div > span:first-child:has(> .size-4) > .size-4 {
+  opacity: 0;
+}
+html[data-t3x-settled-done] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:settled"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) > div > span:first-child:has(> .size-4)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--t3x-done-ink);
+  -webkit-mask: var(--t3x-check-circle-mask) center / 15px 15px no-repeat;
+  pointer-events: none;
+}
+/* Opaque state-matched backing halo following Nightly's row-surface precedence:
+ * 1. Plain :focus-within -> transparent over var(--sidebar) = bare var(--sidebar)
+ * 2. Inactive :hover / .bg-sidebar-row-hover -> --contrast-sidebar-row-hover over var(--sidebar)
+ * 3. Active [aria-current="page"] (even when hovered or focused) -> --contrast-sidebar-row-active over var(--sidebar) */
+html[data-t3x-settled-done] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:settled"]:is(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"]):not(.bg-sidebar-row-selected) > div > span:first-child:has(> .size-4)::before {
+  content: "";
+  position: absolute;
+  right: -4.5px;
+  bottom: -3.5px;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: linear-gradient(var(--t3x-halo-tint, transparent), var(--t3x-halo-tint, transparent)), var(--sidebar, var(--background));
+  pointer-events: none;
+  z-index: 3;
+}
+html[data-t3x-settled-done] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:settled"]:is(:hover, .bg-sidebar-row-hover):not([aria-current="page"], .bg-sidebar-row-selected) > div > span:first-child:has(> .size-4)::before {
+  --t3x-halo-tint: var(--contrast-sidebar-row-hover, var(--sidebar-row-hover, transparent));
+}
+html[data-t3x-settled-done] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:settled"][aria-current="page"]:not(.bg-sidebar-row-selected) > div > span:first-child:has(> .size-4)::before {
+  --t3x-halo-tint: var(--contrast-sidebar-row-active, var(--sidebar-row-active, transparent));
+}
+html[data-t3x-settled-done] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:settled"]:is(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"]):not(.bg-sidebar-row-selected) > div > span:first-child:has(> .size-4)::after {
+  content: "";
+  position: absolute;
+  right: -3.5px;
+  bottom: -2.5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--t3x-done-ink);
+  -webkit-mask: var(--t3x-check-corner-mask) center / 10px 10px no-repeat;
+  pointer-events: none;
+  z-index: 4;
+}
+html[data-t3x-settled-done] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:settled"]:not(.bg-sidebar-row-selected) > div > span:first-child:empty {
+  position: relative;
+  opacity: 1;
+  filter: none;
+  overflow: visible;
+}
+html[data-t3x-settled-done] [data-testid="sidebar-row-slim"][data-sidebar-parent="shelf:settled"]:not(.bg-sidebar-row-selected) > div > span:first-child:empty::before {
+  content: "";
+  position: absolute;
+  left: -6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 14px;
+  height: 14px;
+  background: var(--t3x-done-ink);
+  -webkit-mask: var(--t3x-check-circle-mask) center / 14px 14px no-repeat;
+  pointer-events: none;
+  z-index: 2;
+}
+html[data-t3x-settled-done] [data-testid="sidebar-row-folder"][data-sidebar-parent="shelf:settled"]:not(.bg-sidebar-row-selected)::before {
+  content: "";
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 15px;
+  height: 15px;
+  background: var(--t3x-done-ink);
+  -webkit-mask: var(--t3x-check-circle-mask) center / 15px 15px no-repeat;
+  pointer-events: none;
+  z-index: 2;
+}
+html[data-t3x-settled-done] li[data-sidebar-section="settled"] [data-testid="sidebar-row-outline"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected) > div:first-child > .size-4 {
+  opacity: 0;
+}
+html[data-t3x-settled-done] li[data-sidebar-section="settled"] [data-testid="sidebar-row-outline"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected)::before {
+  content: "";
+  position: absolute;
+  left: 12px;
+  top: 10.5px;
+  width: 15px;
+  height: 15px;
+  background: var(--t3x-done-ink);
+  -webkit-mask: var(--t3x-check-circle-mask) center / 15px 15px no-repeat;
+  pointer-events: none;
+  z-index: 2;
+}
+html[data-t3x-tight][data-t3x-settled-done] li[data-sidebar-section="settled"] [data-testid="sidebar-row-outline"]:not(:hover, :focus-within, .bg-sidebar-row-hover, [aria-current="page"], .bg-sidebar-row-selected)::before {
+  top: 8.5px;
+}
+
 /* ---------- sidebar polish: compact threads ----------
  * One line per thread: the project icon, the title (2 or 3 lines at most, picked in the panel), then the status.
  * The project name and the branch line are hidden; hovering the project icon shows them in a
@@ -546,7 +953,7 @@ html[data-t3x-working] [data-testid="sidebar-settled-shelf-toggle"].text-primary
 html[data-t3x-compact] li[data-thread-item] { padding-block: 2px; contain-intrinsic-size: auto 40px; }
 html[data-t3x-title-lines="3"] { --t3x-title-lines: 3; } /* "Lines at most: 3" (one-row titles off) */
 html[data-t3x-title-lines="unlimited"] { --t3x-title-lines: none; } /* Wrap the full title, without a line clamp. */
-html[data-t3x-compact] li[data-thread-item] + li[data-thread-item] {
+html[data-t3x-compact] li[data-thread-item] + li[data-thread-item]:not(:has(> [data-testid="sidebar-row-outline"])) {
   --t3x-thread-rule: color-mix(in oklab, var(--sidebar-foreground, currentColor) 22%, transparent);
   background: linear-gradient(var(--t3x-thread-rule), var(--t3x-thread-rule)) no-repeat;
   background-size: 25% 1px;
@@ -573,7 +980,7 @@ html[data-t3x-compact] [data-testid="sidebar-row-card"]:where(:not([data-sidebar
   & > div.relative.z-10 > div:first-child > .size-4 { grid-column: 1; margin-top: .125rem; }
   & > div.relative.z-10 > div:first-child > span.flex-1 { display: none; } /* the project name */
   & > div.relative.z-10 > div:nth-child(2) { grid-column: 2; grid-row: 1; margin-top: 0; }
-  &:where(:not([data-sidebar-row])) > div.relative.z-10 > div:nth-child(2) > span:is([aria-hidden], .min-w-0.flex-1.text-start) {
+  &:where(:not([data-sidebar-row])) > div.relative.z-10 > div:nth-child(2) > span:is([aria-hidden]:not(.inline-flex), .min-w-0.flex-1.text-start) {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: var(--t3x-title-lines, 2);
@@ -709,6 +1116,284 @@ html:not([data-t3x-selecting]) ul[data-t3x-settled-folded] > li:has(> button[dat
   [aria-expanded="true"] > & { transform: rotate(180deg); }
 }
 
+/* ---------- sidebar sections: dynamic auto-fit (Option A) ----------
+ * Dynamically folds overflow rows in long sections (data-t3x-fit-folded) so every section header
+ * and at least its first thread stay in view without scrolling. One owned pill-and-hairline row
+ * sits at each cut ("N more" <-> "Show fewer"), aligned to T3's row inset, with AA contrast across
+ * light, dark and custom themes. Multi-select (data-t3x-selecting) unhides every row immediately. */
+
+html[data-t3x-fit]:not([data-t3x-selecting]) li[data-t3x-fit-folded] { display: none; }
+html[data-t3x-selecting] li[data-t3x^="fit-more-"] { display: none; }
+html[data-t3x-fit]:not([data-t3x-selecting]) ul[data-t3x-fit-shelf~="snoozed"] > li[data-t3x="shelf-more-snoozed"],
+html[data-t3x-fit]:not([data-t3x-selecting]) ul[data-t3x-fit-shelf~="settled"] > li[data-t3x="shelf-more-settled"] { display: none; }
+html[data-t3x-fit]:not([data-t3x-selecting]) ul[data-t3x-fit-hide-settled-more] > li:has(> button[data-sidebar-row="settled:more"]) { display: none; }
+
+.t3x-fit-more { list-style: none; margin: 2px .125rem 1px; }
+.t3x-fit-more-btn {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  width: 100%;
+  height: 1.625rem;
+  padding: 0 var(--sidebar-row-content-inset, .5rem);
+  border: 0;
+  border-radius: var(--control-radius, .375rem);
+  background: transparent;
+  color: color-mix(in oklab, var(--sidebar-foreground, currentColor) 74%, transparent);
+  font: 500 .71875rem/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+  &:hover {
+    background: var(--sidebar-row-hover, color-mix(in oklab, var(--sidebar-foreground, currentColor) 5%, transparent));
+    color: var(--sidebar-foreground, var(--foreground));
+  }
+  &:active { opacity: .86; }
+  &:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: -2px; }
+}
+.t3x-fit-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 8px 3px 6px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--sidebar-foreground, currentColor) 7%, transparent);
+  .t3x-fit-more-btn:hover > & {
+    background: color-mix(in oklab, var(--sidebar-foreground, currentColor) 12%, transparent);
+  }
+}
+.t3x-fit-label {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.t3x-fit-chev {
+  flex: none;
+  width: .625rem;
+  height: .625rem;
+  background: currentColor;
+  opacity: .8;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / .625rem no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / .625rem no-repeat;
+  transition: transform 140ms cubic-bezier(.23, 1, .32, 1);
+  [aria-expanded="true"] > .t3x-fit-pill > & { transform: rotate(180deg); }
+}
+.t3x-fit-rule {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 1px;
+  background: linear-gradient(90deg, color-mix(in oklab, var(--sidebar-foreground, currentColor) 16%, transparent), transparent);
+}
+html[data-t3x-working] .t3x-fit-more-btn[data-t3x-fit-toggle="working"] {
+  color: var(--t3x-work-label);
+  & > .t3x-fit-pill { background: color-mix(in oklab, var(--info, currentColor) 13%, transparent); }
+  &:hover > .t3x-fit-pill { background: color-mix(in oklab, var(--info, currentColor) 20%, transparent); }
+  & > .t3x-fit-rule { background: linear-gradient(90deg, color-mix(in oklab, var(--info, currentColor) 34%, transparent), transparent); }
+}
+html[data-t3x-working] .t3x-fit-more-btn[data-t3x-fit-toggle="snoozed"] {
+  color: var(--t3x-snooze-label);
+  & > .t3x-fit-pill { background: color-mix(in oklab, var(--warning, currentColor) 11%, transparent); }
+  &:hover > .t3x-fit-pill { background: color-mix(in oklab, var(--warning, currentColor) 17%, transparent); }
+  & > .t3x-fit-rule { background: linear-gradient(90deg, color-mix(in oklab, var(--warning, currentColor) 32%, transparent), transparent); }
+}
+
+/* ---------- sidebar sections: result status groups & reorderable section order ----------
+ * Collapsible semantic section headers (Needs input, Don't settle, Read first,
+ * and Other when non-empty) styled like T3's Working & Snoozed headers: tinted band, 2px matching
+ * rule, tabular count, and chevron. Rows stay untinted so Working keeps its unique blue wash.
+ * CSS Flexbox order rearranges sections cleanly without moving T3's React-owned DOM nodes. */
+
+:root {
+  --t3x-rg-needs: #dc2626;
+  --t3x-rg-dont: var(--warning, #d97706);
+  --t3x-rg-read: var(--sidebar-foreground, #27272a);
+  --t3x-rg-other: var(--sidebar-foreground, currentColor);
+  --t3x-rg-band: 13%;
+  --t3x-rg-band-hover: 19%;
+  --t3x-rg-line: 56%;
+}
+html.dark {
+  --t3x-rg-band: 15%;
+  --t3x-rg-band-hover: 21%;
+  --t3x-rg-line: 58%;
+}
+
+ul[data-t3x-rg-list] { display: flex; flex-direction: column; }
+ul[data-t3x-rg-list] > li:is([data-testid="sidebar-working-header"], [data-testid="sidebar-snoozed-header"], [data-testid="sidebar-settled-header"]) { margin-top: 0 !important; }
+html[data-t3x-result-groups]:not([data-t3x-selecting]) li[data-t3x-rg-collapsed] { display: none; }
+html[data-t3x-compact] ul[data-t3x-rg-list] > li[data-thread-item][data-t3x-rg-first] { background-image: none; }
+html[data-t3x-compact]:not([data-t3x-gaps]) ul[data-t3x-rg-list] > li[data-thread-item][data-t3x-rg-mid] {
+  --t3x-thread-rule: color-mix(in oklab, var(--sidebar-foreground, currentColor) 22%, transparent);
+  background: linear-gradient(var(--t3x-thread-rule), var(--t3x-thread-rule)) no-repeat;
+  background-size: 25% 1px;
+  background-position: var(--sidebar-row-content-inset, .5rem) 0;
+}
+
+.t3x-rg-hdr {
+  list-style: none;
+  margin: 0 .125rem;
+  padding-top: 6px;
+}
+.t3x-rg-hdr[data-t3x-rg-sec="needs-input"] { --t3x-rg-c: var(--t3x-rg-needs); --t3x-rg-ink: color-mix(in oklab, var(--t3x-rg-needs) 38%, var(--sidebar-foreground, var(--foreground))); }
+.t3x-rg-hdr[data-t3x-rg-sec="dont-settle"] { --t3x-rg-c: var(--t3x-rg-dont); --t3x-rg-ink: color-mix(in oklab, var(--warning, #b45309) 40%, var(--sidebar-foreground, var(--foreground))); }
+.t3x-rg-hdr[data-t3x-rg-sec="working"] {
+  --t3x-rg-c: var(--info, #2563eb);
+  --t3x-rg-ink: var(--t3x-work-label, color-mix(in oklab, var(--info, #2563eb) 54%, var(--sidebar-foreground, var(--foreground))));
+  --t3x-rg-band: var(--t3x-work-band, 15%);
+  --t3x-rg-band-hover: var(--t3x-work-band-hover, 20%);
+  --t3x-rg-line: 60%;
+}
+html[data-t3x-working] .t3x-rg-hdr[data-t3x-rg-sec="working"] { padding-top: 8px; }
+html[data-t3x-working] .t3x-rg-hdr[data-t3x-rg-sec="working"] > .t3x-rg-btn { font-weight: 650; letter-spacing: .02em; }
+.t3x-rg-hdr[data-t3x-rg-sec="read-first"] { --t3x-rg-c: var(--t3x-rg-read); --t3x-rg-ink: var(--sidebar-foreground, var(--foreground)); --t3x-rg-band: 11%; --t3x-rg-band-hover: 17%; --t3x-rg-line: 46%; }
+.t3x-rg-hdr[data-t3x-rg-sec="other"] { --t3x-rg-c: var(--t3x-rg-other); --t3x-rg-ink: color-mix(in oklab, var(--sidebar-foreground, var(--foreground)) 82%, transparent); --t3x-rg-band: 7.5%; --t3x-rg-band-hover: 11.5%; --t3x-rg-line: 30%; }
+
+.t3x-rg-btn {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  width: 100%;
+  height: 2rem;
+  padding: 0 .5rem;
+  border: 0;
+  border-radius: var(--control-radius, .375rem);
+  background: color-mix(in oklab, var(--t3x-rg-c) var(--t3x-rg-band), transparent);
+  color: var(--t3x-rg-ink);
+  font: 600 .75rem/1 var(--font-sans);
+  letter-spacing: .015em;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease-out;
+  &:hover { background: color-mix(in oklab, var(--t3x-rg-c) var(--t3x-rg-band-hover), transparent); }
+  &:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: -2px; }
+}
+.t3x-rg-label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t3x-rg-rule {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: color-mix(in oklab, var(--t3x-rg-c) var(--t3x-rg-line), transparent);
+}
+.t3x-rg-count { flex: none; font-weight: 500; font-variant-numeric: tabular-nums; }
+.t3x-rg-chev {
+  flex: none;
+  width: .75rem;
+  height: .75rem;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / .75rem no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / .75rem no-repeat;
+  transition: transform 140ms cubic-bezier(.23, 1, .32, 1);
+  [aria-expanded="false"] > & { transform: rotate(-90deg); }
+}
+
+.t3x-fit-more-btn[data-t3x-fit-toggle="needs-input"] {
+  color: color-mix(in oklab, #dc2626 36%, var(--sidebar-foreground, var(--foreground)));
+  & > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-needs) 13%, transparent); }
+  &:hover > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-needs) 20%, transparent); }
+  & > .t3x-fit-rule { background: linear-gradient(90deg, color-mix(in oklab, var(--t3x-rg-needs) 34%, transparent), transparent); }
+}
+.t3x-fit-more-btn[data-t3x-fit-toggle="dont-settle"] {
+  color: color-mix(in oklab, var(--warning, #b45309) 34%, var(--sidebar-foreground, var(--foreground)));
+  & > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-dont) 13%, transparent); }
+  &:hover > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-dont) 20%, transparent); }
+  & > .t3x-fit-rule { background: linear-gradient(90deg, color-mix(in oklab, var(--t3x-rg-dont) 34%, transparent), transparent); }
+}
+.t3x-fit-more-btn[data-t3x-fit-toggle="read-first"] {
+  color: color-mix(in oklab, #059669 34%, var(--sidebar-foreground, var(--foreground)));
+  & > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-read) 13%, transparent); }
+  &:hover > .t3x-fit-pill { background: color-mix(in oklab, var(--t3x-rg-read) 20%, transparent); }
+  & > .t3x-fit-rule { background: linear-gradient(90deg, color-mix(in oklab, var(--t3x-rg-read) 34%, transparent), transparent); }
+}
+
+/* Section order drag/button control inside ✦ Add-ons -> Settings -> Sidebar */
+.t3x-so-box {
+  margin: 8px 0 10px 38px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--foreground) 2.5%, transparent);
+}
+.t3x-so-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.t3x-so-head .t3x-set-label { font-size: 12px; font-weight: 600; }
+.t3x-so-reset {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: 500 11px/1 var(--font-sans);
+  padding: 3px 7px;
+  cursor: pointer;
+  &:hover:not(:disabled) { color: var(--foreground); background: color-mix(in oklab, var(--foreground) 6%, transparent); }
+  &:disabled { opacity: .38; cursor: default; }
+}
+.t3x-so-note { margin: 0 0 7px !important; font-size: 11px; }
+.t3x-so-list { display: flex; flex-direction: column; gap: 4px; }
+.t3x-so-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--foreground) 2%, transparent);
+  cursor: grab;
+  user-select: none;
+  &:hover { background: color-mix(in oklab, var(--foreground) 5%, transparent); }
+}
+.t3x-so-item.t3x-so-dragging { opacity: .45; }
+.t3x-so-item.t3x-so-over { border-color: var(--primary, var(--ring)); }
+.t3x-so-grip { color: var(--muted-foreground); font-size: 12px; line-height: 1; letter-spacing: -1px; flex: none; }
+.t3x-so-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--muted-foreground); }
+.t3x-so-dot[data-sec-dot="needs-input"] { background: var(--t3x-rg-needs); }
+.t3x-so-dot[data-sec-dot="dont-settle"] { background: var(--t3x-rg-dont); }
+.t3x-so-dot[data-sec-dot="working"] { background: var(--info, #3b82f6); }
+.t3x-so-dot[data-sec-dot="read-first"] { background: var(--t3x-rg-read); }
+.t3x-so-dot[data-sec-dot="other"] { background: var(--muted-foreground); }
+.t3x-so-dot[data-sec-dot="snoozed"] { background: var(--warning, #f59e0b); }
+.t3x-so-dot[data-sec-dot="settled"] { background: var(--muted-foreground); }
+html[data-t3x-settled-done] .t3x-so-dot[data-sec-dot="settled"] { background: var(--success, #16a34a); }
+.t3x-so-name { flex: 1; min-width: 0; font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t3x-so-tag {
+  flex: none;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 99px;
+  color: var(--muted-foreground);
+  background: color-mix(in oklab, var(--foreground) 7%, transparent);
+}
+.t3x-so-btns { display: inline-flex; gap: 3px; flex: none; }
+.t3x-so-mv {
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--foreground);
+  font: 500 11px/1 var(--font-sans);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  &:hover:not(:disabled) { background: color-mix(in oklab, var(--foreground) 8%, transparent); }
+  &:disabled { opacity: .3; cursor: default; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .t3x-fit-more-btn, .t3x-fit-pill, .t3x-fit-chev, .t3x-rg-btn, .t3x-rg-chev { transition: none; }
+}
+
 /* ---------- gaps by time ----------
  * No lines between rows; extras.js marks a row last active 25+ min after the one above it, and
  * it gets a small gap. Row heights and T3's nodes are unchanged; only a top margin. */
@@ -824,7 +1509,8 @@ html[data-t3x-fc][data-t3x-ft-composer] [data-testid="composer-editor"] { font-f
  * into protected children. Native CSS nesting is supported by T3's Chromium. :where keeps the
  * selectors below Heading/Body overrides; code restoration follows sans (even links in code). */
 :is(
-  html[data-t3x-fm][data-t3x-ft-replies] :where([data-message-role="assistant"] .chat-markdown) :is(p, li):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) *):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + p:has(> sub:only-child)):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + p:has(> sub:only-child)):not(blockquote *):not([data-timeline-row-kind="proposed-plan"] *):not([data-t3x-slot="reasoning"] *):not([data-t3x-slot="questions"] *):not(.t3x-question-prose *):not(.chat-markdown-table-container *)
+  html[data-t3x-fm][data-t3x-ft-replies][data-t3x-footer-managed] :where([data-message-role="assistant"] .chat-markdown) :is(p, li):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) *):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) *):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) *):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + p[data-t3x-footer-sub]:has(> sub)):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + p[data-t3x-footer-sub]:has(> sub)):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + p[data-t3x-footer-sub]:has(> sub)):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + p[data-t3x-footer-sub]:has(> sub)):not(blockquote *):not([data-timeline-row-kind="proposed-plan"] *):not([data-t3x-slot="reasoning"] *):not([data-t3x-slot="questions"] *):not(.t3x-question-prose *):not(.chat-markdown-table-container *),
+  html[data-t3x-fm][data-t3x-ft-replies]:not([data-t3x-footer-managed]) :where([data-message-role="assistant"] .chat-markdown) :is(p, li):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) *):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + p:has(> sub:only-child)):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + p:has(> sub:only-child)):not(blockquote *):not([data-timeline-row-kind="proposed-plan"] *):not([data-t3x-slot="reasoning"] *):not([data-t3x-slot="questions"] *):not(.t3x-question-prose *):not(.chat-markdown-table-container *)
 ):not(:where(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], [data-tool-group-scroll], [data-timeline-row-kind="work"], [data-v2-item-type], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview, :is(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], [data-tool-group-scroll], [data-timeline-row-kind="work"], [data-v2-item-type], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview) *)) {
   font-family: "T3X Main", var(--t3x-base-fm, var(--font-sans));
   & :where(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-testid^="thread-title-"], [aria-label="Thread title"], [data-tool-group-scroll], [data-timeline-row-kind="work"], [data-v2-item-type], .chat-markdown-shiki, .font-mono, .t3x-font-preview, :is(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-testid^="thread-title-"], [aria-label="Thread title"], [data-tool-group-scroll], [data-timeline-row-kind="work"], [data-v2-item-type], .chat-markdown-shiki, .font-mono, .t3x-font-preview) *) { font-family: var(--font-sans); }
@@ -880,7 +1566,8 @@ html[data-t3x-fv] [data-t3x-diagram="1"] { --pele-font: "T3X Viz", var(--font-sa
 html[data-t3x-fc][data-t3x-ft-composer] [data-testid="composer-editor"] :is(code, pre, kbd, :is(code, pre, kbd) *) { font-family: var(--font-mono, ui-monospace, monospace); }
 html[data-t3x-fq][data-t3x-ft-quotes] .chat-markdown blockquote :is(p, li, h1, h2, h3, h4, h5, h6):not(:where(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], [data-tool-group-scroll], [data-timeline-row-kind="work"], [data-v2-item-type], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview, :is(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], [data-tool-group-scroll], [data-timeline-row-kind="work"], [data-v2-item-type], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview) *)) { font-family: "T3X Quotes", var(--t3x-base-fq, var(--font-sans)); }
 html[data-t3x-fh][data-t3x-ft-projects] [data-testid="sidebar-row-card"] > div.relative > div:first-child > span.truncate { font-family: "T3X Heading", var(--t3x-base-fh, var(--font-sans)); }
-html[data-t3x-fh][data-t3x-ft-headings] [data-message-role="assistant"] .chat-markdown :is(h1, h2, h3, h4, h5, h6):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) *):not(blockquote *):not([data-timeline-row-kind="proposed-plan"] *):not([data-t3x-slot="reasoning"] *):not([data-t3x-slot="questions"] *):not(.t3x-question-prose *):not(.chat-markdown-table-container *):not(:where(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], [data-tool-group-scroll], [data-timeline-row-kind="work"], [data-v2-item-type], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview, :is(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], [data-tool-group-scroll], [data-timeline-row-kind="work"], [data-v2-item-type], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview) *)) { font-family: "T3X Heading", var(--t3x-base-fh, var(--font-sans)); }
+html[data-t3x-fh][data-t3x-ft-headings][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown :is(h1, h2, h3, h4, h5, h6):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) *):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) *):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) *):not(blockquote *):not([data-timeline-row-kind="proposed-plan"] *):not([data-t3x-slot="reasoning"] *):not([data-t3x-slot="questions"] *):not(.t3x-question-prose *):not(.chat-markdown-table-container *):not(:where(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], [data-tool-group-scroll], [data-timeline-row-kind="work"], [data-v2-item-type], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview, :is(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], [data-tool-group-scroll], [data-timeline-row-kind="work"], [data-v2-item-type], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview) *)),
+html[data-t3x-fh][data-t3x-ft-headings]:not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown :is(h1, h2, h3, h4, h5, h6):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) *):not(blockquote *):not([data-timeline-row-kind="proposed-plan"] *):not([data-t3x-slot="reasoning"] *):not([data-t3x-slot="questions"] *):not(.t3x-question-prose *):not(.chat-markdown-table-container *):not(:where(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], [data-tool-group-scroll], [data-timeline-row-kind="work"], [data-v2-item-type], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview, :is(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], [data-tool-group-scroll], [data-timeline-row-kind="work"], [data-v2-item-type], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview) *)) { font-family: "T3X Heading", var(--t3x-base-fh, var(--font-sans)); }
 html[data-t3x-fh][data-t3x-ft-pills] :is(.t3x-chain, .t3x-ho-label, .t3x-lab-name, .t3x-meter-text) { font-family: "T3X Heading", var(--t3x-base-fh, var(--font-sans)); }
 /* Never handwritten: code and controls. Links, tables and paths stay restored only while that role is off. */
 html:is([data-t3x-fh], [data-t3x-fb], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq], [data-t3x-fi], [data-t3x-fp], [data-t3x-fquestions], [data-t3x-fr], [data-t3x-fprompts], [data-t3x-ffooter], [data-t3x-ftables], [data-t3x-flinks], [data-t3x-fpaths], [data-t3x-fthreadtitles], [data-t3x-ftooltips], [data-t3x-fusage], [data-t3x-fsidebar]) [data-testid="composer-editor"] :is(code, pre, kbd, [contenteditable="false"]),
@@ -1076,6 +1763,446 @@ li[data-thread-item]:has(> [data-t3x="burn"]) { position: relative; }
 .t3x-burn-hdr[data-t3x-burn="blazing"] { --t3x-heat: #ef4444; }
 @media (prefers-reduced-motion: reduce) { .t3x-burn-strip { animation: none !important; } }
 
+/* ---------- D1 zero-extra-row status indicators (Needs you + reading status rail & quiet glyph) ----------
+ * Adds +0px height to every row (cards, slim, folders, and 6145 thread-group outline rows).
+ * - Right-edge 3px color rail (::after on li[data-thread-item]) keeps [data-sidebar-row]::before
+ *   free for snoozed Santa hats / settled checkmarks and ::after free for the left selected-thread marker.
+ * - 3 semantic color families: Red = Needs you (count), Amber = Don't settle (pause),
+ *   An open book marks Read first.
+ * - Hovering the glyph opens an interactive tooltip card with reason + 1-click Done / Keep button. */
+:root {
+  --t3x-needs-bg: #b91c1c;
+  --t3x-needs-ink: #fff;
+  --t3x-st-needs-rail: #dc2626;
+  --t3x-st-hold-rail: var(--warning, #d97706);
+  --t3x-st-work-rail: var(--info, #3b82f6);
+  --t3x-st-read-rail: color-mix(in oklab, var(--sidebar-foreground, #27272a) 88%, transparent);
+}
+:root.dark {
+  --t3x-needs-bg: #dc2626;
+  --t3x-needs-ink: #fff;
+  --t3x-st-needs-rail: #ef4444;
+  --t3x-st-read-rail: color-mix(in oklab, var(--sidebar-foreground, #f4f4f5) 88%, transparent);
+}
+li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle]) { position: relative; }
+li[data-thread-item][data-t3x-needs] { --t3x-st-rail: var(--t3x-st-needs-rail); }
+li[data-thread-item][data-t3x-settle="needs"] { --t3x-st-rail: var(--t3x-st-needs-rail); }
+li[data-thread-item][data-t3x-settle="hold"] { --t3x-st-rail: var(--t3x-st-hold-rail); }
+li[data-thread-item][data-t3x-settle="working"] { --t3x-st-rail: var(--t3x-st-work-rail); }
+li[data-thread-item][data-t3x-settle="read"] { --t3x-st-rail: var(--t3x-st-read-rail); }
+
+li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle]) > :is([data-sidebar-row], [data-testid^="sidebar-row-"], [data-testid^="thread-row-"]) {
+  position: relative;
+}
+li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle]) > :is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-folder"], [data-testid="sidebar-row-outline"], [data-testid^="thread-row-"]) {
+  padding-right: 12px;
+}
+li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle]) > [data-testid="sidebar-row-card"] > div.relative.z-10 {
+  padding-right: calc(var(--sidebar-row-content-inset, 10px) + 3px);
+}
+li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle])::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 5px;
+  bottom: 5px;
+  width: 3px;
+  border-radius: 2px 0 0 2px;
+  background: var(--t3x-st-rail);
+  pointer-events: none;
+  z-index: 20;
+}
+/* Reserve a pocket on the left side of T3's right-hand timestamp/actions slot so titles truncate cleanly before the glyph */
+li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle]):not([data-t3x-settle-rail-only]) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+  padding-left: 20px;
+}
+/* Hide T3's per-row hover Snooze button (Snooze remains available via right-click & group headers)
+ * and make T3's hover Settle button icon-only (matching T3's own outline rows) so our stationary
+ * Read/Settle icons sit snug beside timestamps in one clean vertical column near the right edge. */
+li[data-thread-item] button[aria-label="Snooze thread"] { display: none !important; }
+li[data-thread-item] button[aria-label="Settle thread"]:has(> svg) {
+  font-size: 0 !important;
+  line-height: 0 !important;
+  gap: 0 !important;
+  padding-left: 5px !important;
+  padding-right: 5px !important;
+}
+
+/* Stationary 22px action button on Read first rows: fixed right pocket so titles never collide and the button never slides on hover */
+li[data-thread-item][data-t3x-settle="read"]:not([data-t3x-settle-rail-only]) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+  padding-left: 26px;
+  min-width: var(--t3x-st-slot-min, 0px);
+}
+li[data-thread-item][data-t3x-settle-rail-only] > [data-t3x="settle-lane"] {
+  display: none;
+}
+
+[data-t3x="needs"] {
+  position: absolute;
+  right: var(--t3x-needs-r, 12px);
+  top: var(--t3x-needs-top, 50%);
+  transform: translateY(-50%);
+  z-index: 26;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 4px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--t3x-needs-bg);
+  color: var(--t3x-needs-ink);
+  font: 700 10px/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: auto;
+  cursor: pointer;
+  transition: right 110ms ease-out;
+}
+li[data-thread-item][data-t3x-needs]:is(:hover, :focus-within) > [data-t3x="needs"] {
+  right: var(--t3x-needs-hover-r, var(--t3x-needs-r, 12px));
+}
+
+/* Hidden-thread header pill: inline after the label when it fits; 2-line inside the same button when cut. */
+[data-t3x="needs-hdr"] {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: 999px;
+  box-sizing: border-box;
+  background: var(--t3x-needs-bg);
+  color: var(--t3x-needs-ink);
+  font: 600 10.5px/16px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+[data-t3x-needs-hdr] > * { order: 2; }
+[data-t3x-needs-hdr] > :first-child { order: 0; }
+[data-t3x-needs-hdr] > [data-t3x="needs-hdr"] { order: 1; }
+[data-t3x-needs-hdr] > span[aria-hidden="true"].flex-1 { min-width: 0 !important; }
+/* T3 Nightly project folder & thread group headers: icon/chevron (:nth-child(1)) + label (:nth-child(2)) stay before the pill */
+[data-t3x-needs-hdr]:is([data-sidebar-row^="folder:"], [data-sidebar-row^="group:"]):not([data-sidebar-row$=":more"]) > :nth-child(1),
+[data-t3x-needs-hdr]:is([data-sidebar-row^="folder:"], [data-sidebar-row^="group:"]):not([data-sidebar-row$=":more"]) > :nth-child(2) { order: 0; }
+[data-t3x-needs-hdr]:is([data-sidebar-row^="folder:"], [data-sidebar-row^="group:"]):not([data-sidebar-row$=":more"]) > :nth-child(2) { flex: 0 1 auto; }
+[data-t3x-needs-hdr]:is([data-sidebar-row^="folder:"], [data-sidebar-row^="group:"]):not([data-sidebar-row$=":more"]) > [data-t3x="needs-hdr"] { order: 1; margin-right: auto; }
+/* T3 settled:more and folder:*:more: icon + raw text node stay before the pill */
+[data-t3x-needs-hdr]:is([data-sidebar-row="settled:more"], [data-sidebar-row$=":more"]) > * { order: 0; }
+[data-t3x-needs-hdr]:is([data-sidebar-row="settled:more"], [data-sidebar-row$=":more"]) > [data-t3x="needs-hdr"] { order: 1; }
+li:has(> [data-t3x-needs-hdr][data-t3x-needs-2line]) { height: auto !important; min-height: 2rem; }
+[data-t3x-needs-hdr][data-t3x-needs-2line] {
+  flex-wrap: wrap;
+  height: auto !important;
+  min-height: 2rem;
+  padding-top: 7px !important;
+  padding-bottom: 7px !important;
+  row-gap: 5px;
+}
+[data-t3x-needs-hdr][data-t3x-needs-2line]::after { content: ""; order: 9; flex-basis: 100%; height: 0; }
+[data-t3x-needs-hdr][data-t3x-needs-2line] > [data-t3x="needs-hdr"] { order: 10; }
+[data-t3x-needs-hdr][data-t3x-needs-2line] > :first-child { flex: 1000 1 0%; max-width: max-content; }
+[data-t3x-needs-hdr][data-t3x-needs-2line]:is([data-sidebar-row^="folder:"], [data-sidebar-row^="group:"]):not([data-sidebar-row$=":more"]) > :first-child { flex: 0 0 auto; max-width: none; }
+[data-t3x-needs-hdr][data-t3x-needs-2line]:is([data-sidebar-row^="folder:"], [data-sidebar-row^="group:"]):not([data-sidebar-row$=":more"]) > :nth-child(2) { flex: 1 1 0%; max-width: none; }
+[data-t3x-needs-hdr][data-t3x-needs-2line]:is([data-sidebar-row^="folder:"], [data-sidebar-row^="group:"]):not([data-sidebar-row$=":more"]) > [data-t3x="needs-hdr"] { order: 10; margin-left: 26px; margin-right: 0; }
+[data-t3x-needs-hdr][data-t3x-needs-2line]:is([data-sidebar-row="settled:more"], [data-sidebar-row$=":more"]) > :first-child { flex: 0 0 auto; max-width: none; }
+[data-t3x-needs-hdr][data-t3x-needs-2line]:is([data-sidebar-row="settled:more"], [data-sidebar-row$=":more"]) > [data-t3x="needs-hdr"] { order: 10; margin-left: 26px; }
+
+/* Failure warning pill on a native thread-group header routed to Working when one or more members failed/interrupted */
+[data-t3x="work-fail-hdr"] {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: 999px;
+  box-sizing: border-box;
+  background: #b45309;
+  color: #fff;
+  font: 600 10.5px/16px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+[data-t3x-work-fail-hdr] > * { order: 2; }
+[data-t3x-work-fail-hdr]:is([data-sidebar-row^="group:"]) > :nth-child(1),
+[data-t3x-work-fail-hdr]:is([data-sidebar-row^="group:"]) > :nth-child(2) { order: 0; }
+[data-t3x-work-fail-hdr]:is([data-sidebar-row^="group:"]) > :nth-child(2) { flex: 0 1 auto; }
+[data-t3x-work-fail-hdr]:is([data-sidebar-row^="group:"]) > [data-t3x="work-fail-hdr"] { order: 1; margin-right: auto; }
+li:has(> [data-t3x-work-fail-hdr][data-t3x-work-fail-2line]) { height: auto !important; min-height: 2rem; }
+[data-t3x-work-fail-hdr][data-t3x-work-fail-2line] {
+  flex-wrap: wrap;
+  height: auto !important;
+  min-height: 2rem;
+  padding-top: 7px !important;
+  padding-bottom: 7px !important;
+  row-gap: 5px;
+}
+[data-t3x-work-fail-hdr][data-t3x-work-fail-2line]::after { content: ""; order: 9; flex-basis: 100%; height: 0; }
+[data-t3x-work-fail-hdr][data-t3x-work-fail-2line]:is([data-sidebar-row^="group:"]) > :first-child { flex: 0 0 auto; max-width: none; }
+[data-t3x-work-fail-hdr][data-t3x-work-fail-2line]:is([data-sidebar-row^="group:"]) > :nth-child(2) { flex: 1 1 0%; max-width: none; }
+[data-t3x-work-fail-hdr][data-t3x-work-fail-2line]:is([data-sidebar-row^="group:"]) > [data-t3x="work-fail-hdr"] { order: 10; margin-left: 26px; margin-right: 0; }
+
+/* Hover / :focus-visible tooltip card (interactive for 1-click Done / Keep actions) */
+.t3x-needs-tip {
+  position: fixed;
+  z-index: 9999;
+  max-width: 300px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--popover, #1f1f1f);
+  color: var(--popover-foreground, #eee);
+  border: 1px solid var(--border, #333);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .35);
+  font: 12px/1.45 var(--font-sans);
+  pointer-events: none;
+}
+.t3x-needs-tip.t3x-tip-interactive {
+  pointer-events: auto;
+}
+.t3x-needs-tip-ttl {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--t3x-needs-bg);
+  color: var(--t3x-needs-ink);
+  font: 600 10.5px/16px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 4px;
+}
+.t3x-needs-tip-row { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t3x-needs-tip-more { color: var(--muted-foreground, #999); margin-top: 2px; }
+
+/* Quiet right-side status glyph (D1) — zero extra row height */
+[data-t3x="settle-lane"] {
+  position: absolute;
+  right: var(--t3x-settle-r, 12px);
+  top: var(--t3x-settle-top, 50%);
+  transform: translateY(-50%);
+  z-index: 26;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  transition: right 110ms ease-out;
+}
+li[data-thread-item][data-t3x-settle]:is(:hover, :focus-within) > [data-t3x="settle-lane"] {
+  right: var(--t3x-settle-hover-r, var(--t3x-settle-r, 12px));
+}
+li[data-thread-item][data-t3x-settle="read"] > [data-t3x="settle-lane"] {
+  height: 22px;
+  transition: none;
+}
+.t3x-st-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  box-sizing: border-box;
+  background: transparent;
+  font: 700 10px/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.t3x-st-pill svg { width: 12px; height: 12px; flex: none; }
+.t3x-st-pill:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 1px; }
+button.t3x-st-pill.t3x-st-read {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in oklab, var(--sidebar-foreground, #27272a) 22%, transparent);
+  background: var(--sidebar-foreground, #27272a);
+  color: var(--sidebar, #ffffff);
+}
+button.t3x-st-pill.t3x-st-read svg { width: 13px; height: 13px; }
+button.t3x-st-pill.t3x-st-read .t3x-ic-check { display: none; }
+button.t3x-st-pill.t3x-st-read:is(:hover, :focus-visible) {
+  background: color-mix(in oklab, var(--success, #15803d) 65%, #042814);
+  color: #f0fff6;
+  border-color: transparent;
+}
+button.t3x-st-pill.t3x-st-read:is(:hover, :focus-visible) .t3x-ic-book { display: none; }
+button.t3x-st-pill.t3x-st-read:is(:hover, :focus-visible) .t3x-ic-check { display: block; }
+.t3x-st-needs {
+  width: auto;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 4px;
+  background: var(--t3x-needs-bg);
+  color: var(--t3x-needs-ink);
+  border: 0;
+}
+.t3x-st-read {
+  color: var(--sidebar-foreground, var(--foreground));
+}
+.t3x-st-hold {
+  color: color-mix(in oklab, var(--warning, #b45309) 46%, var(--sidebar-foreground, var(--foreground)));
+}
+.t3x-st-working {
+  color: color-mix(in oklab, var(--info, #2563eb) 52%, var(--sidebar-foreground, var(--foreground)));
+}
+.t3x-read-toast {
+  position: fixed;
+  z-index: 9998;
+  bottom: 10px;
+  left: 8px;
+  width: 264px;
+  max-width: calc(100vw - 16px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--sidebar-foreground, #1f1308);
+  color: var(--sidebar, #fff2e2);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .32);
+  font: 600 11.5px/1.3 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+.t3x-read-toast[data-t3x-toast-err="1"] {
+  background: var(--destructive, #991b1b);
+  color: var(--destructive-foreground, #fff4f4);
+}
+.t3x-read-toast-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Soft tinted pill inside the floating tooltip card */
+.t3x-needs-tip .t3x-st-pill {
+  width: auto;
+  height: 18px;
+  padding: 0 7px;
+  gap: 4px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: default;
+}
+.t3x-needs-tip .t3x-st-pill svg { width: 10.5px; height: 10.5px; }
+.t3x-needs-tip .t3x-st-read {
+  background: color-mix(in oklab, var(--popover-foreground, var(--foreground)) 12%, var(--popover, transparent));
+  color: var(--popover-foreground, var(--foreground));
+  border: 1px solid color-mix(in oklab, var(--popover-foreground, var(--foreground)) 28%, transparent);
+}
+.t3x-needs-tip .t3x-st-hold {
+  background: color-mix(in oklab, var(--warning, #d97706) 15%, var(--popover, transparent));
+  color: color-mix(in oklab, var(--warning, #b45309) 46%, var(--popover-foreground, var(--foreground)));
+  border: 1px solid color-mix(in oklab, var(--warning, #d97706) 40%, transparent);
+}
+.t3x-needs-tip .t3x-st-working {
+  background: color-mix(in oklab, var(--info, #3b82f6) 16%, var(--popover, transparent));
+  color: color-mix(in oklab, var(--info, #2563eb) 46%, var(--popover-foreground, var(--foreground)));
+  border: 1px solid color-mix(in oklab, var(--info, #3b82f6) 40%, transparent);
+}
+.t3x-st-tip-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in oklab, var(--popover-foreground, var(--foreground)) 10%, transparent);
+}
+.t3x-st-act {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in oklab, var(--popover-foreground, var(--foreground)) 20%, transparent);
+  background: color-mix(in oklab, var(--popover-foreground, var(--foreground)) 9%, transparent);
+  color: var(--popover-foreground, var(--foreground));
+  font: 600 10.5px/1 var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 110ms ease-out;
+}
+.t3x-st-act:hover {
+  background: color-mix(in oklab, var(--popover-foreground, var(--foreground)) 16%, transparent);
+}
+.t3x-st-act:active { opacity: .82; }
+.t3x-st-act:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) {
+  [data-t3x="needs"], [data-t3x="settle-lane"], [data-t3x="last-msg"], .t3x-st-act { transition: none; }
+}
+
+/* ---------- sidebar polish: last-message timestamp on all threads ----------
+ * Shows short relative age (now, 14m, 2h, 3d) on every sidebar row: cards, thread-group outline
+ * rows, folder rows, slim rows, unread Done rows (replacing Done), Working/Waiting/Snoozed rows
+ * (alongside status/wake time), and Settled rows (replacing settledAt). Zero extra row height;
+ * pure overlay + right-slot padding pocket so T3's React DOM stays untouched. */
+html[data-t3x-last-msg] li[data-thread-item][data-t3x-lm] { position: relative; }
+
+html[data-t3x-last-msg] li[data-thread-item][data-t3x-lm="replace"] :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) > span:first-child {
+  display: none !important;
+}
+
+html[data-t3x-last-msg] li[data-thread-item]:is([data-t3x-lm="replace"], [data-t3x-lm="after"]) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+  padding-right: var(--t3x-lm-pad, 0px);
+}
+html[data-t3x-last-msg] li[data-thread-item][data-t3x-lm="before"] :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+  padding-left: var(--t3x-lm-pad, 0px);
+}
+html[data-t3x-last-msg] li[data-thread-item]:is([data-t3x-lm="replace"], [data-t3x-lm="after"]):is(:hover, .bg-sidebar-row-hover, :has(> .bg-sidebar-row-hover), :has(:is([class*="group/sidebar-status-slot"], span.relative.ml-auto) :is(:focus-visible, [aria-expanded="true"]))) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+  padding-right: 0;
+}
+html[data-t3x-last-msg] li[data-thread-item][data-t3x-lm="before"]:is(:hover, .bg-sidebar-row-hover, :has(> .bg-sidebar-row-hover), :has(:is([class*="group/sidebar-status-slot"], span.relative.ml-auto) :is(:focus-visible, [aria-expanded="true"]))) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+  padding-left: 0;
+}
+
+[data-t3x="last-msg"] {
+  position: absolute;
+  right: var(--t3x-lm-r, 12px);
+  top: var(--t3x-lm-top, 50%);
+  transform: translateY(-50%);
+  z-index: 22;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font: 400 .75rem/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  color: var(--sidebar-muted-foreground, var(--muted-foreground, currentColor));
+  opacity: .88;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: opacity 110ms ease-out;
+}
+.t3x-lm-sep { opacity: .5; }
+html[data-t3x-last-msg] li[data-thread-item][data-t3x-lm]:is(
+  :hover,
+  .bg-sidebar-row-hover,
+  :has(> .bg-sidebar-row-hover),
+  :has(:is([class*="group/sidebar-status-slot"], span.relative.ml-auto) :is(:focus-visible, [aria-expanded="true"])),
+  :has([data-jump-hint]),
+  :has([class*="group/sidebar-status-slot"].hidden, span.relative.ml-auto.hidden)
+) > [data-t3x="last-msg"] {
+  opacity: 0;
+}
+.t3x-lm-tip-when {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted-foreground, #999);
+  font-variant-numeric: tabular-nums;
+}
+.t3x-st-tip-guard {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font: 600 10px/1.3 var(--font-sans);
+  vertical-align: middle;
+}
+.t3x-st-tip-lock {
+  background: color-mix(in oklab, #dc2626 15%, transparent);
+  color: color-mix(in oklab, #ef4444 72%, var(--popover-foreground, currentColor));
+}
+
 /* Action words (<ins>) underline in the browser by default. Quiet them in the reply, then
  * the footer card below puts the line back on one layer: the verb in an open item. */
 .chat-markdown ins { text-decoration: none; }
@@ -1083,7 +2210,8 @@ li[data-thread-item]:has(> [data-t3x="burn"]) { position: relative; }
 
 /* ---------- font role leaves ---------- */
 /* tables */
-html[data-t3x-ftables] [data-message-role="assistant"] .chat-markdown .chat-markdown-table-container:not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child)):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) .chat-markdown-table-container) :is(th, td) {
+html[data-t3x-ftables][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown .chat-markdown-table-container:not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child)):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) .chat-markdown-table-container):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) .chat-markdown-table-container):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) .chat-markdown-table-container) :is(th, td),
+html[data-t3x-ftables]:not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown .chat-markdown-table-container:not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child)):not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) .chat-markdown-table-container) :is(th, td) {
   font-family: "T3X Tables", var(--t3x-base-ftables, var(--font-sans));
 }
 html[data-t3x-ftables]:not([data-t3x-flinks]) [data-message-role="assistant"] .chat-markdown .chat-markdown-table-container :is(th, td) a,
@@ -1095,36 +2223,91 @@ html[data-t3x-ftables] [data-message-role="assistant"] .chat-markdown .chat-mark
   font-family: var(--font-mono, ui-monospace, monospace);
 }
 /* footer */
-html[data-t3x-ffooter] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) :is(th, td),
-html[data-t3x-ffooter] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) [data-markdown-details] :is(p, li, td, th),
-html[data-t3x-ffooter] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + sub,
-html[data-t3x-ffooter] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + p > sub:only-child,
-html[data-t3x-ffooter] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + sub,
-html[data-t3x-ffooter] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + p > sub:only-child { font-family: "T3X Footer", var(--t3x-base-ffooter, var(--font-sans)); }
+html[data-t3x-ffooter] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) :is(th, td):not(:where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki) *)),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6):not(:where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki) *)),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6):not(:where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki) *)),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6):not(:where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki) *)),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + sub[data-t3x-footer-sub]:not(:where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki) *)),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + p[data-t3x-footer-sub] > sub:not(:where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki) *)),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + sub[data-t3x-footer-sub]:not(:where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki) *)),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + p[data-t3x-footer-sub] > sub:not(:where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki) *)),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + sub[data-t3x-footer-sub]:not(:where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki) *)),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + p[data-t3x-footer-sub] > sub:not(:where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki) *)),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + sub[data-t3x-footer-sub]:not(:where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki) *)),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + p[data-t3x-footer-sub] > sub:not(:where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki) *)),
+html[data-t3x-ffooter]:not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6):not(:where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki) *)),
+html[data-t3x-ffooter]:not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + sub:not(:where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki) *)),
+html[data-t3x-ffooter]:not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + p > sub:only-child:not(:where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki) *)),
+html[data-t3x-ffooter]:not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + sub:not(:where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki) *)),
+html[data-t3x-ffooter]:not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + p > sub:only-child:not(:where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], a, .chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], code, pre, kbd, .font-mono, .chat-markdown-shiki) *)) { font-family: "T3X Footer", var(--t3x-base-ffooter, var(--font-sans)); }
 html[data-t3x-ffooter] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) :is(th, td) :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
-html[data-t3x-ffooter] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) [data-markdown-details] :is(p, li, td, th) :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
-html[data-t3x-ffooter] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + sub :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
-html[data-t3x-ffooter] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + p > sub:only-child :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
-html[data-t3x-ffooter] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + sub :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
-html[data-t3x-ffooter] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + p > sub:only-child :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *) { font-family: var(--font-sans); }
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6) :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6) :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6) :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + sub[data-t3x-footer-sub] :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + p[data-t3x-footer-sub] > sub :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + sub[data-t3x-footer-sub] :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + p[data-t3x-footer-sub] > sub :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + sub[data-t3x-footer-sub] :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + p[data-t3x-footer-sub] > sub :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + sub[data-t3x-footer-sub] :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
+html[data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + p[data-t3x-footer-sub] > sub :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
+html[data-t3x-ffooter]:not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6) :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
+html[data-t3x-ffooter]:not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + sub :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
+html[data-t3x-ffooter]:not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + p > sub:only-child :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
+html[data-t3x-ffooter]:not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + sub :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *),
+html[data-t3x-ffooter]:not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + p > sub:only-child :where(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], :is(button, input, textarea, select, option, summary, svg, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable]) *) { font-family: var(--font-sans); }
 html[data-t3x-ffooter]:not([data-t3x-flinks]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) :is(th, td) :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
-html[data-t3x-ffooter]:not([data-t3x-flinks]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) [data-markdown-details] :is(p, li, td, th) :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
-html[data-t3x-ffooter]:not([data-t3x-flinks]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + sub :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
-html[data-t3x-ffooter]:not([data-t3x-flinks]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + p > sub:only-child :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
-html[data-t3x-ffooter]:not([data-t3x-flinks]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + sub :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
-html[data-t3x-ffooter]:not([data-t3x-flinks]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + p > sub:only-child :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *) { font-family: var(--font-sans); }
+html[data-t3x-ffooter]:not([data-t3x-flinks])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6) :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
+html[data-t3x-ffooter]:not([data-t3x-flinks])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6) :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
+html[data-t3x-ffooter]:not([data-t3x-flinks])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6) :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
+html[data-t3x-ffooter]:not([data-t3x-flinks])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + sub[data-t3x-footer-sub] :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
+html[data-t3x-ffooter]:not([data-t3x-flinks])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + p[data-t3x-footer-sub] > sub :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
+html[data-t3x-ffooter]:not([data-t3x-flinks])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + sub[data-t3x-footer-sub] :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
+html[data-t3x-ffooter]:not([data-t3x-flinks])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + p[data-t3x-footer-sub] > sub :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
+html[data-t3x-ffooter]:not([data-t3x-flinks])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + sub[data-t3x-footer-sub] :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
+html[data-t3x-ffooter]:not([data-t3x-flinks])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + p[data-t3x-footer-sub] > sub :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
+html[data-t3x-ffooter]:not([data-t3x-flinks])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + sub[data-t3x-footer-sub] :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
+html[data-t3x-ffooter]:not([data-t3x-flinks])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + p[data-t3x-footer-sub] > sub :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
+html[data-t3x-ffooter]:not([data-t3x-flinks]):not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6) :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
+html[data-t3x-ffooter]:not([data-t3x-flinks]):not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + sub :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
+html[data-t3x-ffooter]:not([data-t3x-flinks]):not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + p > sub:only-child :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
+html[data-t3x-ffooter]:not([data-t3x-flinks]):not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + sub :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *),
+html[data-t3x-ffooter]:not([data-t3x-flinks]):not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + p > sub:only-child :where(a:not(.chat-markdown-file-link):not([data-slot="context-chip"]), :is(a:not(.chat-markdown-file-link):not([data-slot="context-chip"])) *) { font-family: var(--font-sans); }
 html[data-t3x-ffooter]:not([data-t3x-fpaths]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) :is(th, td) :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
-html[data-t3x-ffooter]:not([data-t3x-fpaths]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) [data-markdown-details] :is(p, li, td, th) :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
-html[data-t3x-ffooter]:not([data-t3x-fpaths]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + sub :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
-html[data-t3x-ffooter]:not([data-t3x-fpaths]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + p > sub:only-child :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
-html[data-t3x-ffooter]:not([data-t3x-fpaths]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + sub :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
-html[data-t3x-ffooter]:not([data-t3x-fpaths]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + p > sub:only-child :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *) { font-family: var(--font-sans); }
+html[data-t3x-ffooter]:not([data-t3x-fpaths])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6) :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
+html[data-t3x-ffooter]:not([data-t3x-fpaths])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6) :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
+html[data-t3x-ffooter]:not([data-t3x-fpaths])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6) :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
+html[data-t3x-ffooter]:not([data-t3x-fpaths])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + sub[data-t3x-footer-sub] :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
+html[data-t3x-ffooter]:not([data-t3x-fpaths])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + p[data-t3x-footer-sub] > sub :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
+html[data-t3x-ffooter]:not([data-t3x-fpaths])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + sub[data-t3x-footer-sub] :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
+html[data-t3x-ffooter]:not([data-t3x-fpaths])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + p[data-t3x-footer-sub] > sub :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
+html[data-t3x-ffooter]:not([data-t3x-fpaths])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + sub[data-t3x-footer-sub] :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
+html[data-t3x-ffooter]:not([data-t3x-fpaths])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + p[data-t3x-footer-sub] > sub :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
+html[data-t3x-ffooter]:not([data-t3x-fpaths])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + sub[data-t3x-footer-sub] :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
+html[data-t3x-ffooter]:not([data-t3x-fpaths])[data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + p[data-t3x-footer-sub] > sub :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
+html[data-t3x-ffooter]:not([data-t3x-fpaths]):not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6) :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
+html[data-t3x-ffooter]:not([data-t3x-fpaths]):not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + sub :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
+html[data-t3x-ffooter]:not([data-t3x-fpaths]):not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + p > sub:only-child :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
+html[data-t3x-ffooter]:not([data-t3x-fpaths]):not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + sub :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *),
+html[data-t3x-ffooter]:not([data-t3x-fpaths]):not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + p > sub:only-child :where(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], :is(.chat-markdown-file-link, [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"]) *) { font-family: var(--font-sans); }
 html[data-t3x-ffooter][data-t3x-ffooter] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) :is(th, td) :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
-html[data-t3x-ffooter][data-t3x-ffooter] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) [data-markdown-details] :is(p, li, td, th) :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
-html[data-t3x-ffooter][data-t3x-ffooter] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + sub :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
-html[data-t3x-ffooter][data-t3x-ffooter] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + p > sub:only-child :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
-html[data-t3x-ffooter][data-t3x-ffooter] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + sub :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
-html[data-t3x-ffooter][data-t3x-ffooter] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + p > sub:only-child :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *) { font-family: var(--font-mono, ui-monospace, monospace); }
+html[data-t3x-ffooter][data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6) :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
+html[data-t3x-ffooter][data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6) :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
+html[data-t3x-ffooter][data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6) :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
+html[data-t3x-ffooter][data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + sub[data-t3x-footer-sub] :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
+html[data-t3x-ffooter][data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + p[data-t3x-footer-sub] > sub :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
+html[data-t3x-ffooter][data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + sub[data-t3x-footer-sub] :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
+html[data-t3x-ffooter][data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + p[data-t3x-footer-sub] > sub :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
+html[data-t3x-ffooter][data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + sub[data-t3x-footer-sub] :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
+html[data-t3x-ffooter][data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + p[data-t3x-footer-sub] > sub :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
+html[data-t3x-ffooter][data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + sub[data-t3x-footer-sub] :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
+html[data-t3x-ffooter][data-t3x-ffooter][data-t3x-footer-managed] [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div[data-t3x-footer-made-fold]:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]) + div[data-t3x-footer-team-fold]:has(> [data-markdown-details]) + p[data-t3x-footer-sub] > sub :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
+html[data-t3x-ffooter][data-t3x-ffooter]:not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) [data-markdown-details] :is([data-markdown-details-content], p, li, td, th, h1, h2, h3, h4, h5, h6) :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
+html[data-t3x-ffooter][data-t3x-ffooter]:not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + sub :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
+html[data-t3x-ffooter][data-t3x-ffooter]:not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + p > sub:only-child :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
+html[data-t3x-ffooter][data-t3x-ffooter]:not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + sub :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *),
+html[data-t3x-ffooter][data-t3x-ffooter]:not([data-t3x-footer-managed]) [data-message-role="assistant"] .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has(thead [itemprop~="settle-yes"], thead [itemprop~="settle-no"]):has(thead > tr > th:nth-child(3):last-child) + div:has(> [data-markdown-details]) + p > sub:only-child :where(code, pre, kbd, .font-mono, .chat-markdown-shiki, :is(code, pre, kbd, .font-mono, .chat-markdown-shiki) *) { font-family: var(--font-mono, ui-monospace, monospace); }
 /* links */
 html[data-t3x-flinks] [data-message-role="assistant"] .chat-markdown a:not(.chat-markdown-file-link):not([data-slot="context-chip"]):not([role="button"]):not(code *):not(pre *):not(kbd *):not(.font-mono *):not(.chat-markdown-shiki *) {
   font-family: "T3X Links", var(--t3x-base-flinks, var(--font-sans));
@@ -1135,6 +2318,7 @@ html[data-t3x-fpaths] :is([data-message-role="assistant"] .chat-markdown .chat-m
 }
 /* thread titles */
 /* 4736 drops aria-hidden and thread-title-*; the row hook is stable. */
+html[data-t3x-fthreadtitles] [data-thread-item] [data-sidebar-row] span.text-start.text-sm,
 html[data-t3x-fthreadtitles] [data-thread-item] span.min-w-0.flex-1.text-start,
 html[data-t3x-fthreadtitles] [data-testid="sidebar-row-card"] span[data-testid^="thread-title-"],
 html[data-t3x-fthreadtitles] :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"]) span[aria-hidden].min-w-0.flex-1.text-start,
@@ -1375,7 +2559,7 @@ button.t3x-fs-def { cursor: pointer; }
  * (T3 Nightly dropped its own "chat-lane" container on 7 Nov 2026). Only assistant replies: a user message is a
  * shrink-to-fit bubble, which a size container would collapse. A plain reply has none, so it keeps the wider padding.
  * The footer card and its team list keep their own layout (below). */
-.chat-markdown .chat-markdown-table-container:not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has([itemprop~="settle-yes"], [itemprop~="settle-no"]):has(thead th:nth-child(3)), .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has([itemprop~="settle-yes"], [itemprop~="settle-no"]):has(thead th:nth-child(3)) + div:has(> [data-markdown-details]) *) {
+.chat-markdown .chat-markdown-table-container:not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has([itemprop~="settle-yes"], [itemprop~="settle-no"]):has(thead th:nth-child(3)), .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has([itemprop~="settle-yes"], [itemprop~="settle-no"]):has(thead th:nth-child(3)) + div:not([data-t3x-footer-not-team]):has(> [data-markdown-details]) *) {
   & table { min-width: 0; }
   & :is(th, td) { max-width: none; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: break-word; }
   & :is(th, td) :is(code, a, .chat-markdown-file-link, [data-slot="context-chip"]) { white-space: normal; overflow-wrap: anywhere; }
@@ -1385,7 +2569,7 @@ button.t3x-fs-def { cursor: pointer; }
   container: t3x-lane / inline-size;
 }
 @container t3x-lane (width < 36rem) {
-  .chat-markdown .chat-markdown-table-container:not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has([itemprop~="settle-yes"], [itemprop~="settle-no"]):has(thead th:nth-child(3)), .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has([itemprop~="settle-yes"], [itemprop~="settle-no"]):has(thead th:nth-child(3)) + div:has(> [data-markdown-details]) *) :is(th, td) { padding-inline: .5rem; }
+  .chat-markdown .chat-markdown-table-container:not(.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has([itemprop~="settle-yes"], [itemprop~="settle-no"]):has(thead th:nth-child(3)), .chat-markdown > hr:last-of-type + .chat-markdown-table-container:has([itemprop~="settle-yes"], [itemprop~="settle-no"]):has(thead th:nth-child(3)) + div:not([data-t3x-footer-not-team]):has(> [data-markdown-details]) *) :is(th, td) { padding-inline: .5rem; }
 }
 .chat-markdown .chat-markdown-table-container [data-slot="scroll-area-scrollbar"][data-orientation="horizontal"] {
   opacity: 1;

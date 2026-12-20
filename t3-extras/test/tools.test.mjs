@@ -90,7 +90,7 @@ test("lab-usage and handover go absent, present, removed, then restored", async 
   await started.ready;
   try {
     const absent = JSON.parse((await get(port, "/state?thread=c0ffee00-0000-4000-8000-000000000002")).body);
-    assert.deepEqual(absent.tools, { labUsage: false, handover: false });
+    assert.deepEqual(absent.tools, { labUsage: false, handover: false, antigravityUsage: false, grokUsage: false });
     assert.deepEqual(absent.usage.labs, []);
     assert.equal(absent.usage.failedAt, null);
     assert.equal(absent.handover.chain, null, "no handover data without the handover tool");
@@ -99,7 +99,7 @@ test("lab-usage and handover go absent, present, removed, then restored", async 
     fs.writeFileSync(lab, script, { mode: 0o755 });
     fs.writeFileSync(handover, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     const present = JSON.parse((await get(port, "/state?fresh=1&thread=c0ffee00-0000-4000-8000-000000000002")).body);
-    assert.deepEqual(present.tools, { labUsage: true, handover: true });
+    assert.deepEqual(present.tools, { labUsage: true, handover: true, antigravityUsage: false, grokUsage: false });
     assert.ok(present.usage.labs.some((labRow) => labRow.id === "claude"));
     assert.match(fs.readFileSync(counter, "utf8"), /ran/);
     assert.equal(present.handover.chain.file, "/tmp/handoff.md");
@@ -107,7 +107,7 @@ test("lab-usage and handover go absent, present, removed, then restored", async 
     fs.rmSync(lab);
     fs.rmSync(handover);
     const removed = JSON.parse((await get(port, "/state?fresh=1&thread=c0ffee00-0000-4000-8000-000000000002")).body);
-    assert.deepEqual(removed.tools, { labUsage: false, handover: false });
+    assert.deepEqual(removed.tools, { labUsage: false, handover: false, antigravityUsage: false, grokUsage: false });
     assert.deepEqual(removed.usage.labs, []);
     assert.equal(removed.usage.failedAt, null);
     assert.equal(removed.handover.chain, null, "no handover data once the tool is removed");
@@ -116,7 +116,7 @@ test("lab-usage and handover go absent, present, removed, then restored", async 
     fs.writeFileSync(lab, script, { mode: 0o755 });
     fs.writeFileSync(handover, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     const restored = JSON.parse((await get(port, "/state?fresh=1&thread=c0ffee00-0000-4000-8000-000000000002")).body);
-    assert.deepEqual(restored.tools, { labUsage: true, handover: true });
+    assert.deepEqual(restored.tools, { labUsage: true, handover: true, antigravityUsage: false, grokUsage: false });
     assert.ok(fs.readFileSync(counter, "utf8").length > runs.length);
   } finally {
     started.child.kill();

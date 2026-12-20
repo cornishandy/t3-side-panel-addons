@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 import {
   DEFAULT_THRESHOLDS, MIN, parseClaudeRecord, parseCodexRecord, newCodexState, parseGrokRecord, parseRateTable, overrideTable, priceRecord,
   observe, newThreadState, step, tierOf, calibrate, percentile,
@@ -396,14 +397,182 @@ function mini(rows, limits = {}) {
   for (const d of [".t3/userdata", ".claude/projects/p", ".codex/sessions/2026/10/20"]) fs.mkdirSync(path.join(home, d), { recursive: true });
   fs.writeFileSync(path.join(home, ".t3/userdata/usage-model-rates.json"), JSON.stringify({ document: { cheap: { input_cost_per_token: 0, output_cost_per_token: 1e-6 }, expensive: { input_cost_per_token: 0, output_cost_per_token: 10e-6 } } }));
   const db = new DatabaseSync(path.join(home, ".t3/userdata/statev2.sqlite"));
-  db.exec("CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, provider TEXT, provider_instance_id TEXT, updated_at TEXT, payload_json TEXT)");
-  for (const r of rows) db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?)").run(r.thread, r.provider ?? "claudeAgent", r.provider ?? "claudeAgent", iso(NOW - (r.ago ?? 0)), JSON.stringify({ nativeThreadRef: { nativeId: r.native } }));
+  const hasDriver = rows.some((r) => Object.hasOwn(r, "driver"));
+  db.exec(`CREATE TABLE orchestration_v2_projection_provider_threads
+    (thread_id TEXT, provider TEXT, provider_instance_id TEXT, updated_at TEXT, payload_json TEXT${hasDriver ? ", driver TEXT" : ""})`);
+  const insert = db.prepare(`INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?${hasDriver ? ", ?" : ""})`);
+  for (const r of rows) {
+    const provider = r.provider ?? "claudeAgent";
+    const values = [r.thread, provider, r.instance ?? provider, iso(NOW - (r.ago ?? 0)), JSON.stringify({ nativeThreadRef: { nativeId: r.native } })];
+    if (hasDriver) values.push(r.driver ?? null);
+    insert.run(...values);
+  }
   db.close();
   const b = createBurn({ home, now: () => NOW, limits });
   burns.push(b);
   return { home, b, claude: (n) => path.join(home, ".claude/projects/p", `${U(n)}.jsonl`), codex: (n) => path.join(home, ".codex/sessions/2026/10/20", `rollout-2026-10-20T00-00-00-${U(n)}.jsonl`) };
 }
 const cheapLine = (n, dollars, key) => `${JSON.stringify({ type: "assistant", timestamp: iso(NOW), sessionId: U(n), requestId: key, message: { id: key, model: "cheap", usage: { input_tokens: 0, output_tokens: dollars * 1e6 } } })}\n`;
+
+test("thread provider lookup works with legacy schemas and keeps the database read-only", async () => {
+  const m = mini([{ thread: "legacy", native: U(50) }]);
+  const file = path.join(m.home, ".t3/userdata/statev2.sqlite");
+  const db = new DatabaseSync(file);
+  db.exec(`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, default_provider TEXT);
+    INSERT INTO orchestration_v2_projection_threads VALUES ('legacy', 'claudeAgent');`);
+  db.close();
+  const before = sha(file);
+  assert.deepEqual(await m.b.lookupThreadProvider("mcp:legacy"), { instanceId: "claudeAgent", driver: "claudeAgent" });
+  assert.equal(await m.b.lookupThreadProvider("missing"), null);
+  assert.equal(sha(file), before);
+});
+
+test("an empty session driver falls back to provider for routing and burn", async () => {
+  const m = mini([{ thread: "empty-driver", provider: "claudeAgent", driver: "", native: U(50) }]);
+  const db = new DatabaseSync(path.join(m.home, ".t3/userdata/statev2.sqlite"));
+  try {
+    db.exec(`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, provider_instance_id TEXT);
+      INSERT INTO orchestration_v2_projection_threads VALUES ('empty-driver', 'claudeAgent');`);
+  } finally {
+    db.close();
+  }
+  const transcript = m.claude(50);
+  fs.writeFileSync(transcript, cheapLine(50, 2, "direct-charge"));
+  assert.deepEqual(await m.b.lookupThreadProvider("empty-driver"), { instanceId: "claudeAgent", driver: "claudeAgent" });
+  await m.b.tick();
+  assert.equal(m.b._files.get(fs.realpathSync(transcript))?.events[0]?.cost, 2);
+});
+
+test("a stalled thread provider lookup returns unknown at the 500 ms deadline", async (t) => {
+  const m = mini([]);
+  const post = t.mock.method(Worker.prototype, "postMessage", () => {});
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let finished = false;
+  const result = m.b.lookupThreadProvider("mcp:stalled").then((provider) => {
+    finished = true;
+    return provider;
+  });
+  assert.equal(post.mock.calls[0].arguments[0].op, "threadProvider");
+  t.mock.timers.tick(499);
+  await Promise.resolve();
+  assert.equal(finished, false);
+  t.mock.timers.tick(1);
+  assert.equal(await result, null);
+});
+
+test("the Claude hub driver uses the default transcript root and a changed home invalidates its cached hit", async () => {
+  const m = mini([
+    { thread: "hub", provider: "claude_hub", driver: "claudeAgent", native: U(51) },
+    { thread: "direct", provider: "claudeAgent", driver: null, native: U(52) },
+  ]);
+  const settings = path.join(m.home, ".t3/userdata/settings.json");
+  const writeSettings = (homePath, version) => {
+    fs.writeFileSync(settings, JSON.stringify({ providerInstances: { claude_hub: { driver: "claudeAgent", homePath } } }));
+    fs.utimesSync(settings, new Date(NOW + version), new Date(NOW + version));
+  };
+  writeSettings("~/.claude", 0);
+  fs.writeFileSync(m.claude(51), cheapLine(51, 2, "hub-charge"));
+  fs.writeFileSync(m.claude(52), cheapLine(52, 3, "direct-charge"));
+  const hubFile = fs.realpathSync(m.claude(51));
+  const directFile = fs.realpathSync(m.claude(52));
+  await m.b.tick();
+  assert.equal(m.b._files.get(hubFile)?.events[0]?.cost, 2);
+  assert.equal(m.b._files.get(directFile)?.events[0]?.cost, 3, "null driver falls back to provider");
+
+  writeSettings(path.join(m.home, ".claude-custom"), 1000);
+  await m.b.tick();
+  assert.equal(m.b._files.has(hubFile), false);
+  assert.equal(m.b._files.has(directFile), true);
+
+  writeSettings(path.join(m.home, ".claude"), 2000);
+  await m.b.tick();
+  assert.equal(m.b._files.get(hubFile)?.events[0]?.cost, 2);
+});
+
+test("nested Claude hub home settings determine whether the default root is used", async () => {
+  const m = mini([{ thread: "hub", provider: "claude_hub", driver: "claudeAgent", native: U(51) }]);
+  const settings = path.join(m.home, ".t3/userdata/settings.json");
+  fs.writeFileSync(m.claude(51), cheapLine(51, 2, "hub-charge"));
+  const hubFile = fs.realpathSync(m.claude(51));
+  const cases = [
+    { homePath: "~/.claude-custom", config: { homePath: "" }, expectedCost: 2 },
+    { homePath: "~/.claude", config: { homePath: "~/.claude-custom" }, expectedCost: undefined },
+    { homePath: "~/.claude", config: { homePath: null }, expectedCost: 2 },
+  ];
+  for (const [index, { homePath, config, expectedCost }] of cases.entries()) {
+    const claude_hub = { driver: "claudeAgent", homePath, config };
+    fs.writeFileSync(settings, JSON.stringify({ providerInstances: { claude_hub } }));
+    const mtime = new Date(NOW + index * 1_000);
+    fs.utimesSync(settings, mtime, mtime);
+    await m.b.tick();
+    assert.equal(m.b._files.get(hubFile)?.events[0]?.cost, expectedCost);
+  }
+});
+
+test("interleaved Codex instances reuse their own indexes and only explicit roots are discovered", async (t) => {
+  const m = mini([
+    { thread: "default-a", provider: "codex", driver: "codex", native: U(53), ago: 1 },
+    { thread: "lean", provider: "codex_lean", driver: "codex", native: U(54), ago: 2 },
+    { thread: "default-b", provider: "codex", driver: "codex", native: U(55), ago: 3 },
+    { thread: "custom", provider: "codex_custom", driver: "codex", native: U(56), ago: 4 },
+  ]);
+  const customHome = path.join(m.home, ".codex-custom");
+  fs.writeFileSync(path.join(m.home, ".t3/userdata/settings.json"), JSON.stringify({
+    providerInstances: { codex_custom: { driver: "codex", homePath: customHome } },
+  }));
+  const lean = m.codex(54).replace("/.codex/", "/.codex-t3-lean/");
+  const custom = m.codex(56).replace("/.codex/", "/.codex-custom/");
+  for (const dir of [path.dirname(lean), path.dirname(custom)]) fs.mkdirSync(dir, { recursive: true });
+  for (const [n, file] of [[53, m.codex(53)], [54, lean], [55, m.codex(55)], [56, custom]]) {
+    const records = [
+      { type: "session_meta", timestamp: iso(NOW - 30 * MIN), payload: { id: U(n) } },
+      { type: "turn_context", payload: { model: "cheap" } },
+      { type: "event_msg", timestamp: iso(NOW), payload: { type: "token_count", info: { last_token_usage: { output_tokens: 2_000_000 } } } },
+    ];
+    fs.writeFileSync(file, records.map((record) => JSON.stringify(record)).join("\n") + "\n");
+  }
+  const rootScans = new Map();
+  const opendir = fs.opendirSync;
+  t.mock.method(fs, "opendirSync", (dir, ...args) => {
+    if (dir.endsWith("/sessions")) rootScans.set(dir, (rootScans.get(dir) ?? 0) + 1);
+    return opendir(dir, ...args);
+  });
+  await m.b.tick();
+  assert.deepEqual(rootScans, new Map([
+    [path.join(m.home, ".codex/sessions"), 1],
+    [path.join(m.home, ".codex-t3-lean/sessions"), 1],
+  ]));
+  for (const file of [m.codex(53), lean, m.codex(55)]) {
+    assert.equal(m.b._files.get(fs.realpathSync(file))?.events[0]?.cost, 2);
+  }
+  assert.equal(m.b._files.has(fs.realpathSync(custom)), false);
+});
+
+test("Codex Lean burn uses the stored provider when the instance ID is unavailable", async () => {
+  const m = mini([{ thread: "lean", provider: "codex_lean", driver: "codex", native: U(81) }]);
+  const lean = m.codex(81).replace("/.codex/", "/.codex-t3-lean/");
+  fs.mkdirSync(path.dirname(lean), { recursive: true });
+  fs.writeFileSync(lean, JSON.stringify({ type: "session_meta", timestamp: iso(NOW), payload: { id: U(81) } }) + "\n");
+  const file = fs.realpathSync(lean);
+  await m.b.tick();
+  assert.equal(m.b._files.has(file), true);
+
+  const db = new DatabaseSync(path.join(m.home, ".t3/userdata/statev2.sqlite"));
+  try {
+    for (const change of [
+      "UPDATE orchestration_v2_projection_provider_threads SET provider_instance_id = NULL",
+      "UPDATE orchestration_v2_projection_provider_threads SET provider_instance_id = ''",
+      "ALTER TABLE orchestration_v2_projection_provider_threads DROP COLUMN provider_instance_id",
+    ]) {
+      db.exec(change);
+      await m.b.tick();
+      assert.equal(m.b.snapshot().ok, true, change);
+      assert.equal(m.b._files.has(file), true, change);
+    }
+  } finally {
+    db.close();
+  }
+});
 
 test("a same-inode rewrite (truncated, then grown past our offset) is spotted and re-read from the start (Sol B1)", async () => {
   const m = mini([{ thread: "a", native: U(31) }]);

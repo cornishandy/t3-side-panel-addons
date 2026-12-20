@@ -22,6 +22,7 @@
   const HOUR = 3600e3;
   const DAY = 86400e3;
   const STALE_MS = 10 * MIN; // lab-usage readings
+  const HUB_STALE_MS = 15 * MIN;
   const T3_STALE_MS = 15 * MIN; // T3's own readings, by usageLimits.checkedAt
   const POLL_MS = 60e3;
   const SETTINGS_KEY = "t3x:settings:v1";
@@ -56,12 +57,21 @@
     usageSidebar: true,
     usageSidebarShort: true, // one line per lab while the window is under SHORT_WINDOW px tall
     burnTells: true,
+    needsYou: true,
+    settleStates: true, // shows Read first / Don't settle in the unified bottom lane with Keep / Done actions
+    resultGroups: true, // splits open threads into collapsible Needs input / Don't settle / Read first groups
+    sectionOrder: Object.freeze(["needs-input", "dont-settle", "working", "read-first", "other", "snoozed", "settled"]),
+    resultGroupOpen: Object.freeze({ "needs-input": true, "dont-settle": true, "read-first": true, other: true }),
     handoverButton: true,
     chainPill: true,
     tighter: true,
     inlineIcon: true,
     projectFull: true,
     workingHeader: true,
+    fitSections: true, // dynamically fit every section header + at least its first thread in view
+    snoozedHat: true, // a little striped nightcap perched on each snoozed thread's icon
+    settledDone: true, // a quiet check-circle and soft recess on settled threads
+    showLastMessageTime: true, // short relative last-message age (now, 14m, 2h, 3d) on every thread row
     compactThreads: true,
     pinnedLabel: true, // a small "Pinned" label above pinned threads and a line below them
     foldOlder: true, // active threads older than olderAfter fold under one "Older than 2 days" header
@@ -122,7 +132,115 @@
     chatWidthLimit: "full", // preserve the original auto-size behavior until a limit is chosen
     fontTargets: Object.freeze({ composer: true, quotes: true, projects: true, pills: true, headings: true, replies: true, mine: true, ...Object.fromEntries(INTERFACE_TARGETS.map(([key]) => [key, false])) }),
   });
-  const BOOL_KEYS = ["usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "fitTitles", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "footerMadePreviewAll", "footerMadeMoreOpen", "detailsFloat", "detailsCenter", "chatAutoSize"];
+  const BOOL_KEYS = ["usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "needsYou", "settleStates", "resultGroups", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "fitSections", "snoozedHat", "settledDone", "showLastMessageTime", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "fitTitles", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "footerMadePreviewAll", "footerMadeMoreOpen", "detailsFloat", "detailsCenter", "chatAutoSize"];
+  const RESULT_GROUPS = Object.freeze([
+    Object.freeze({ id: "needs-input", label: "Needs input", short: "Needs input" }),
+    Object.freeze({ id: "dont-settle", label: "Don't settle", short: "Don't settle" }),
+    Object.freeze({ id: "read-first", label: "Read first", short: "Read first" }),
+    Object.freeze({ id: "other", label: "Other", short: "Other" }),
+  ]);
+  const RESULT_GROUP_IDS = Object.freeze(RESULT_GROUPS.map((g) => g.id));
+  const RESULT_GROUP_RANK = Object.freeze({ "needs-input": 0, working: 1, "dont-settle": 2, "read-first": 3, other: 4 });
+  const WORKING_GRACE_MS = 4000;
+  const SECTION_ORDER_DEFAULT = Object.freeze(["needs-input", "dont-settle", "working", "read-first", "other", "snoozed", "settled"]);
+  const SECTION_META = Object.freeze({
+    "needs-input": Object.freeze({ id: "needs-input", label: "Needs input", kind: "result" }),
+    "dont-settle": Object.freeze({ id: "dont-settle", label: "Don't settle", kind: "result" }),
+    working: Object.freeze({ id: "working", label: "Working", kind: "native" }),
+    "read-first": Object.freeze({ id: "read-first", label: "Read first", kind: "result" }),
+    other: Object.freeze({ id: "other", label: "Other", kind: "result" }),
+    snoozed: Object.freeze({ id: "snoozed", label: "Snoozed", kind: "native" }),
+    settled: Object.freeze({ id: "settled", label: "Settled", kind: "native" }),
+  });
+  function normalizeSectionOrder(raw) {
+    const out = [];
+    const seen = new Set();
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        if (typeof item === "string" && Object.prototype.hasOwnProperty.call(SECTION_META, item) && !seen.has(item)) {
+          seen.add(item);
+          out.push(item);
+        }
+      }
+    }
+    for (const id of SECTION_ORDER_DEFAULT) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out;
+  }
+  function sectionOrderIsDefault(order) {
+    if (!Array.isArray(order) || order.length !== SECTION_ORDER_DEFAULT.length) return false;
+    return SECTION_ORDER_DEFAULT.every((id, i) => order[i] === id);
+  }
+  function moveSectionOrder(order, id, delta) {
+    const list = normalizeSectionOrder(order);
+    const idx = list.indexOf(id);
+    if (idx < 0) return list;
+    const to = Math.max(0, Math.min(list.length - 1, idx + delta));
+    if (to === idx) return list;
+    const [item] = list.splice(idx, 1);
+    list.splice(to, 0, item);
+    return list;
+  }
+  function reorderSectionOrder(order, fromId, toId) {
+    const list = normalizeSectionOrder(order);
+    const from = list.indexOf(fromId);
+    const to = list.indexOf(toId);
+    if (from < 0 || to < 0 || from === to) return list;
+    const [item] = list.splice(from, 1);
+    list.splice(to, 0, item);
+    return list;
+  }
+  function normalizeResultGroupOpen(raw) {
+    const out = {};
+    for (const id of RESULT_GROUP_IDS) {
+      out[id] = raw && typeof raw === "object" && typeof raw[id] === "boolean" ? raw[id] : true;
+    }
+    return out;
+  }
+  /** Map unified /settle + /needs state (with DOM status fallback) into one mutually exclusive section bucket. */
+  function classifyRowResultGroup(settleInfo, needsInfo, domStatusText = "") {
+    if (needsInfo && Number(needsInfo.n) > 0) return "needs-input";
+    const st = settleInfo?.state;
+    if (st === "needs") return "needs-input";
+    if (st === "working") return "working";
+    if (st === "hold") return "dont-settle";
+    if (st === "read") return "read-first";
+    const dom = String(domStatusText ?? "").trim();
+    if (/^(?:input|approval|question|waiting\s+on\s+you)\b/i.test(dom)) return "needs-input";
+    if (/^(?:working|running|preparing|starting|waiting)\b/i.test(dom)) return "working";
+    if (/^(?:failed|interrupted|error)\b/i.test(dom)) return "dont-settle";
+    return "other";
+  }
+  function isFailureHold(settleInfo, domStatusText = "") {
+    if (settleInfo?.state === "hold") {
+      if (settleInfo.holdKind === "failed" || settleInfo.holdKind === "interrupted") return true;
+      if (/^last run (?:failed|interrupted)\b/i.test(String(settleInfo.reason ?? ""))) return true;
+    }
+    return /^(?:failed|interrupted|error)\b/i.test(String(domStatusText ?? "").trim());
+  }
+  const workFailHeaderPillText = (n) => `${n} failed`;
+  const workFailHeaderAriaSuffix = (n) => `, ${n} failed thread${n === 1 ? "" : "s"}`;
+  /** Hold an entry briefly in Working after a run/helper finishes so quick handoffs don't flicker sections.
+   *  Never delays transitions into Needs input, and never fires on an entry's first render. */
+  function resolveWorkingHysteresis(key, rawBucket, now, holdMap, graceMs = WORKING_GRACE_MS) {
+    if (!key || !holdMap || !(graceMs > 0)) return { bucket: rawBucket, wakeAt: null };
+    if (rawBucket === "working") {
+      holdMap.set(key, now + graceMs);
+      return { bucket: "working", wakeAt: null };
+    }
+    if (rawBucket === "needs-input") {
+      holdMap.delete(key);
+      return { bucket: "needs-input", wakeAt: null };
+    }
+    const until = holdMap.get(key);
+    if (Number.isFinite(until) && now < until) return { bucket: "working", wakeAt: until };
+    holdMap.delete(key);
+    return { bucket: rawBucket, wakeAt: null };
+  }
   const MARKERS = ["bar", "outline", "off"];
   const DETAILS_MODES = ["locked", "auto"];
   const CHAT_WIDTH_LIMITS = [
@@ -437,6 +555,8 @@
     for (const [shelf, cfg] of Object.entries(SHELF_LIMITS)) {
       out[cfg.key] = normalizeShelfRule(s[cfg.key], s[cfg.legacyKey], s[cfg.legacyLastKey], shelf);
     }
+    out.sectionOrder = normalizeSectionOrder(s.sectionOrder);
+    out.resultGroupOpen = normalizeResultGroupOpen(s.resultGroupOpen);
     out.popSpots = readSpots(s.popSpots);
     if (s.fontHead || s.fontBody) {
       out.fontHead = fontPick(s.fontHead);
@@ -553,8 +673,8 @@
   ].map(([name, css, note]) => Object.freeze({ name, css, note, source: "t3", group: "t3", style: "print", width: 0 })));
   const t3Font = (name) => T3_FONTS.find((f) => f.name === name) || null;
 
-  /** The menus' groups, in order (Rounded print added 13 Nov 2026, after Handwritten). */
-  const FONT_GROUPS = Object.freeze([["t3", "T3 Code settings"], ["hand", "Handwritten"], ["round", "Rounded print"], ["cond", "Condensed print"]]);
+  /** The menus' groups, in order (Small capitals first after T3 Code settings, 6 Dec 2026; Rounded print 13 Nov 2026). */
+  const FONT_GROUPS = Object.freeze([["t3", "T3 Code settings"], ["sc", "Small capitals"], ["hand", "Handwritten"], ["round", "Rounded print"], ["cond", "Condensed print"]]);
   /** The service's catalog as the pickers use it: T3's own fonts first, then the families (names checked, at most
    *  200), each marked isNew while its defined newIn equals the list's defined listVersion. A catalog from before
    *  list versions (no listVersion) marks nothing new. */
@@ -928,10 +1048,31 @@
       return { kind: "unknown" };
     }
     if (parts[0] === "draft") return { kind: "draft" };
-    if (parts.length === 2 && !NOT_THREADS.has(parts[0]) && /^[A-Za-z0-9:_-]{6,}$/.test(parts[0]) && /^[A-Za-z0-9:_-]{6,}$/.test(parts[1])) {
+    if (parts.length === 2 && !NOT_THREADS.has(parts[0]) && /^[A-Za-z0-9:_-]{6,}$/.test(parts[0]) && /^(?:[A-Za-z0-9:_-]|%3[Aa]){6,}$/.test(parts[1])) {
       return { kind: "thread", environmentId: parts[0], threadId: parts[1] };
     }
     return { kind: parts.length ? "other" : "home" };
+  }
+
+  // Read composer data only in the renderer. Share IDs, never draft text.
+  function draftIds(raw, env) {
+    const ids = new Set();
+    if (raw == null) return ids;
+    const state = JSON.parse(raw)?.state;
+    const map = state?.draftsByThreadKey ?? state?.draftsByThreadId;
+    if (!map || typeof map !== "object" || Array.isArray(map)) throw Error("Unknown draft store");
+    for (const [key,d] of Object.entries(map)) {
+      if (d == null) continue;
+      if (typeof d !== "object" || (d.prompt != null && typeof d.prompt !== "string")) throw Error("Unknown draft");
+      if (d.prompt?.trim() || d.replyTo || Object.values(d).some(v => Array.isArray(v) && v.length)) {
+        if (key.startsWith(env + ":")) ids.add(key.slice(env.length + 1));
+        else if (!state.draftsByThreadKey || !key.includes(":")) ids.add(key);
+      }
+    }
+    return ids;
+  }
+  function hasDraft(raw, env, tid) {
+    try { return draftIds(raw, env).has(tid); } catch { return true; }
   }
 
   const known = (v) => typeof v === "number" && Number.isFinite(v);
@@ -1099,6 +1240,8 @@
         lab: DRIVER_LAB[p.driver],
         canonical: p.instanceId === p.driver,
         enabled: p.enabled !== false,
+        retired: p.driver === "grok" && p.enabled === false && typeof p.message === "string"
+          && /^\s*(?:the\s+)?legacy\s+grok(?:\s+build)?\s+(?:acp\s+)?(?:integration|provider|driver)\s+(?:was|is|has\s+been)\s+retired(?:\.(?:\s+you\s+can\s+read\s+existing\s+threads\s+and\s+start\s+new\s+work\s+with\s+grok\s+build\.?)?)?\s*$/i.test(p.message),
         limits: projectLimits(p.usageLimits),
       })),
     };
@@ -1108,6 +1251,7 @@
   function labsFromT3(projected, now) {
     const out = {};
     if (projected?.state !== "ok") return out;
+    const meta = { canonical: null, anyEnabled: false, hasClaudeProvider: false };
     for (const p of projected.providers) {
       const lim = p.limits;
       const listed = lim?.windows ?? [];
@@ -1162,6 +1306,7 @@
           source: "t3",
           canonical: p.canonical,
           enabled: p.enabled,
+          retired: Boolean(p.retired && id === p.lab),
           fetchedAt: checkedAt,
           live: !stale,
           windows,
@@ -1173,35 +1318,113 @@
         // Several instances of one driver (Codex and its paid API instance, or two Antigravity
         // instances): keep a turned-on one, then one whose own long window has a reading, then the
         // instance named like the driver. Ties keep the first.
-        const rank = (l) => (l.enabled !== false ? 4 : 0) + (l.hasMeter ? 2 : 0) + (l.canonical ? 1 : 0);
+        const rank = (l) => (l.enabled !== false ? 8 : 0) + (l.hasMeter ? 4 : 0) + (l.canonical ? 2 : 0) + (l.retired ? 1 : 0);
+        if (id === "claude") {
+          meta.hasClaudeProvider = true;
+          if (p.enabled !== false) meta.anyEnabled = true;
+          if (p.canonical) meta.canonical = entry;
+        }
         if (!out[id] || rank(entry) > rank(out[id])) out[id] = entry;
       }
     }
+    Object.defineProperty(out, "_claudeHubMeta", { value: meta });
     return out;
+  }
+
+  function figureStale(at, now, limit) {
+    return !known(at) || now - at > limit;
+  }
+
+  function hubCarrierStale(hub, now, fails) {
+    return !hub || hub.offline || Boolean(fails?.labUsage) || figureStale(hub.checkedAt, now, STALE_MS);
+  }
+
+  // Keep each source independent until the week winner is known. Status belongs to the
+  // hub even when the freshest quota and the account's tier come from different sources.
+  function mergeHubClaude(info, t3labs, labs, opts) {
+    const { claudeHub: hub, claudeInstances: instances, now = Date.now(), fails = {} } = opts;
+    const meta = t3labs?._claudeHubMeta;
+    const disabled = instances?.known ? !instances.anyEnabled : (meta?.hasClaudeProvider ? !meta.anyEnabled : false);
+    const list = hub.accounts.length ? hub.accounts : hub.roster ?? [];
+    const direct = list.find((a) => a.direct);
+    const offline = Boolean(hub.offline);
+    const staleStatus = Boolean(opts.carrierStale) || hubCarrierStale(hub, now, fails);
+    const current = !offline && direct;
+    const candT3 = meta?.canonical;
+    const candLU = labs.find((l) => l.id === "claude" && !l.hubAccount);
+    const candHub = current && { source: "lab-usage", fetchedAt: direct.dataAt, live: true, windows: direct.windows, hubFigures: true };
+    const valid = [candT3, candLU, candHub].filter((c) => c?.windows?.some((w) => w.role === "long" && known(w.usedPct)));
+    const stale = (c) => {
+      if (c === candHub) return staleStatus || figureStale(c.fetchedAt, now, HUB_STALE_MS);
+      const t3 = c === candT3;
+      return c.live === false || Boolean(t3 ? fails.t3 : fails.labUsage) || figureStale(c.fetchedAt, now, t3 ? T3_STALE_MS : STALE_MS);
+    };
+    const winner = valid.sort((a, b) => Number(stale(a)) - Number(stale(b)) || (b.fetchedAt ?? -Infinity) - (a.fetchedAt ?? -Infinity))[0];
+    const luWeek = candLU?.windows?.find((w) => w.role === "long");
+    const luScoped = candLU?.verdict?.scoped ?? [];
+    const scoped = [...luScoped];
+    for (const s of current ? direct.scoped : []) {
+      if (!known(s.usedPct)) continue;
+      const i = scoped.findIndex((e) => e.model.toLowerCase() === s.model.toLowerCase());
+      if (candLU && i >= 0 && known(scoped[i].usedPct)) {
+        // Headers can refresh the week without refreshing a per-model reading.
+        const hubStale = staleStatus || figureStale(direct.usageDataAt, now, HUB_STALE_MS);
+        const luStale = stale(candLU);
+        const hubNewer = (direct.usageDataAt ?? -Infinity) > (candLU.fetchedAt ?? -Infinity);
+        if (hubStale === luStale ? !hubNewer : hubStale) continue;
+      }
+      const entry = { ...s, hubScoped: true, usageFetchedAt: direct.usageDataAt };
+      if (i < 0) scoped.push(entry);
+      else scoped[i] = entry;
+    }
+    const directLab = {
+      ...info, ...winner, enabled: !disabled, hasMeter: Boolean(winner), showUnknown: !winner,
+      windows: winner === candT3 && winner ? withProjections(winner.windows, candLU) : winner?.windows ?? [],
+      name: direct ? `Claude ${direct.label}` : info.name, shortName: direct?.label,
+      carrierAt: hub.checkedAt, usageFetchedAt: current ? direct.usageDataAt : null,
+      hub: { ...direct, direct: true, listed: Boolean(direct), offline }, hubStatusStale: staleStatus,
+      verdict: candLU?.verdict || scoped.length ? { ...candLU?.verdict, scoped } : null,
+      verdictWeek: luWeek, verdictAt: candLU?.fetchedAt ?? null, verdictLive: candLU?.live ?? false,
+    };
+    const peers = labs.filter((l) => l.hubAccount).map((lab) => ({
+      ...lab, hubFigures: true, showUnknown: !lab.hasMeter, hubStatusStale: staleStatus,
+    }));
+    const rows = [directLab, ...peers];
+    return disabled ? rows.map((v) => ({ ...v, enabled: false, hasMeter: false, showUnknown: false, noMeter: "turned off in T3", windows: [] })) : rows;
+  }
+
+  function withProjections(windows, source) {
+    return windows.map((w) => {
+      const sw = w.role === "extra" ? null : source?.windows?.find((x) => x.role === w.role);
+      return sw && known(sw.projection)
+        ? { ...w, projection: sw.projection, projectionAt: sw.projectionAt, projectionUsed: sw.projectionUsed, projectionResetsAt: sw.resetsAt ?? null, projectionFrom: { live: source.live !== false && sw.live !== false, at: source.fetchedAt ?? null } }
+        : w;
+    });
   }
 
   /** Every lab once: T3's numbers where it has them (they match T3's own UI), lab-usage's tier,
    *  gate and projections beside them; lab-usage's own numbers only when T3 has none. */
-  function mergeLabs(t3labs, serverLabs) {
-    return LABS.map((info) => {
+  function mergeLabs(t3labs, serverLabs, opts = {}) {
+    const labs = Array.isArray(serverLabs) ? serverLabs : [];
+    return LABS.flatMap((info) => {
+      if (info.id === "claude" && opts.claudeHub) return mergeHubClaude(info, t3labs, labs, opts);
       const t = t3labs?.[info.id];
-      const s = (Array.isArray(serverLabs) ? serverLabs : []).find((l) => l && l.id === info.id);
+      const s = labs.find((l) => l && l.id === info.id);
       if (t?.hasMeter && t.enabled !== false) {
         // lab-usage's projection, with what's needed to check it belongs to this reading (labView).
-        const windows = t.windows.map((w) => {
-          const sw = w.role === "extra" ? null : s?.windows?.find((x) => x.role === w.role);
-          return sw && known(sw.projection)
-            ? { ...w, projection: sw.projection, projectionAt: sw.projectionAt, projectionUsed: sw.projectionUsed, projectionResetsAt: sw.resetsAt ?? null, projectionFrom: { live: s.live !== false && sw.live !== false, at: s.fetchedAt ?? null } }
-            : w;
-        });
+        const windows = withProjections(t.windows, s);
         // lab-usage's own week bounds travel with its verdict: a per-model reading that only
         // lab-usage reports is dated by them, never by T3's week.
         const sLong = s?.windows?.find((x) => x.role === "long") ?? null;
         const verdictWeek = sLong ? { resetsAt: sLong.resetsAt ?? null, lengthSec: sLong.lengthSec ?? null } : null;
         return { ...t, windows, verdict: s?.verdict ?? null, verdictLive: s?.live ?? null, verdictAt: s?.fetchedAt ?? null, verdictWeek };
       }
-      // lab-usage stands in when T3 has no reading, but never for a provider turned off in T3.
-      if (s && t?.enabled !== false && (s.windows ?? []).some((w) => w.role === "long" && known(w.usedPct))) {
+      // lab-usage/antigravity-usage stand in when T3 has no reading for an enabled provider;
+      // grok-usage stands in only when T3's legacy grok provider is explicitly retired.
+      const allowStandIn = s?.source === "grok-usage"
+        ? Boolean(t && t.enabled === false && t.retired === true)
+        : t?.enabled !== false;
+      if (s && allowStandIn && (s.windows ?? []).some((w) => w.role === "long" && known(w.usedPct))) {
         return { ...info, ...s, hasMeter: true, verdictLive: s.live, verdictAt: s.fetchedAt };
       }
       const why = !t ? "no meter yet"
@@ -1248,9 +1471,9 @@
   }
   function scopedEntry(w, model, source, lab, now, fails) {
     const pace = paceOf(w, now);
-    const fetchedAt = source === "lab-usage" ? (lab.verdictAt ?? w.fetchedAt ?? null) : (w.fetchedAt ?? null);
+    const fetchedAt = w.hubScoped ? w.fetchedAt : source === "lab-usage" ? (lab.verdictAt ?? w.fetchedAt ?? null) : (w.fetchedAt ?? null);
     const age = known(fetchedAt) ? now - fetchedAt : null;
-    const stale = source === "lab-usage"
+    const stale = w.hubScoped ? figureStale(fetchedAt, now, HUB_STALE_MS) || Boolean(lab.hubStatusStale || fails.labUsage) : source === "lab-usage"
       ? age === null || age > STALE_MS || lab.verdictLive === false || Boolean(fails.labUsage)
       : age === null || age > T3_STALE_MS || w.live === false || Boolean(fails.t3);
     return {
@@ -1287,50 +1510,66 @@
     }
     // lab-usage's reading is dated by lab-usage's own week: the stand-in lab's long window, or the
     // bounds the merge carried beside the verdict. T3's week is never lent to it.
-    const week = lab.source === "lab-usage" ? (long ?? lab.windows?.find((w) => w.role === "long") ?? null) : (lab.verdictWeek ?? null);
+    const week = lab.verdictWeek ?? (lab.source === "lab-usage" ? (long ?? lab.windows?.find((w) => w.role === "long") ?? null) : null);
     for (const s of lab.verdict?.scoped ?? []) {
-      const model = String(s?.model ?? "").trim().toLowerCase();
+      const model = typeof s?.model === "string" ? s.model.trim().toLowerCase() : "";
       if (!/^[a-z0-9]+$/.test(model) || by.has(model)) continue;
       if (!known(s.usedPct)) {
         if (!unread.has(model)) unread.set(model, { model, name: modelName(model) });
         continue;
       }
+      const hubScoped = Boolean(s.hubScoped || lab.hubAccount);
       const w = {
-        id: `seven_day_${model}`,
+        hubScoped, id: `seven_day_${model}`,
         usedPct: s.usedPct,
-        resetsAt: week?.resetsAt ?? null,
-        lengthSec: week?.lengthSec ?? null,
-        fetchedAt: lab.verdictAt ?? null,
-        live: lab.verdictLive !== false,
+        resetsAt: hubScoped ? s.resetsAt ?? null : week?.resetsAt ?? null,
+        lengthSec: hubScoped ? long?.lengthSec ?? null : week?.lengthSec ?? null,
+        fetchedAt: hubScoped ? s.usageFetchedAt ?? lab.usageFetchedAt ?? null : lab.verdictAt ?? null,
+        live: hubScoped ? !lab.hubStatusStale : lab.verdictLive !== false,
       };
-      by.set(model, scopedEntry(w, model, "lab-usage", lab, now, fails));
+      const entry = scopedEntry(w, model, "lab-usage", lab, now, fails);
+      by.set(model, entry);
       unread.delete(model);
     }
     const scoped = [...by.values()].sort((a, b) => a.name.localeCompare(b.name));
     const scopedNoReading = [...unread.values()].filter((e) => !by.has(e.model)).sort((a, b) => a.name.localeCompare(b.name));
-    const barScoped = scoped.slice().sort((a, b) => a.leftExact - b.leftExact || a.name.localeCompare(b.name))[0] ?? null;
-    return { scoped, scopedNoReading, barScoped, fable: scoped.find((e) => e.model === "fable") ?? null };
+    const fable = scoped.find((e) => e.model === "fable") ?? null;
+    if (lab.hub && fable) fable.hasStop = known(stopLeftOf(lab, now, fails));
+    const barScoped = lab.hub ? fable : scoped.slice().sort((a, b) => a.leftExact - b.leftExact || a.name.localeCompare(b.name))[0] ?? null;
+    return { scoped, scopedNoReading, barScoped, fable };
   }
 
-  /** What every place shows for one lab. fails: {labUsage, t3} = when that source last failed. */
+  const sourceFailed = (source, fails) => (
+    source === "t3" ? fails.t3
+    : source === "antigravity-usage" ? fails.antigravity
+    : source === "grok-usage" ? fails.grok
+    : fails.labUsage
+  );
+
+  /** What every place shows for one lab. fails: {labUsage, antigravity, grok, t3} = when that source last failed. */
   function labView(lab, now, fails = {}) {
     if (!lab?.hasMeter) {
       const age = known(lab?.fetchedAt) ? now - lab.fetchedAt : null;
-      const failed = lab?.source === "t3" ? fails.t3 : fails.labUsage;
-      return { ...lab, hasData: false, minLeft: null, age, stale: age === null || age > (lab?.source === "t3" ? T3_STALE_MS : STALE_MS) || Boolean(failed) || lab?.live === false };
+      const failed = sourceFailed(lab?.source, fails);
+      const limit = lab?.hubFigures ? HUB_STALE_MS : lab?.source === "t3" ? T3_STALE_MS : STALE_MS;
+      return { ...lab, hasData: false, minLeft: null, age,
+        headersOnly: lab?.hub?.source === "headers" && !(lab.verdict?.scoped?.length || lab.windows?.some((w) => scopedModelOf(w.id))),
+        stale: age === null || age > limit || Boolean(failed) || lab?.live === false || Boolean(lab?.hubFigures && lab.hubStatusStale) };
     }
     let long = lab.windows.find((w) => w.role === "long") ?? null;
     if (long && known(long.projection) && !projectionFits(long, now, fails)) long = { ...long, ...NO_PROJECTION };
-    const short = lab.windows.find((w) => w.role === "short") ?? null;
+    let short = lab.windows.find((w) => w.role === "short") ?? null;
+    if (short && known(short.projection) && !projectionFits(short, now, fails)) short = { ...short, ...NO_PROJECTION };
     const lp = paceOf(long, now);
     if (!lp) return { ...lab, hasData: false };
     const age = known(lab.fetchedAt) ? now - lab.fetchedAt : null;
-    const failed = lab.source === "t3" ? fails.t3 : fails.labUsage;
-    const stale = age === null || age > (lab.source === "t3" ? T3_STALE_MS : STALE_MS) || Boolean(failed) || lab.live === false;
+    const failed = sourceFailed(lab.source, fails);
+    const limit = lab.hubFigures ? HUB_STALE_MS : lab.source === "t3" ? T3_STALE_MS : STALE_MS;
+    const stale = age === null || age > limit || Boolean(failed) || lab.live === false || Boolean(lab.hubFigures && lab.hubStatusStale);
     // T3's rule: once Claude's week or Codex's weekly limit is used up, a 5-hour window shows
     // as fully used, with no pace, until the weekly reset. Only for a reading that lists one:
     // Claude's has listed none since 13 Nov 2026, so its used-up week reads "0% left" alone.
-    const blocked = Boolean(short && (lab.id === "claude" || lab.id === "codex") && long.usedPct >= 100);
+    const blocked = Boolean(short && (lab.hub || lab.id === "claude" || lab.id === "codex") && long.usedPct >= 100 && (!lab.hub || !passed(long.resetsAt, now)));
     const sp = !short ? null : blocked ? { used: 100, left: 0, leftExact: 0, elapsed: null, timeLeft: null, timeLeftExact: null, pace: null, bounds: windowBounds(short) } : paceOf(short, now);
     const scopedPack = collectScoped(lab, long, now, fails);
     // A per-model limit at zero leaves the tightest-limit comparison. It never sets blocked.
@@ -1354,6 +1593,7 @@
       lp,
       sp: short ? sp : null,
       blocked,
+      headersOnly: Boolean(lab.hub?.source === "headers" && !scopedPack.scoped.length && !scopedPack.scopedNoReading.length),
       stale,
       age,
       epochStart,
@@ -1376,7 +1616,7 @@
   const visibleLabs = (vs) => vs.filter((v) => v.hasData || v.showUnknown);
   /** The composer's lab: the one with the least left in any valid limit, short windows included. */
   function mostConstrained(vs) {
-    return compactLabs(vs).filter((v) => known(v.minLeft)).reduce((a, b) => (!a || b.minLeft < a.minLeft ? b : a), null);
+    return vs.filter((v) => (v.hasData || v.chipLabel) && known(v.minLeft)).reduce((a, b) => (!a || b.minLeft < a.minLeft ? b : a), null);
   }
 
   /** When a window is running low, its refill time goes into the compact places: the short window
@@ -1393,7 +1633,7 @@
   }
   /** "63% left · 5h 12% · refills 1:59 AM" as parts; rw = the "refills" words, dropped when narrow. */
   function compactParts(v, now) {
-    if (!v?.hasData) return v?.showUnknown ? [{ t: "— · unavailable" }] : [];
+    if (!v?.hasData) return v?.showUnknown ? [{ t: v.hubOffline ? `— · ${v.noMeter}` : "— · unavailable" }] : [];
     const parts = [{ t: `${fmtPct(v.lp.left)} left` }];
     if (v.short) parts.push({ t: ` · ${v.shortTag} ${v.blocked ? "blocked" : fmtPct(v.sp?.left)}` });
     for (const r of lowRefills(v)) {
@@ -1415,7 +1655,7 @@
   }
   function scopedPart(entry, stopLeft) {
     if (!entry) return null;
-    if (entry.leftExact <= 0) return part(`${entry.name} out`, entry.model === "fable");
+    if (entry.leftExact <= 0) return part(`${entry.name} out`, entry.model === "fable" && entry.hasStop !== false);
     const showLeft = entry.leftExact <= 15;
     const warn = entry.model === "fable" && known(stopLeft) && entry.leftExact <= stopLeft;
     return part(`${entry.name} ${fmtPct(entry.left)}${showLeft ? " left" : ""}`, warn);
@@ -1481,9 +1721,13 @@
     return [L(wk, f, five), five ? L(wk, tighter) : null, L(wk), L(wkS)].filter(Boolean);
   }
   /** Today's one-line text: "63% · 5h 70%", plus the refill clock when one runs low. */
-  function todayLine(v, now) {
+  const fmtClockCompact = (at, now) => fmtClock(at, now).replace(/\s?([ap])\.?m\.?$/i, (_, a) => a.toLowerCase());
+  function todayLine(v, now, px, measure) {
     const low = lowRefills(v)[0];
-    return `${fmtPct(v.lp.left)}${v.short ? ` · ${v.shortTag} ${v.blocked ? "blocked" : fmtPct(v.sp?.left)}` : ""}${low ? ` · ${fmtClock(low.at, now)}` : ""}`;
+    const limits = `${fmtPct(v.lp.left)}${v.short ? ` · ${v.shortTag} ${v.blocked ? "blocked" : fmtPct(v.sp?.left)}` : ""}`;
+    if (!low) return limits;
+    const full = `${limits} · ${fmtClock(low.at, now)}`;
+    return known(px) && measure && measure(full) > px ? `${limits} · ${fmtClockCompact(low.at, now)}` : full;
   }
   /** One-line mode with a low per-model limit: the groups that share the line when they fit and
    *  take a line each when they do not (never a third line). The week at 15% left or less: its
@@ -1522,7 +1766,13 @@
    *  fit on one line; the caller draws `lines`, one group per line. */
   function lineLayout(v, now, px, measure) {
     const cands = v?.barScoped ? lineCands(v) : null;
-    if (!cands) return { text: todayLine(v, now), parts: null, wrap: false, keep: false, lines: null };
+    if (!cands) {
+      const text = todayLine(v, now, px, measure);
+      const layout = { text, parts: null, wrap: false, keep: false, lines: null };
+      const at = lowRefills(v)[0]?.at;
+      if (known(at) && text !== todayLine(v, now)) layout.compactAt = at;
+      return layout;
+    }
     const parts = fitParts(cands, typeof px === "number" ? px : null, measure);
     const text = plain(parts);
     const keep = lowScoped(v.barScoped);
@@ -1569,7 +1819,7 @@
   /** The short-window sidebar line: "63% · 5h 70%", plus the refill clock when one runs low.
    *  With a per-model reading, the one-line candidates; pass a width and a measurer to fit. */
   function shortBarText(v, now, px, measure) {
-    if (!v?.hasData) return v?.showUnknown ? "—" : "";
+    if (!v?.hasData) return v?.hubOffline ? `— · ${v.noMeter}` : v?.showUnknown ? "—" : "";
     return lineLayout(v, now, px, measure).text;
   }
   /** "63% left · 5h 70%" (+ refill times when low); narrow drops the "refills" words.
@@ -1593,12 +1843,171 @@
 
   // Keep the tightest measured limit, with explicit notices for missing quota readings.
   // Missing readings never enter the percentage comparison or its projections/history.
-  function composerSummary(vs, now) {
-    const unknown = visibleLabs(vs).filter((v) => !v.hasData);
+  const passed = (at, now) => known(at) && at <= now;
+  const future = (at, now) => known(at) && at > now;
+  const exhausted = (w, now) => w?.usedPct >= 100 && !passed(w.resetsAt, now);
+
+  function hubAccountEval(v, now, opts = {}) {
+    const h = v.hub ?? {};
+    const statusStale = Boolean(opts.carrierStale || h.offline || v.hubStatusStale);
+    const cooling = future(h.cooldownUntil, now);
+    const elapsed = passed(h.cooldownUntil, now);
+    const unavailable = h.unavailable && !cooling && !elapsed && !h.cooling;
+    const unknownCooldown = h.cooling && !cooling;
+    const fableCooling = !statusStale && h.fableCooling && !passed(h.fableCooldownUntil, now);
+    const windows = [v.long, v.short].filter(Boolean);
+    const out = windows.filter((w) => exhausted(w, now));
+    const valid = v.hasData && windows.length && windows.every((w) => known(w.usedPct) && !passed(w.resetsAt, now))
+      && !(v.windows ?? []).some((w) => (w.role === "short" || w.role === "long") && !known(w.usedPct));
+    const left = valid ? Math.min(...windows.map((w) => 100 - clamp(w.usedPct, 0, 100))) : null;
+    const fresh = !statusStale && !v.stale;
+    const roomCause = Boolean(h.disabled || cooling || unavailable || out.length);
+    const veto = !h.direct && h.hasRoomField && h.room !== true;
+    let room = "unknown";
+    if (h.disabled || cooling || unavailable || out.length) {
+      if (!statusStale && (h.disabled || cooling || unavailable || fresh && out.length)) room = "out";
+    } else if (!elapsed && !unknownCooldown && !veto && left > 0) {
+      room = fresh ? "in" : "stale";
+    }
+    // A false verdict with a remaining exhausted window survives another window's reset.
+    // Without a remaining cause, neither false nor null can confirm usable room.
+    if (veto && !cooling && !unavailable && (h.room !== false || !roomCause)) room = "unknown";
+    if (h.offline || h.listed === false || v.enabled === false) room = "unknown";
+
+    const f = v.fable;
+    const fOut = Boolean(f && f.leftExact <= 0 && !passed(f.resetsAt, now));
+    const fVeto = !h.direct && h.hasFableRoomField && h.fableRoom !== true;
+    let fableRoom = "unknown";
+    if (room === "out") fableRoom = "out";
+    else if (!statusStale && !h.offline) {
+      if (fVeto) {
+        if (h.fableRoom === false && (future(h.fableCooldownUntil, now) || fOut)) fableRoom = "out";
+      } else if (fOut || fableCooling) fableRoom = "out";
+      else if (room === "in" && f && !f.stale && !passed(f.resetsAt, now) && !passed(h.fableCooldownUntil, now)) fableRoom = "in";
+    }
+
+    const recovery = [cooling ? h.cooldownUntil : null, ...out.map((w) => w.resetsAt)].filter(known);
+    const recoveryAt = room === "out" && !h.disabled && !unavailable && recovery.length && out.every((w) => known(w.resetsAt))
+      ? Math.max(...recovery) : null;
+    return {
+      view: v, label: h.label ?? v.name, disabled: v.enabled === false || Boolean(h.disabled && !statusStale),
+      room, fableRoom, left, recoveryAt, coolingBinds: cooling && recoveryAt === h.cooldownUntil,
+      cooling, unavailable, fableCooling, statusStale,
+      fableCoolingLabel: fableCooling && !cooling ? `Fable cooling${future(h.fableCooldownUntil, now) ? ` until ${fmtWhen(h.fableCooldownUntil)}` : ""}` : null,
+    };
+  }
+
+  const hubRead = (age) => known(age) ? `read ${fmtAge(age)}` : "read time unknown";
+  function hubSummaryLine(vs, now, opts = {}) {
+    const entries = vs.filter((v) => v.hub && v.hub.listed !== false).map((v) => hubAccountEval(v, now, opts)).filter((e) => !e.disabled);
+    const roomOn = [], supporting = [], missing = [];
+    function clause(key, noun, names) {
+      const named = entries.filter((e) => e[key] === "in");
+      const unknowns = entries.filter((e) => e[key] === "unknown" || e[key] === "stale");
+      for (const e of named.length ? named : unknowns.length ? unknowns : entries) {
+        const v = e.view;
+        const f = v.fable;
+        if (named.length) names.push(e.label);
+        if (unknowns.length && !named.length) {
+          if (v.stale && e.room !== "in" && known(v.age)) missing.push({ label: e.label, age: v.age });
+          if (key === "fableRoom" && f?.stale && !passed(f.resetsAt, now)) missing.push({ label: `${e.label} Fable`, age: f.age });
+        } else {
+          // When a status alone rules the account out, its evidence is the carrier.
+          // Otherwise the window or scoped reading that justified this clause owns its age.
+          const statusOut = e.cooling || e.unavailable || key === "fableRoom" && e.fableCooling;
+          const useFable = key === "fableRoom" && e.room !== "out";
+          const age = statusOut && known(v.carrierAt) ? now - v.carrierAt : useFable ? f?.age : v.age;
+          if (known(age)) supporting.push(age);
+        }
+      }
+      if (named.length) return `${noun} on ${names.join(", ")}`;
+      return unknowns.length || !entries.length ? `${noun} —` : `no ${noun}`;
+    }
+    const room = clause("room", "room", roomOn);
+    const fable = clause("fableRoom", "Fable room", []);
+    const oldest = missing.sort((a, b) => (b.age ?? -1) - (a.age ?? -1))[0];
+    const carrierAge = known(opts.claudeHub?.checkedAt) ? now - opts.claudeHub.checkedAt : null;
+    const tail = oldest ? `${oldest.label} ${hubRead(oldest.age)}` : hubRead(supporting.length ? Math.max(...supporting) : carrierAge);
+    return { roomOn, text: `Claude hub · ${room} · ${fable} · ${tail}` };
+  }
+
+  function hubTierLine(v, summary, now, fails = {}) {
+    const vd = v?.verdict;
+    if (!vd?.hubPool || !summary) return null;
+    const carrierAt = known(v.carrierAt) ? v.carrierAt : v.verdictAt;
+    const stale = figureStale(carrierAt, now, STALE_MS) || Boolean(v.hub?.offline) || Boolean(v.hubStatusStale)
+      || Boolean(fails.labUsage) || Boolean(vd.hubWithRoomUnmatched)
+      || (vd.hubWithRoom ?? []).some((name) => !summary.roomOn.includes(name));
+    const tier = vd.tier == null ? "tier unknown" : String(vd.tier).replace(/^(\d+)$/, "T$1");
+    const text = stale ? `${tier} (stale)` : vd.tierName ?? tier;
+    return { text: text + (!stale && vd.stops?.length ? ` · stops: ${vd.stops.join(", ")}` : ""), title: stale ? vd.tierName ?? "" : "" };
+  }
+
+  function hubAccountTags(v, instances, now) {
+    if (!v.hub || v.hubOffline || v.hub.listed === false) return [];
+    const h = v.hub;
+    const e = hubAccountEval(v, now);
+    const direct = h.direct && instances?.hasDirectEnabled;
+    const tag = h.disabled ? direct ? "direct · off in hub" : "off in hub" : direct ? "direct and hub" : "hub";
+    return [tag, !e.statusStale && e.cooling ? `cooling until ${fmtWhen(h.cooldownUntil)}` : !e.statusStale && e.unavailable ? "unavailable" : null,
+      v.headersOnly ? "headers only" : null].filter(Boolean);
+  }
+
+  function hubSourceText(v) {
+    if (!v.hubAccount || v.hubOffline || !v.hub.source) return null;
+    const headers = v.hub.source === "headers";
+    const fAge = v.fable?.age;
+    return `${headers ? "hub headers" : "hub usage API"} · ${hubRead(v.age)}${headers && v.fable ? ` · Fable ${hubRead(fAge)}` : ""}`;
+  }
+
+  function hubChipCandidate(vs, now, opts) {
+    const ultra = vs.find((v) => v.id === "claude");
+    if (!ultra || ultra.enabled === false) return null;
+    const direct = opts.route === "direct";
+    const entries = vs.filter((v) => v.hub && v.hub.listed !== false).map((v) => hubAccountEval(v, now, opts)).filter((e) => !e.disabled);
+    let chosen;
+    if (direct) {
+      if (!ultra.hasData) return ultra;
+      chosen = hubAccountEval(ultra, now, opts);
+    } else if (!opts.claudeHub.offline) {
+      for (const state of ["in", "stale"]) {
+        chosen = entries.filter((e) => e.room === state).sort((a, b) => b.left - a.left)[0];
+        if (chosen) break;
+      }
+      if (!chosen && entries.length && entries.every((e) => e.room === "out")) {
+        const e = entries.filter((e) => known(e.recoveryAt)).sort((a, b) => a.recoveryAt - b.recoveryAt)[0];
+        if (e) {
+          const clock = new Date(e.recoveryAt).toDateString() === new Date(now).toDateString() ? fmtTime(e.recoveryAt) : fmtWhen(e.recoveryAt);
+          const main = e.coolingBinds ? `${e.view.name} cooling · until ${clock}` : `${e.view.name} 0%`;
+          return { ...e.view, minLeft: 0, chipLabel: { main, refill: e.coolingBinds ? null : clock } };
+        }
+      }
+    }
+    if (!chosen) return { id: "claude-hub", name: "Claude hub", colour: ultra.colour, hasData: false, showUnknown: true, noMeter: "hub room unknown" };
+    const v = chosen.view;
+    const f = v.fable;
+    const fableAllowed = !chosen.fableCooling && (direct || !passed(v.hub?.fableCooldownUntil, now)
+      && (v.hub.direct || !v.hub.hasFableRoomField || v.hub.fableRoom === true || (f?.stale && v.hub.fableRoom === null)));
+    const useFable = f && f.leftExact > 0 && !passed(f.resetsAt, now) && fableAllowed;
+    const scoped = (v.scoped ?? []).filter((s) => s.model !== "fable" || useFable);
+    const limits = [v.lp.leftExact, ...(!v.blocked && v.sp ? [v.sp.leftExact] : []), ...scoped.filter((s) => s.leftExact > 0).map((s) => s.leftExact)];
+    const candidate = { ...v, scoped, minLeft: Math.min(...limits), stale: v.stale || !direct && chosen.room === "stale" };
+    const label = composerLabel(candidate, now);
+    if (candidate.minLeft > 0 && Math.round(candidate.minLeft) === 0) label.main = label.main.replace(/ 0%$/, " <1%");
+    if (label.scopedTight?.stale) candidate.stale = true;
+    return { ...candidate, chipLabel: label };
+  }
+
+  function composerSummary(vs, now, opts = {}) {
+    if (opts.claudeHub) {
+      const candidate = hubChipCandidate(vs, now, opts);
+      vs = vs.flatMap((v) => v.id === "claude" ? candidate ? [candidate] : [] : v.hubAccount ? [] : [v]);
+    }
+    const unknown = visibleLabs(vs).filter((v) => !v.hasData && !v.chipLabel);
     const measured = mostConstrained(vs);
     const view = measured ?? unknown[0];
     if (!view) return null;
-    const c = measured ? composerLabel(measured, now) : { main: `${view.name} —`, refill: null };
+    const c = measured ? measured.chipLabel ?? composerLabel(measured, now) : { main: `${view.name} —`, refill: null };
     const extra = unknown.filter((v) => v !== view).map((v) => `${v.name} —`);
     const summary = { view, main: [c.main, ...extra].join(" · "), refill: c.refill, unknown };
     if (c.scopedTight) summary.scopedTight = c.scopedTight;
@@ -1626,6 +2035,12 @@
     if (lp.bounds?.assumed) out.push(`Pace assumed: ${v.name} doesn't report its window length.`);
     for (const e of v.scoped ?? []) out.push(`${e.name}: ${fmtPct(e.left)} left${known(e.resetsAt) ? `; resets ${fmtWhen(e.resetsAt)}` : ""}.`);
     for (const e of v.scopedNoReading ?? []) out.push(`${e.name}: no reading.`);
+    if (v.hub) {
+      const tags = hubAccountTags(v, null, now).filter((tag) => tag !== "hub");
+      if (tags.length) out.push(tags.join(" · ") + ".");
+      const from = hubSourceText(v);
+      if (from) out.push(from + ".");
+    }
     out.push(`Updated ${fmtAge(v.age)}${v.stale ? " (stale)" : ""}.`);
     return out.join(" ");
   }
@@ -1634,12 +2049,15 @@
     const shown = (Array.isArray(vs) ? vs : []).filter((v) => v?.hasData && v.fable);
     if (!shown.length) return [];
     const lines = ["Strip: thick line = all models, thin line = Fable, both % used."];
-    const bar = shown.find((v) => v.barScoped?.model === "fable");
-    if (!bar) return lines;
-    let thin = resetsTogether(bar.long?.resetsAt, bar.fable.resetsAt)
+    const bars = shown.filter((v) => v.barScoped?.model === "fable");
+    if (!bars.length) return lines;
+    let thin = bars.every((bar) => resetsTogether(bar.long?.resetsAt, bar.fable.resetsAt))
       ? "Thin bar: Fable's own weekly limit, same refill."
       : "Thin bar: Fable's own weekly limit.";
-    if (bar.fable.leftExact > 0 && known(bar.stopLeft)) thin += ` Tick: your rules stop ordinary Fable work at ${Math.round(bar.stopLeft)}% left.`;
+    for (const bar of bars.filter((v) => v.fable.leftExact > 0 && known(v.stopLeft))) {
+      thin += bars.length === 1 ? ` Tick: your rules stop ordinary Fable work at ${Math.round(bar.stopLeft)}% left.`
+        : ` Tick on ${bar.name}: your rules stop ordinary Fable work at ${Math.round(bar.stopLeft)}% left.`;
+    }
     lines.push(thin);
     return lines;
   }
@@ -1652,7 +2070,7 @@
     const adj = longs.length === 1 ? (shown[0].longAdj) : longs.length ? shown.map((v) => v.longAdj).filter((a, i, all) => all.indexOf(a) === i).join(" or ") : "weekly";
     // The tank sentence only while a shown lab has a short window (Claude's plan has had none
     // since 13 Nov 2026): the legend never names a tank that isn't drawn.
-    const tank = shorts.length ? ` Tank level: ${shorts.join(" or ")} remaining, a separate limit.` : "";
+    const tank = shorts.length ? ` Tank level${shown.some((v) => v.hub) && shown.some((v) => !v.short) ? " (where shown)" : ""}: ${shorts.join(" or ")} remaining, a separate limit.` : "";
     return `Bar: ${unit} remaining. Needle position: even ${adj} pace.${tank}`;
   }
 
@@ -1774,17 +2192,57 @@
     }
     return { kind: "lasts", text: "Fable: estimated to last until reset at this pace." };
   }
+  function multiForecast(v) {
+    return Boolean(v.hub && v.short && [v.long, v.short].some((w) => known(w.projection)));
+  }
+
+  function windowForecast(v, w, now) {
+    if (passed(w.resetsAt, now)) return null;
+    const name = w === v.long ? v.longWord : v.shortWord;
+    if (exhausted(w, now)) return { kind: "limit", text: `${name}: limit reached; refills ${fmtWhen(w.resetsAt)}` };
+    const fc = w === v.long ? forecast(v, now) : forecast({
+      ...v, long: w, lp: v.sp, epochStart: v.sp?.bounds?.start, epochUnknown: false,
+    }, now);
+    return { kind: fc.state, crossing: fc.crossing, text: `${name}: ${fc.text[0].toLowerCase()}${fc.text.slice(1)}` };
+  }
+
+  function fableForecastSuppressed(v, now) {
+    if (!v?.hub) return false;
+    const e = hubAccountEval(v, now);
+    return exhausted(v.long, now) || e.fableCooling || (!v.hub.direct && !e.statusStale && e.cooling);
+  }
+
   /** Week line, plus a Fable line when Fable is at its stop, at zero, or projected to run out. */
   function forecastBlocks(v, now) {
     const week = forecast(v, now);
-    const weekLine = { kind: week.state, text: week.text };
+    const multi = multiForecast(v);
+    let lines;
+    if (multi) {
+      const windows = exhausted(v.long, now) ? [v.long] : [v.long, v.short];
+      const rank = (l) => l.kind === "limit" ? 0 : l.kind === "out" ? 1 : 2;
+      lines = windows.map((w) => windowForecast(v, w, now)).filter(Boolean)
+        .sort((a, b) => rank(a) - rank(b) || (a.kind === "out" && b.kind === "out" ? a.crossing - b.crossing : 0));
+    } else {
+      lines = v.hub && passed(v.long?.resetsAt, now) ? [] : [{ kind: week.state, text: week.text }];
+    }
+    // Keep exhausted windows first, including when their readings have aged.
+    if (v.hub && v.stale) {
+      for (const line of lines) {
+        if (line.kind === "limit") line.kind = "stale";
+      }
+    }
     const entry = v?.fable;
-    if (!entry) return { lines: [weekLine] };
-    const fc = fableForecast(entry, now);
-    const atStop = known(v.stopLeft) && entry.leftExact > 0 && entry.leftExact <= v.stopLeft;
-    const alarm = entry.leftExact <= 0 || atStop || fc?.state === "out";
-    if (!alarm) return { lines: [weekLine] };
-    return { lines: [{ kind: week.state, text: `All models: ${week.text.charAt(0).toLowerCase()}${week.text.slice(1)}` }, fableForecastLine(entry, fc, now)] };
+    if (!entry || v.hub && passed(entry.resetsAt, now)) return { lines };
+    const suppressed = fableForecastSuppressed(v, now);
+    const fc = suppressed ? null : fableForecast(entry, now);
+    const atStop = known(v.stopLeft) && entry.leftExact <= v.stopLeft;
+    if (entry.leftExact <= 0 || !suppressed && (atStop || fc?.state === "out")) {
+      if (!multi && lines.length) lines[0].text = `All models: ${week.text[0].toLowerCase()}${week.text.slice(1)}`;
+      const line = fableForecastLine(entry, fc, now);
+      if (v.hub && entry.stale && entry.leftExact <= 0) line.kind = "stale";
+      lines.push(line);
+    }
+    return { lines };
   }
   /** One popover row for a per-model limit. The about-clause uses that limit's own forecast. */
   function scopedRowText(entry, v, now) {
@@ -1793,7 +2251,7 @@
     if (entry.leftExact <= 0) return { lead: "0% left", rest: "100% used", second: null, warn: false };
     const lead = `${fmtPct(entry.left)} left`;
     let rest = `${used}% used`;
-    if (entry.leftExact <= 15) rest += known(entry.resetsAt) ? ` · refills ${fmtWhen(entry.resetsAt)}` : "";
+    if (entry.leftExact <= 15 || entry.model === "fable" && fableForecastSuppressed(v, now)) rest += known(entry.resetsAt) ? ` · refills ${fmtWhen(entry.resetsAt)}` : "";
     else {
       const fc = fableForecast(entry, now);
       if (fc && known(fc.endUsed) && (fc.state === "lasts" || fc.state === "out")) rest += ` · about ${Math.round(fc.endUsed)}% used at reset`;
@@ -1973,7 +2431,7 @@
       if (item) {
         if (normId(item.env) !== normId(localEnv)) continue;
         local.add(item.threadId);
-        if (Object.hasOwn(threads, item.threadId)) out.push({ li, threadId: item.threadId, kind: li.querySelector('[data-testid="sidebar-row-slim"]') ? "slim" : "card" });
+        if (Object.hasOwn(threads, item.threadId)) out.push({ li, threadId: item.threadId, kind: (li.querySelector('[data-testid="sidebar-row-slim"]') || li.querySelector('[data-testid="sidebar-row-outline"]') || li.querySelector('[data-testid="sidebar-row-folder"]')) ? "slim" : "card" });
         continue;
       }
       const b = li.querySelector('[data-testid^="thread-row-"]');
@@ -1984,6 +2442,33 @@
     for (const c of compact) if (Object.hasOwn(threads, c.threadId) && (local.has(c.threadId) || c.threadId === open)) out.push(c);
     return out;
   }
+
+  /** Pure helpers for "Needs you" row and header pills (Rules 2, 6, 7). */
+  function needsTargets(lis, threads, localEnv, route) {
+    const out = [];
+    const local = new Set();
+    const compact = [];
+    if (!localEnv || !threads) return out;
+    for (const li of lis) {
+      const item = parseThreadItem(li.getAttribute("data-thread-item"));
+      if (item) {
+        if (normId(item.env) !== normId(localEnv)) continue;
+        local.add(item.threadId);
+        if (Object.hasOwn(threads, item.threadId)) out.push({ li, threadId: item.threadId });
+        continue;
+      }
+      const b = li.querySelector('[data-testid^="thread-row-"]');
+      const id = b?.getAttribute("data-testid")?.slice("thread-row-".length);
+      if (id) compact.push({ li, threadId: id });
+    }
+    const open = route?.kind === "thread" && normId(route.environmentId) === normId(localEnv) ? route.threadId : null;
+    for (const c of compact) if (Object.hasOwn(threads, c.threadId) && (local.has(c.threadId) || c.threadId === open)) out.push(c);
+    return out;
+  }
+  const needsPillText = (n) => `Needs you · ${n}`;
+  const needsAriaLabel = (n) => `Needs you, ${n} open item${n === 1 ? "" : "s"}`;
+  const needsHeaderPillText = (n) => `${n} need${n === 1 ? "s" : ""} you`;
+  const needsHeaderAriaSuffix = (n) => `, ${n} thread${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} you`;
 
   // ---------- reply footer: the team list and the Made so far list ----------
   // T3 renders <details> as its own collapsible (open state in React, attribute
@@ -1998,6 +2483,17 @@
   const footerControls = new WeakMap();
   let footerControlsActive = true; // Old direct listeners become inert on loader replacement.
   let suppressShelfCommit = false; // Declared before __T3X_TEST__ early-return so teardown-splice harnesses avoid TDZ.
+  let needsTipEl = null;
+  let needsTipOwner = null;
+  const needsNodes = new Map(); // li -> { pill, threadId }
+  let settleTipEl = null;
+  let settleTipOwner = null;
+  let settleTipShowTimer = 0;
+  const settleNodes = new Map(); // li -> { lane, pill, act, threadId, state }
+  const savingReadHolds = new Map(); // Keep may supersede a pending action.
+  let readErrorToast = null;
+  let pendingErrTimer = 0;
+  const lastMsgNodes = new Map(); // li -> { el, threadId, sig, mode, pad, hasPos }
   // Capture before T3's delegated handlers: preventing activation keeps the panel mounted
   // and its summary focused. A closed list must still accept our restoration click.
   function footerControl(el, btn, mode) {
@@ -2884,6 +3380,132 @@
     }
   }
 
+  /** Positive opt-in classifier for footer folds and closing <sub> lines (sets data-t3x-footer-managed="1" on
+   *  <html> so CSS never defaults an unmarked fold or mixed-prose subscript to the Footer font, even on first paint
+   *  under arbitrary DOM/class/attribute mutations). Walks the exact DOM sibling chain from each verdict card and
+   *  stops at any intervening non-whitespace text node (which CSS + would otherwise skip):
+   *  (1) Stamps data-t3x-footer-made-fold="1" ONLY on a Made so far fold directly after the verdict card.
+   *  (2) Stamps data-t3x-footer-team-fold="1" ONLY on a non-Made fold directly after the verdict card or verified
+   *      Made so far fold whose summary is "Team" or "Team · …".
+   *  (3) Stamps data-t3x-footer-sub="1" ONLY on a closing bare <sub> or <p> holding a single <sub> (plus optional
+   *      trailing <br> hard breaks) directly after the footer (0, 1, or 2 verified folds) with no non-whitespace
+   *      intervening or sibling text. */
+  const FOOTER_MADE_FOLD = 'div:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"])';
+  const FOOTER_TEAM_FOLD = 'div:has(> [data-markdown-details]):not(:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]))';
+  const FOOTER_BLOCK_TAGS = /^(?:ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|DD|DETAILS|DIALOG|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HGROUP|HR|LI|MAIN|MENU|NAV|OL|P|PRE|SEARCH|SECTION|TABLE|UL)$/i;
+  function isFooterBlockEl(el) {
+    if (FOOTER_BLOCK_TAGS.test(el.tagName || "")) return true;
+    const view = el.ownerDocument?.defaultView;
+    if (!view?.getComputedStyle || !el.isConnected) return false;
+    return /^(?:block|flex|grid|table|list-item|flow-root)$/i.test(view.getComputedStyle(el).display || "");
+  }
+  function hasLeadingText(el) {
+    for (let n = el.previousSibling; n && n.nodeType !== 1; n = n.previousSibling) {
+      if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return true;
+    }
+    return false;
+  }
+  function bareSubHasText(sub) {
+    if (hasLeadingText(sub)) return true;
+    for (let n = sub.nextSibling; n; n = n.nextSibling) {
+      if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return true;
+      if (n.nodeType === 1) {
+        if (n.tagName === "BR") continue;
+        return !isFooterBlockEl(n);
+      }
+    }
+    return false;
+  }
+  function isCleanFooterSubParagraph(p) {
+    const kids = p.children;
+    if (!kids.length || kids[0].tagName !== "SUB") return false;
+    for (let i = 1; i < kids.length; i++) if (kids[i].tagName !== "BR") return false;
+    for (let n = p.firstChild; n; n = n.nextSibling) {
+      if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return false;
+    }
+    return true;
+  }
+  function markFooterMixedSubs(root) {
+    if (!root || !root.querySelectorAll) return;
+    const htmlEl = (root.ownerDocument || root).documentElement;
+    if (htmlEl && !htmlEl.hasAttribute("data-t3x-footer-managed")) htmlEl.setAttribute("data-t3x-footer-managed", "1");
+    let cards;
+    try { cards = root.querySelectorAll(FOOTER_CARD); } catch { return; }
+    const okMade = new Set(), okTeam = new Set(), okSub = new Set();
+    for (const card of cards) {
+      let cur = card;
+      let next = cur.nextElementSibling;
+      try {
+        if (next && next.tagName === "DIV" && !hasLeadingText(next) && next.matches(FOOTER_MADE_FOLD)) {
+          okMade.add(next);
+          cur = next;
+          next = cur.nextElementSibling;
+        }
+        if (next && next.tagName === "DIV" && !hasLeadingText(next) && next.matches(FOOTER_TEAM_FOLD)) {
+          const sum = next.querySelector(":scope > [data-markdown-details] > [data-markdown-details-summary], :scope > [data-markdown-details] > summary");
+          if (Boolean(sum) && /^Team(?:\s*·|\s*$)/i.test((sum.textContent || "").trim())) {
+            okTeam.add(next);
+            cur = next;
+            next = cur.nextElementSibling;
+          }
+        }
+      } catch { continue; }
+      if (next && !hasLeadingText(next)) {
+        if (next.tagName === "P" && isCleanFooterSubParagraph(next)) okSub.add(next);
+        else if (next.tagName === "SUB" && !bareSubHasText(next)) okSub.add(next);
+      }
+    }
+    for (const [attr, set] of [["data-t3x-footer-made-fold", okMade], ["data-t3x-footer-team-fold", okTeam], ["data-t3x-footer-sub", okSub]]) {
+      for (const el of root.querySelectorAll(`[${attr}]`)) if (!set.has(el)) el.removeAttribute(attr);
+      for (const el of set) if (!el.hasAttribute(attr)) el.setAttribute(attr, "1");
+    }
+  }
+
+  function fmtShortAge(atMs, nowMs = Date.now()) {
+    if (!Number.isFinite(atMs)) return "";
+    const diff = Math.max(0, (Number.isFinite(nowMs) ? nowMs : Date.now()) - atMs);
+    if (diff < 60_000) return "now";
+    const min = Math.floor(diff / 60_000);
+    if (min < 60) return `${min}m`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr}h`;
+    return `${Math.floor(hr / 24)}d`;
+  }
+
+  function fmtLastMsgExact(atMs, nowMs = Date.now()) {
+    if (!Number.isFinite(atMs)) return "";
+    const d = new Date(atMs);
+    const ref = new Date(Number.isFinite(nowMs) ? nowMs : Date.now());
+    const opts = { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
+    if (d.getFullYear() !== ref.getFullYear()) opts.year = "numeric";
+    try {
+      return d.toLocaleString(undefined, opts);
+    } catch {
+      return d.toISOString().slice(0, 16).replace("T", " ");
+    }
+  }
+
+  function fmtLastMsgTooltip(atMs, settledAtMs, isSettled, nowMs = Date.now()) {
+    const main = fmtLastMsgExact(atMs, nowMs);
+    if (!main) return "";
+    if (isSettled && Number.isFinite(settledAtMs)) {
+      const st = fmtLastMsgExact(settledAtMs, nowMs);
+      if (st && st !== main) return `Last message: ${main} · Settled: ${st}`;
+    }
+    return `Last message: ${main}`;
+  }
+
+  function classifyLastMsgSlot({ restText = "", restHasSvg = false, restIsDoneSuccess = false, isSnoozed = false, isSettled = false } = {}) {
+    const text = String(restText || "").trim();
+    if (!text && !restHasSvg) return { mode: "replace", dot: false };
+    if (isSnoozed && (restHasSvg || text)) return { mode: "before", dot: true };
+    if (/^done$/i.test(text)) return { mode: "replace", dot: false };
+    if (!text && restHasSvg && restIsDoneSuccess) return { mode: "replace", dot: false };
+    if (!restHasSvg && /^(?:now|\d+\s*[smhdwy])$/i.test(text)) return { mode: "replace", dot: false };
+    if (isSettled && !restHasSvg) return { mode: "replace", dot: false };
+    return { mode: "after", dot: Boolean(text) };
+  }
+
   /** The <html> attributes for the CSS-only parts (the footer team and Made modes are always set). */
   function rootAttrs(st, nativeTitles = false) {
     const out = {
@@ -2899,6 +3521,11 @@
       "data-t3x-inline-icon": st.inlineIcon ? "" : null,
       "data-t3x-project-full": st.projectFull ? "" : null,
       "data-t3x-working": st.workingHeader ? "" : null,
+      "data-t3x-result-groups": st.resultGroups ? "" : null,
+      "data-t3x-fit": st.fitSections ? "" : null,
+      "data-t3x-snoozed-hat": st.snoozedHat ? "" : null,
+      "data-t3x-settled-done": st.settledDone ? "" : null,
+      "data-t3x-last-msg": st.showLastMessageTime ? "" : null,
       "data-t3x-keep-sidebar": st.narrowAutoHide ? null : "",
       "data-t3x-marker": st.marker !== "off" ? st.marker : null,
       "data-t3x-footer-team": st.footerTeam,
@@ -2927,20 +3554,63 @@
     const fails = [known(u.failedAt) && u.failedAt >= (u.fetchedAt ?? 0) ? u.failedAt : null, transportFailedAt].filter(known);
     return fails.length ? Math.min(...fails) : null;
   }
+  /** When the service's antigravity-usage numbers count as failed. */
+  function antigravityUsageFailedSince(usage, transportFailedAt) {
+    const u = usage && typeof usage === "object" ? usage : {};
+    const fails = [known(u.antigravityFailedAt) && u.antigravityFailedAt >= (u.antigravityFetchedAt ?? 0) ? u.antigravityFailedAt : null, transportFailedAt].filter(known);
+    return fails.length ? Math.min(...fails) : null;
+  }
 
-  /** Missing `tools` means both tools are present, so older mocked /state keeps its behaviour. */
+  /** When the service's grok-usage numbers count as failed. */
+  function grokUsageFailedSince(usage, transportFailedAt) {
+    const u = usage && typeof usage === "object" ? usage : {};
+    const fails = [known(u.grokFailedAt) && u.grokFailedAt >= (u.grokFetchedAt ?? 0) ? u.grokFailedAt : null, transportFailedAt].filter(known);
+    return fails.length ? Math.min(...fails) : null;
+  }
+
+  /** Missing `tools` means all tools are present, so older mocked /state keeps its behaviour. */
   function toolGates(state) {
     const tools = state && typeof state === "object" ? state.tools : undefined;
-    if (!tools || typeof tools !== "object") return { labUsage: true, handover: true };
-    return { labUsage: tools.labUsage !== false, handover: tools.handover !== false };
+    if (!tools || typeof tools !== "object") return { labUsage: true, handover: true, antigravityUsage: true, grokUsage: true };
+    return {
+      labUsage: tools.labUsage !== false,
+      handover: tools.handover !== false,
+      antigravityUsage: tools.antigravityUsage === true,
+      grokUsage: tools.grokUsage === true,
+    };
   }
   function labsForMerge(state) {
-    return toolGates(state).labUsage ? (state?.usage?.labs ?? null) : null;
+    const gates = toolGates(state);
+    const labs = state?.usage?.labs;
+    if (!Array.isArray(labs)) return null;
+    if (gates.labUsage && gates.antigravityUsage && gates.grokUsage) return labs;
+    if (!gates.labUsage && !gates.antigravityUsage && !gates.grokUsage) return null;
+    const kept = labs.filter((l) => (
+      l?.source === "antigravity-usage" ? gates.antigravityUsage
+      : l?.source === "grok-usage" ? gates.grokUsage
+      : gates.labUsage
+    ));
+    return kept.length ? kept : null;
   }
   /** No lab-usage failure when that tool is absent. Transport failure is reported on its own. */
   function labFailure(state, transportFailedAt) {
     if (!toolGates(state).labUsage) return null;
     return labUsageFailedSince(state?.usage, transportFailedAt);
+  }
+  function effectiveClaudeRoute(st, sent, live) {
+    if (sent?.kind !== "thread" || live?.kind !== "thread" || st?.claudeRoute !== "direct") return "hub";
+    const env = normId(sent.environmentId);
+    return env && sent.environmentId === live.environmentId && sent.threadId === live.threadId
+      && st.claudeRouteFor === sent.threadId && normId(st.claudeRouteEnv) === env ? "direct" : "hub";
+  }
+
+  function antigravityFailure(state, transportFailedAt) {
+    if (!toolGates(state).antigravityUsage) return null;
+    return antigravityUsageFailedSince(state?.usage, transportFailedAt);
+  }
+  function grokFailure(state, transportFailedAt) {
+    if (!toolGates(state).grokUsage) return null;
+    return grokUsageFailedSince(state?.usage, transportFailedAt);
   }
   function handoverGate(state) {
     return toolGates(state).handover ? null : "needs the handover tool";
@@ -3125,6 +3795,227 @@
     return false;
   }
 
+  /** Dynamic sidebar auto-fit (Option A): given the sidebar's populated sections and the vertical
+   *  height available for their thread rows (viewport height minus headers, padding and fixed
+   *  chrome), decide which rows fold so every section's header and at least its first item sit in
+   *  view without scrolling. When every section fits naturally, nothing folds. Otherwise:
+   *  - Protected rows (open route thread or focused/renaming row) are never hidden.
+   *  - Every populated section keeps its first item (index 0) visible.
+   *  - Leftover height prioritizes Working (up to 3 visible rows first), then round-robins across
+   *    Active, Working, Pinned and open Older, then Snoozed and Settled.
+   *  - Expanding a section keeps its toggle anchored at the unexpanded cut (P6) and flips to
+   *    "Show fewer"; if everything fits naturally, stale "Show fewer" toggles vanish. */
+  const FIT_SECTIONS = Object.freeze(["pinned", "active", "older", "needs-input", "dont-settle", "read-first", "other", "working", "snoozed", "settled"]);
+  const FIT_PRIMARY = Object.freeze(["active", "working", "pinned", "older", "needs-input", "dont-settle", "read-first", "other"]);
+  const FIT_SECONDARY = Object.freeze(["snoozed", "settled"]);
+  function fitSectionsPlan(sections, availableHeight, opts = {}) {
+    const list = Array.isArray(sections) ? sections : [];
+    const foldH = Number.isFinite(opts.foldHeight) && opts.foldHeight > 0 ? opts.foldHeight : 29;
+    const primaryOrder = Array.isArray(opts.primaryOrder) && opts.primaryOrder.length ? opts.primaryOrder : FIT_PRIMARY;
+    const out = Object.create(null);
+    const blank = (n) => ({
+      folded: Array(n).fill(false),
+      hiddenCount: 0,
+      displayHidden: 0,
+      showToggle: false,
+      toggleAfterIndex: -1,
+      toggleMode: null,
+      overridesShelfToggle: false,
+      hideNativeMore: false,
+    });
+    if (!Number.isFinite(availableHeight)) {
+      for (const s of list) out[s.id] = blank(Array.isArray(s.items) ? s.items.length : 0);
+      return { naturalFit: true, sections: out };
+    }
+    const prepared = list.map((s) => {
+      const items = Array.isArray(s.items) ? s.items : [];
+      const heights = [];
+      const prot = [];
+      let totalItemH = 0;
+      for (let i = 0; i < items.length; i++) {
+        const h = Number.isFinite(items[i]?.height) && items[i].height > 0 ? items[i].height : 36;
+        heights.push(h);
+        prot.push(Boolean(items[i]?.protected));
+        totalItemH += h;
+      }
+      const extraHidden = Number.isInteger(s.extraHidden) && s.extraHidden > 0 ? s.extraHidden : 0;
+      const shelfToggleH = extraHidden > 0 && Number.isFinite(s.shelfToggleH) && s.shelfToggleH > 0 ? s.shelfToggleH : 0;
+      const nativeMoreH = Number.isFinite(s.nativeMoreH) && s.nativeMoreH > 0 ? s.nativeMoreH : 0;
+      const unexpandedFooterH = shelfToggleH + nativeMoreH;
+      return {
+        id: s.id,
+        items,
+        heights,
+        prot,
+        totalItemH,
+        extraHidden,
+        shelfToggleH,
+        nativeMoreH,
+        unexpandedFooterH,
+        expanded: Boolean(s.expanded),
+        anchorIndex: Number.isInteger(s.anchorIndex) ? s.anchorIndex : -1,
+        tookShelf: Boolean(s.tookShelf),
+        userExpandedShelf: Boolean(s.userExpandedShelf),
+      };
+    });
+    const naturalTotal = prepared.reduce((sum, s) => sum + s.totalItemH + s.unexpandedFooterH, 0);
+    if (naturalTotal <= availableHeight) {
+      for (const s of prepared) out[s.id] = blank(s.items.length);
+      return { naturalFit: true, sections: out };
+    }
+    const byId = Object.create(null);
+    for (const s of prepared) byId[s.id] = s;
+
+    // Allocate contiguous leading prefix cuts (0..cut[s]-1) from heights alone, then reserve height
+    // ONLY for protected rows that genuinely sit below the cut in a folded section. Clicking or
+    // focusing any already-visible row (above the cut or inside an expanded section) never alters
+    // budgets, row counts, or toggle placement, eliminating mid-click and post-click thread shifts.
+    const allocate = (outProt) => {
+      const cut = Object.create(null);
+      let used = 0;
+      const hiddenRemaining = (s, k) => {
+        const pset = outProt?.[s.id];
+        let count = 0;
+        for (let i = k; i < s.items.length; i++) if (!pset?.has(i)) count++;
+        return count;
+      };
+      for (const s of prepared) {
+        const minCut = s.items.length > 0 ? 1 : 0;
+        cut[s.id] = minCut;
+        if (minCut) used += s.heights[0];
+        const pset = outProt?.[s.id];
+        if (pset) for (const idx of pset) if (idx >= minCut) used += s.heights[idx];
+        if (hiddenRemaining(s, minCut) > 0) used += foldH;
+        else used += s.unexpandedFooterH;
+      }
+      let rem = Math.max(0, availableHeight - used);
+      const costOfNext = (s) => {
+        const k = cut[s.id];
+        if (k >= s.items.length) return Infinity;
+        const pset = outProt?.[s.id];
+        const rowCost = pset?.has(k) ? 0 : s.heights[k];
+        const hadHidden = hiddenRemaining(s, k) > 0;
+        const willHaveHidden = hiddenRemaining(s, k + 1) > 0;
+        // Revealing the last hidden row removes our fold control (restoring shelfToggleH/nativeMoreH if needed).
+        const toggleDelta = hadHidden && !willHaveHidden ? (s.unexpandedFooterH - foldH) : 0;
+        return Math.max(0, rowCost + toggleDelta);
+      };
+      const tryGrow = (s) => {
+        if (!s) return false;
+        const c = costOfNext(s);
+        if (c <= rem) {
+          cut[s.id]++;
+          rem -= c;
+          return true;
+        }
+        return false;
+      };
+      // Phase 1: prioritize Working up to 3 visible rows so active runs stay visible at a glance.
+      const work = byId.working;
+      if (work) {
+        const target = Math.min(3, work.items.length);
+        const visWork = () => {
+          const pset = outProt?.working;
+          let extra = 0;
+          if (pset) for (const idx of pset) if (idx >= cut.working) extra++;
+          return cut.working + extra;
+        };
+        while (visWork() < target && tryGrow(work)) { /* grow working */ }
+      }
+      // Phase 2: fair round-robin across primary sections (Active, Working, Pinned, open Older, and Result Groups).
+      let progressed = true;
+      while (progressed) {
+        progressed = false;
+        for (const id of primaryOrder) if (tryGrow(byId[id])) progressed = true;
+      }
+      // Phase 3: leftover vertical space fills secondary shelves (Snoozed, Settled).
+      progressed = true;
+      while (progressed) {
+        progressed = false;
+        for (const id of FIT_SECONDARY) if (tryGrow(byId[id])) progressed = true;
+      }
+      return cut;
+    };
+
+    // Pass 1: pure, protection-independent sequential cuts.
+    let cut = allocate(null);
+
+    // Pass 2 (only if a non-expanded section has a protected row strictly below its cut):
+    // reserve height for those out-of-cut protected rows so the viewport still fits without scrolling.
+    let outProt = null;
+    for (const s of prepared) {
+      if (s.expanded || s.userExpandedShelf) continue;
+      for (let i = cut[s.id]; i < s.items.length; i++) {
+        if (s.prot[i]) {
+          outProt ??= Object.create(null);
+          (outProt[s.id] ??= new Set()).add(i);
+        }
+      }
+    }
+    if (outProt) {
+      cut = allocate(outProt);
+      let added = false;
+      for (const s of prepared) {
+        if (s.expanded || s.userExpandedShelf) continue;
+        for (let i = cut[s.id]; i < s.items.length; i++) {
+          if (s.prot[i] && !outProt[s.id]?.has(i)) {
+            (outProt[s.id] ??= new Set()).add(i);
+            added = true;
+          }
+        }
+      }
+      if (added) cut = allocate(outProt);
+    }
+
+    for (const s of prepared) {
+      const n = s.items.length;
+      const folded = Array(n).fill(false);
+      const hiddenIndices = [];
+      for (let i = cut[s.id]; i < n; i++) {
+        if (!s.expanded && !s.userExpandedShelf && s.prot[i]) continue;
+        hiddenIndices.push(i);
+      }
+      if (!hiddenIndices.length) {
+        out[s.id] = blank(n);
+        continue;
+      }
+      if (s.userExpandedShelf) {
+        // User explicitly expanded this shelf via shelfLimits' own toggle; don't re-fold or duplicate "Show fewer".
+        out[s.id] = blank(n);
+        continue;
+      }
+      const defaultAnchor = Math.max(0, hiddenIndices[0] - 1);
+      if (s.expanded) {
+        const toggleAfterIndex = s.anchorIndex >= 0 && s.anchorIndex < n ? s.anchorIndex : defaultAnchor;
+        out[s.id] = {
+          folded,
+          hiddenCount: 0,
+          displayHidden: 0,
+          showToggle: true,
+          toggleAfterIndex,
+          toggleMode: "fewer",
+          overridesShelfToggle: s.tookShelf,
+          hideNativeMore: false,
+        };
+        continue;
+      }
+      for (const idx of hiddenIndices) folded[idx] = true;
+      const hiddenCount = hiddenIndices.length;
+      const isShelf = s.id === "snoozed" || s.id === "settled";
+      out[s.id] = {
+        folded,
+        hiddenCount,
+        displayHidden: hiddenCount + s.extraHidden,
+        showToggle: true,
+        toggleAfterIndex: defaultAnchor,
+        toggleMode: "more",
+        overridesShelfToggle: isShelf,
+        hideNativeMore: s.id === "settled",
+      };
+    }
+    return { naturalFit: false, sections: out };
+  }
+
   /** Gaps by time: for neighbouring rows' age times (ms, newest first; null = unknown), whether a
    *  gap goes before each row. Only where both times are known and the older row was last active
    *  at least GAP_MIN minutes before the newer one; a fixed threshold, so unchanged threads never
@@ -3140,15 +4031,35 @@
     return m && m.index > 0 ? m[1] : "";
   }
 
+  /** The Claude verdict line's parts (tier name, today's points, the hub's pooled Fable warning, stops). `tier` is the
+   *  hub tier line when one is shown (then the tier name and stops are left to it). "(stale)" marks a stale read or
+   *  a pooled tier held from a stale reading, once. The pooled Fable clause names its plan, from the pooled note
+   *  ("Fable pace (hub: Ultra 2): ..."), so a warning about a backup plan never reads as the direct account's. */
+  function claudeVerdictParts(vd, vFresh, tier) {
+    if (!vd) return [];
+    const has = (x) => x !== undefined && x !== null && Number.isFinite(Number(x));
+    const today = vd.today && has(vd.today.share) ? `today ${has(vd.today.spent) ? Number(vd.today.spent).toFixed(1) : "—"} of ${Number(vd.today.share).toFixed(1)} points` : "";
+    const name = String(vd.tierName ?? vd.tier ?? "tier unknown");
+    const stale = (!vFresh || vd.poolStale) && !/\(stale\)/.test(name) ? " (stale)" : "";
+    const plan = typeof vd.fablePaceNote === "string" ? /^Fable pace \(hub: ([^)]{1,40})\)/.exec(vd.fablePaceNote)?.[1] : null;
+    const clause = typeof vd.fablePaceClause === "string" ? vd.fablePaceClause.replace(/^\s*·\s*/, "").trim() : "";
+    return [tier ? "" : name + stale, today, clause ? (plan ? `${plan}: ${clause}` : clause) : "",
+      !tier && vd.stops?.length ? `stops: ${vd.stops.join(", ")}` : ""].filter(Boolean);
+  }
+
   const core = {
+    claudeVerdictParts,
     rowAgeHours, olderCutoff, olderRows, olderTitle, OLDER_AFTER, TITLE_LINES, titleSuffix, gapsBefore,
-    SHELF_UNITS, SHELF_UNIT_MS, SHELF_LIMITS, defaultShelfRule, normalizeShelfRule, shelfRuleEqual, isShelfTimeRule, shelfRuleSummary, parseShelfInput, parseSettledBadgeInterval, shelfSnapshotOrderValid, evaluateShelfRowTime, shelfFoldPlan, shelfScopeChanged,
-    DEFAULTS, POP_KINDS, readSpots, spotFrom, clearSpot, LEGACY_PRESETS, INTERFACE_TARGETS, FONT_ROLES, HIST, bLegend, readSettings, fontVisible, fontUserHidden, fontListed, fontOptions, fontNeighbor, fontTags, T3_FONTS, parseRoute, widthPct, widthLines, screenBlock, storyBlock, fontMenuMark, fontMenuMarkAfterPill, hideFootCopy, fitSwapKeep,
+    SHELF_UNITS, SHELF_UNIT_MS, SHELF_LIMITS, defaultShelfRule, normalizeShelfRule, shelfRuleEqual, isShelfTimeRule, shelfRuleSummary, parseShelfInput, parseSettledBadgeInterval, shelfSnapshotOrderValid, evaluateShelfRowTime, shelfFoldPlan, shelfScopeChanged, FIT_SECTIONS, fitSectionsPlan,
+    RESULT_GROUPS, RESULT_GROUP_IDS, RESULT_GROUP_RANK, WORKING_GRACE_MS, SECTION_ORDER_DEFAULT, SECTION_META, normalizeSectionOrder, sectionOrderIsDefault, moveSectionOrder, reorderSectionOrder, normalizeResultGroupOpen, classifyRowResultGroup, isFailureHold, workFailHeaderPillText, workFailHeaderAriaSuffix, resolveWorkingHysteresis,
+    DEFAULTS, POP_KINDS, readSpots, spotFrom, clearSpot, LEGACY_PRESETS, INTERFACE_TARGETS, FONT_ROLES, HIST, bLegend, readSettings, fontVisible, fontUserHidden, fontListed, fontOptions, fontNeighbor, fontTags, T3_FONTS, parseRoute, hasDraft, widthPct, widthLines, screenBlock, storyBlock, fontMenuMark, fontMenuMarkAfterPill, hideFootCopy, fitSwapKeep,
     FONT_GROUPS, normalizeCatalog, FONT_TEXT, BOLD_SAME_CHECKED, firstFamily, usageSentence, fontAbout, creditText, besideSpot, normId, fmtPct, fmtAge, fmtReset, fmtWhen,
+    HUB_STALE_MS, fmtClockCompact, collectScoped, figureStale, hubCarrierStale, mergeHubClaude, withProjections, passed, future, exhausted, hubRead, hubAccountEval, hubChipCandidate, hubSummaryLine, hubTierLine, hubAccountTags, hubSourceText, effectiveClaudeRoute, windowForecast, fableForecastSuppressed, multiForecast,
     effectiveFontPick, resolveFontGraph, fontLinkWouldCycle, FONT_SIMILAR_GROUPS, similarFontAreas, usagePageHash, usageContainerMatches,
-    FOOTER_TEAM, FOOTER_MADE_MODES, FOOTER_MADE_GROUPS, FOOTER_MADE_BADGES, FOOTER_MADE_PREVIEWS, FOOTER_CARD, FOOTER_MADE, FOOTER_DETAILS, footerPass, madePass, madeCount, holdMadeFromEl, isTailnetUrl, dayHeadingFor, computeFloatPos, isMiniPlayerStore, isRightPanelStore, isBrowserSurfaceStore, findMiniPlayerStores, hasMeasuredBrowserSurface, isAlreadyFloatingTab, activeBrowserTabIdFromRightPanel, tryFloatViaStores, findMarkdownPreviewCtx, resolvePreviewTarget, findPreviewPanelFloatAction, enhanceMadeLists, newestAssistantId, timelineFromFiber, readHostTimeline, hostNewestId, laneIsWide, macAppOn, readMacPlatform, rootAttrs, parseThreadItem, burnView, burnTargets, gateLabel, windowBounds, paceOf, projectT3Config, labsFromT3, mergeLabs, labView, views, visibleLabs, mostConstrained, composerSummary, compactLabel, bTooltip, bGeometry,
-    forecast, seriesSegments, mergeSeries, dGeometry, fmtClock, lowRefills, compactParts, composerLabel, labUsageFailedSince, toolGates, labsForMerge, labFailure, handoverGate, HANDOVER_REQUEST, chainLabel, contrast, STALE_MS, T3_STALE_MS,
+    FOOTER_TEAM, FOOTER_MADE_MODES, FOOTER_MADE_GROUPS, FOOTER_MADE_BADGES, FOOTER_MADE_PREVIEWS, FOOTER_CARD, FOOTER_MADE, FOOTER_DETAILS, footerPass, madePass, madeCount, holdMadeFromEl, isTailnetUrl, dayHeadingFor, computeFloatPos, isMiniPlayerStore, isRightPanelStore, isBrowserSurfaceStore, findMiniPlayerStores, hasMeasuredBrowserSurface, isAlreadyFloatingTab, activeBrowserTabIdFromRightPanel, tryFloatViaStores, findMarkdownPreviewCtx, resolvePreviewTarget, findPreviewPanelFloatAction, enhanceMadeLists, markFooterMixedSubs, newestAssistantId, timelineFromFiber, readHostTimeline, hostNewestId, laneIsWide, macAppOn, readMacPlatform, rootAttrs, parseThreadItem, burnView, burnTargets, needsTargets, needsPillText, needsAriaLabel, needsHeaderPillText, needsHeaderAriaSuffix, gateLabel, windowBounds, paceOf, projectT3Config, labsFromT3, mergeLabs, labView, views, visibleLabs, mostConstrained, composerSummary, compactLabel, bTooltip, bGeometry,
+    forecast, seriesSegments, mergeSeries, dGeometry, fmtClock, lowRefills, compactParts, composerLabel, labUsageFailedSince, antigravityUsageFailedSince, grokUsageFailedSince, toolGates, labsForMerge, labFailure, antigravityFailure, grokFailure, handoverGate, HANDOVER_REQUEST, chainLabel, contrast, STALE_MS, T3_STALE_MS,
     DETAILS_MODES, detailsCorridor, inRect,
+    fmtShortAge, fmtLastMsgExact, fmtLastMsgTooltip, classifyLastMsgSlot,
     wrapMatchMedia, refreshNarrowSidebar, sidebarCands, lineCands, lineGroups, lineLayout, fitParts, plain, forecastBlocks, fableForecast, fableLegend, scopedRowText, spokenUsage, shortBarText, scopedModelOf, resetsTogether, stopLeftOf, lowScoped,
   };
   if (W.__T3X_TEST__) {
@@ -3167,6 +4078,9 @@
   let lastState = null; // last /state response (shared by every surface)
   let route = parseRoute(location.hash);
   let routeToken = 0;
+  let enteredAt = Date.now();
+  let composerHasText = false;
+  const readingTab = "tab-" + Date.now() + "-" + Math.random().toString(36).slice(2);
   let paused = false;
   let observer = null;
   const errors = [];
@@ -3265,7 +4179,7 @@
 
   // ---------- <html> switches for the CSS-only parts ----------
 
-  const ROOT_ATTRS = ["data-t3x-title-fit", "data-t3x-selecting", "data-t3x-tight", "data-t3x-compact", "data-t3x-pinned-label", "data-t3x-fold", "data-t3x-older-open", "data-t3x-onerow", "data-t3x-title-lines", "data-t3x-gaps", "data-t3x-inline-icon", "data-t3x-project-full", "data-t3x-working", "data-t3x-keep-sidebar", "data-t3x-marker", "data-t3x-footer-team", "data-t3x-footer-made", "data-t3x-footer-made-group", "data-t3x-footer-made-badges", "data-t3x-footer-made-preview", "data-t3x-mac-app", "data-t3x-fh", "data-t3x-fb", "data-t3x-fm", ...TARGETS.map((t) => `data-t3x-ft-${t}`)];
+  const ROOT_ATTRS = ["data-t3x-title-fit", "data-t3x-selecting", "data-t3x-tight", "data-t3x-compact", "data-t3x-pinned-label", "data-t3x-fold", "data-t3x-older-open", "data-t3x-onerow", "data-t3x-title-lines", "data-t3x-gaps", "data-t3x-inline-icon", "data-t3x-project-full", "data-t3x-working", "data-t3x-result-groups", "data-t3x-fit", "data-t3x-snoozed-hat", "data-t3x-settled-done", "data-t3x-last-msg", "data-t3x-keep-sidebar", "data-t3x-marker", "data-t3x-footer-team", "data-t3x-footer-made", "data-t3x-footer-made-group", "data-t3x-footer-made-badges", "data-t3x-footer-made-preview", "data-t3x-mac-app", "data-t3x-fh", "data-t3x-fb", "data-t3x-fm", ...TARGETS.map((t) => `data-t3x-ft-${t}`)];
   // T3 owns wrapping for the rest of the window's lifetime once a customizable row appears.
   let nativeTitles = false;
   function applyRootAttrs() {
@@ -3432,17 +4346,21 @@
     if (disposed) return;
     if (inflight && !fresh && inflight.token === routeToken) return inflight.p;
     const token = routeToken; // changes on navigation and on teardown
-    const thread = route.kind === "thread" ? route.threadId : "";
+    const sentRoute = { ...route };
+    const thread = sentRoute.kind === "thread" ? sentRoute.threadId : "";
+    const env = sentRoute.kind === "thread" ? sentRoute.environmentId : "";
     const ctrl = new AbortController();
     requests.add(ctrl);
     const kill = setTimeout(() => ctrl.abort(), fresh ? 20e3 : 10e3);
     const current = () => !disposed && token === routeToken;
-    const p = fetch(`${BASE}state?thread=${encodeURIComponent(thread)}${fresh ? "&fresh=1" : ""}`, { cache: "no-store", signal: ctrl.signal })
+    const p = fetch(`${BASE}state?thread=${encodeURIComponent(thread)}&env=${encodeURIComponent(env)}${fresh ? "&fresh=1" : ""}`, { cache: "no-store", signal: ctrl.signal })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`state ${r.status}`))))
       .then((st) => {
         if (!current()) return; // a response for the previous thread, or for a torn-down copy
         const priorBuild = lastState?.t3Build?.full, priorMain = lastState?.t3MainJs;
-        lastState = { ...st, receivedAt: Date.now() };
+        const firstLocalView = st.localEnvironmentId && st.localEnvironmentId !== lastState?.localEnvironmentId;
+        lastState = { ...st, claudeRoute: effectiveClaudeRoute(st, sentRoute, parseRoute(location.hash)), receivedAt: Date.now() };
+        if (firstLocalView) fetchSettle(true);
         if (priorBuild !== st.t3Build?.full || priorMain !== st.t3MainJs) checkCancel("build");
         checkVersionReady.then(() => checkWake());
         render();
@@ -3480,16 +4398,62 @@
       if (!wanted.has(el)) el.removeAttribute("data-t3x-usage-page");
     }
   }
+  // T3 saves drafts after an input debounce. Only signal a local departure,
+  // never focus loss, an open tab, a settings refresh, or a changed reply.
+  function hasUnsentDraft(env, tid) {
+    try {
+      return hasDraft(localStorage.getItem("t3code:composer-drafts:v1"), env, tid);
+    } catch { return true; }
+  }
+  function readingView() {
+    const q = new URLSearchParams({tab: readingTab});
+    const env = lastState?.localEnvironmentId;
+    const current = parseRoute(location.hash);
+    if (!env || current.kind === "unknown") { q.set("unknown","1"); return q; }
+    const active = current.kind === "thread" && normId(current.environmentId) === normId(env) && current.threadId;
+    if (active) q.set("active", active);
+    try {
+      const ids = draftIds(localStorage.getItem("t3code:composer-drafts:v1"), env);
+      for (const marker of D.querySelectorAll('[data-testid^="sidebar-draft-indicator-"]')) {
+        const tid = extractRowThreadId(marker.closest("li"), env) || marker.dataset.testid.slice("sidebar-draft-indicator-".length);
+        if (tid) ids.add(tid);
+      }
+      if (active && D.querySelector('[data-testid="composer-editor"]')?.textContent?.trim()) ids.add(active);
+      if (ids.size > 50 || [...ids].some(id => !/^[A-Za-z0-9:%._-]{1,200}$/.test(id))) q.set("unknown","1");
+      else for (const id of ids) q.append("draft", id);
+    } catch { q.set("unknown","1"); }
+    return q;
+  }
+  function leaveReply(previous, next) {
+    if (!isLocalThread() || previous.threadId === next.threadId || !settleData?.ok) return;
+    const { threadId: tid, environmentId: env } = previous;
+    const info = settleData.threads[tid];
+    if (!info?.replyId || !info.onLeave || info.holdMode === "keep" || info.pinned) return;
+    const now = Date.now();
+    if (D.visibilityState !== "visible" || !D.hasFocus() || now - enteredAt < 1500 ||
+        (info.replyAt && now - info.replyAt < 2000)) return;
+    const token = routeToken + 1;
+    later(750, () => {
+      if (disposed || token !== routeToken || parseRoute(location.hash).threadId === tid || hasUnsentDraft(env, tid)) return;
+      const latest = settleData?.threads?.[tid];
+      if (latest?.replyId !== info.replyId || !latest.onLeave || latest.holdMode === "keep") return;
+      applyReadHold(tid, "leave", info.replyId);
+    });
+  }
   function checkRoute() {
     if (disposed) return false;
     syncUsageMarker();
     const next = parseRoute(location.hash);
     if (JSON.stringify(next) === JSON.stringify(route)) return false;
+    leaveReply(route, next);
     route = next;
+    composerHasText = false;
+    enteredAt = Date.now();
     routeToken++;
+    fetchSettle(true);
     checkCancel("hash");
     checkVersionReady.then(() => checkWake(true));
-    if (lastState) lastState = { ...lastState, handover: { ...(lastState.handover ?? {}), chain: null } }; // clear on navigation
+    if (lastState) lastState = { ...lastState, claudeRoute: "hub", claudeRouteFor: null, claudeRouteEnv: null, handover: { ...(lastState.handover ?? {}), chain: null } }; // clear on navigation
     if (pop?.kind === "chain" || pop?.kind === "handover") closePopover();
     checkUI();
     fetchState();
@@ -3790,9 +4754,21 @@
 
   // ---------- the one model every usage place reads ----------
 
+  function hubOptions(now) {
+    const claudeHub = toolGates(lastState).labUsage ? lastState?.usage?.claudeHub : null;
+    return { claudeHub, route: effectiveClaudeRoute(lastState, route, parseRoute(location.hash)),
+      carrierStale: hubCarrierStale(claudeHub, now, { labUsage: labFailure(lastState, lastState?.transportFailedAt) })
+        || figureStale(lastState?.usage?.fetchedAt, now, STALE_MS) };
+  }
+
   function currentViews(now = Date.now()) {
-    const fails = { labUsage: labFailure(lastState, lastState?.transportFailedAt ?? null), t3: t3.failedAt };
-    return views(mergeLabs(t3.labs, labsForMerge(lastState)), now, fails);
+    const fails = {
+      labUsage: labFailure(lastState, lastState?.transportFailedAt ?? null),
+      antigravity: antigravityFailure(lastState, lastState?.transportFailedAt ?? null),
+      grok: grokFailure(lastState, lastState?.transportFailedAt ?? null),
+      t3: t3.failedAt,
+    };
+    return views(mergeLabs(t3.labs, labsForMerge(lastState), { now, fails, ...hubOptions(now), claudeInstances: lastState?.claudeInstances }), now, fails);
   }
 
   // ---------- B glyphs ----------
@@ -3807,9 +4783,11 @@
     if (g.fillW > 0) kids.push(s("rect", { class: "t3x-b-fill", x: 0, y: g.track.y, width: g.fillW, height: g.track.h, rx: g.track.r, fill: v.colour }));
     if (g.fable) {
       const f = g.fable;
-      kids.push(s("rect", { class: "t3x-b-track", x: f.track.x, y: f.track.y, width: f.track.w, height: f.track.h, rx: f.track.r }));
-      if (f.zero) kids.push(s("rect", { class: "t3x-b-zero", x: f.zero.x, y: f.zero.y, width: f.zero.w, height: f.zero.h, rx: 1 }));
-      if (f.fillW > 0) kids.push(s("rect", { class: "t3x-b-fill", x: 0, y: f.track.y, width: f.fillW, height: f.track.h, rx: f.track.r, fill: v.colour }));
+      const thin = [];
+      thin.push(s("rect", { class: "t3x-b-track", x: f.track.x, y: f.track.y, width: f.track.w, height: f.track.h, rx: f.track.r }));
+      if (f.zero) thin.push(s("rect", { class: v.hub && !known(v.stopLeft) ? "t3x-b-end" : "t3x-b-zero", x: f.zero.x, y: f.zero.y, width: f.zero.w, height: f.zero.h, rx: 1 }));
+      if (f.fillW > 0) thin.push(s("rect", { class: "t3x-b-fill", x: 0, y: f.track.y, width: f.fillW, height: f.track.h, rx: f.track.r, fill: v.colour }));
+      kids.push(s("g", { class: v.hub && v.barScoped?.stale ? "t3x-dim" : null }, thin));
     }
     if (g.stop) kids.push(s("line", { class: "t3x-b-stop", x1: g.stop.x, x2: g.stop.x, y1: g.stop.y1, y2: g.stop.y2 }));
     if (g.needle) kids.push(s("line", { class: "t3x-b-needle", x1: g.needle.x, x2: g.needle.x, y1: g.needle.y1, y2: g.needle.y2 }));
@@ -4073,6 +5051,15 @@
     const lu = lastState?.usage ?? {};
     const gates = toolGates(lastState);
     const luFailed = labFailure(lastState, lastState?.transportFailedAt ?? null);
+    const agFailed = antigravityFailure(lastState, lastState?.transportFailedAt ?? null);
+    const grokFailed = grokFailure(lastState, lastState?.transportFailedAt ?? null);
+    const opts = typeof hubOptions === "function" ? hubOptions(now) : {};
+    const summary = opts.claudeHub ? hubSummaryLine(vs, now, opts) : null;
+    const tier = hubTierLine(vs.find((v) => v.id === "claude"), summary, now, { labUsage: luFailed });
+    const heading = (v) => h("h3", {}, h("span", { class: "t3x-swatch", style: `background:${v.colour}` }), v.name,
+      hubAccountTags(v, lastState?.claudeInstances, now).map((tag) => h("span", {
+        class: tag === "unavailable" || tag.startsWith("cooling until") ? "t3x-hub-warn" : "t3x-hub-tag", text: tag,
+      })), v.stale ? h("span", { class: "t3x-tag", text: "stale" }) : null);
     const width = 312;
     const section = (v) => {
       const fc = forecast(v, now);
@@ -4088,26 +5075,31 @@
             ? h("b", { text: `blocked by the ${v.longAdj} limit until ${fmtWhen(v.long.resetsAt)}` })
             : [h("b", { text: `${fmtPct(v.sp.left)} left` }), ` · even pace ${known(v.sp.timeLeft) ? `${v.sp.timeLeft}% left` : "—"} · ${fmtReset(v.short.resetsAt, now)}${v.sp.pace === "ahead" ? " · ahead of its clock" : ""}`])));
       }
-      if (gates.labUsage && fc.source === "lab-usage") rows.push(h("div", { class: "t3x-row" }, h("span", { class: "t3x-row-name", text: "Projection" }), h("span", { class: "t3x-row-val", text: `about ${Math.round(v.long.projection)}% used at reset (lab-usage, allowing for manual resets)` })));
-      else if (fc.source === "average") rows.push(h("div", { class: "t3x-row" }, h("span", { class: "t3x-row-name", text: "Projection" }), h("span", { class: "t3x-row-val", text: `about ${Math.round(fc.endUsed)}% used at reset (average since the window started)` })));
+      const projectionLabel = multiForecast(v) ? "Week projection" : "Projection";
+      if (gates.labUsage && fc.source === "lab-usage") rows.push(h("div", { class: "t3x-row" }, h("span", { class: "t3x-row-name", text: projectionLabel }), h("span", { class: "t3x-row-val", text: `about ${Math.round(v.long.projection)}% used at reset (lab-usage, allowing for manual resets)` })));
+      else if (fc.source === "average") rows.push(h("div", { class: "t3x-row" }, h("span", { class: "t3x-row-name", text: projectionLabel }), h("span", { class: "t3x-row-val", text: `about ${Math.round(fc.endUsed)}% used at reset (average since the window started)` })));
+      const coolingLabel = v.hub && hubAccountEval(v, now).fableCoolingLabel;
+      const coolingWord = () => coolingLabel ? h("div", { class: "t3x-fable-cool", text: coolingLabel }) : null;
       for (const e of v.scoped ?? []) {
         const row = scopedRowText(e, v, now);
-        rows.push(h("div", { class: "t3x-row" }, h("span", { class: "t3x-row-name", text: e.name }),
-          h("span", { class: "t3x-row-val" }, h("b", { text: row.lead }), row.rest ? ` · ${row.rest}` : "",
+        rows.push(h("div", { class: `t3x-row${v.hub && e.stale ? " t3x-row-stale" : ""}` }, h("span", { class: "t3x-row-name", text: e.name }),
+          h("span", { class: "t3x-row-val" }, e.model === "fable" ? coolingWord() : null, h("b", { text: row.lead }), row.rest ? ` · ${row.rest}` : "",
             row.second ? h("div", { text: row.second }) : null)));
       }
       for (const e of v.scopedNoReading ?? []) {
         rows.push(h("div", { class: "t3x-row" }, h("span", { class: "t3x-row-name", text: e.name }),
-          h("span", { class: "t3x-row-val", text: `${e.name}: no reading` })));
+          h("span", { class: "t3x-row-val" }, e.model === "fable" ? coolingWord() : null, `${e.name}: no reading`)));
+      }
+      if (v.headersOnly || coolingLabel && !v.fable && !v.scopedNoReading?.some((e) => e.model === "fable")) {
+        rows.push(h("div", { class: "t3x-row" }, h("span", { class: "t3x-row-name", text: "Fable" }), h("span", { class: "t3x-row-val" }, coolingWord(), "—")));
       }
       if (lp.bounds?.assumed) rows.push(h("div", { class: "t3x-muted", text: `Pace assumed: ${v.name} doesn't report its window length (taken as ${lp.bounds.assumed === "week" ? "7 days" : "the calendar month"} before the reset).` }));
       // Claude's tier and today's share; Codex's gate, level and resets (lab-usage), shown only from a fresh read.
       const vd = v.verdict;
       const vFresh = vd && v.verdictLive !== false && known(v.verdictAt) && now - v.verdictAt <= STALE_MS && !luFailed;
-      if (gates.labUsage && vd && v.id === "claude") {
-        rows.push(h("div", { class: "t3x-line" }, vd.tierName ?? vd.tier ?? "tier unknown", vFresh ? "" : " (stale)",
-          vd.today && known(vd.today.share) ? ` · today ${known(vd.today.spent) ? vd.today.spent.toFixed(1) : "—"} of ${vd.today.share.toFixed(1)} points` : "",
-          vd.stops?.length ? ` · stops: ${vd.stops.join(", ")}` : ""));
+      if (gates.labUsage && vd && v.id === "claude" && (!v.hub || vd.tier != null || vd.tierName || vd.today || vd.stops?.length)) {
+        const parts = claudeVerdictParts(vd, vFresh, tier);
+        if (parts.length) rows.push(h("div", { class: "t3x-line", text: parts.join(" · ") }));
       }
       if (gates.labUsage && v.id === "codex") {
         rows.push(h("div", { class: "t3x-line" },
@@ -4125,15 +5117,14 @@
       const blocks = forecastBlocks(v, now);
       const fableSamples = history.bySeries[`${v.id}:scoped:fable`] ?? [];
       return h("section", { class: `t3x-lab${v.stale ? " t3x-stale" : ""}` },
-        h("h3", {}, h("span", { class: "t3x-swatch", style: `background:${v.colour}` }), v.name, v.stale ? h("span", { class: "t3x-tag", text: "stale" }) : null),
+        heading(v),
         h("div", { class: "t3x-b-big", title: bTooltip(v, now) }, bSvg(v, width, 22, "lg")),
         dSvg(v, samples, now, width, 64, fableSamples),
         blocks.lines.map((line) => h("div", { class: `t3x-fc t3x-fc-${line.kind}`, text: line.text })),
         rows,
-        h("div", { class: "t3x-muted", text: `${v.source === "t3" ? "T3's reading" : "lab-usage's reading"} ${fmtAge(v.age)}` }));
+        h("div", { class: "t3x-muted", text: hubSourceText(v) ?? `${v.source === "t3" ? "T3's reading" : v.source === "antigravity-usage" ? "Antigravity reading" : v.source === "grok-usage" ? "Grok reading" : "lab-usage's reading"} ${fmtAge(v.age)}` }));
     };
     const withData = vs.filter((v) => v.hasData);
-    const unknown = vs.filter((v) => !v.hasData && v.showUnknown);
     const without = vs.filter((v) => !v.hasData && !v.showUnknown);
     const t3Note = t3.state === "ok" || t3.state === "waiting" ? null
       : t3.state === "absent" || t3.state === "missing" ? "T3 hasn't saved any quota readings on this Mac yet."
@@ -4142,19 +5133,23 @@
       : "Couldn't read T3's saved quota readings just now.";
     return [
       h("header", { class: "t3x-pop-head" }, h("strong", { text: "Usage · This Mac" }),
-        h("span", { class: "t3x-muted", text: t3.readAt ? `T3 cache read ${fmtAge(now - t3.readAt)}` : lu.fetchedAt ? `lab-usage updated ${fmtAge(now - lu.fetchedAt)}` : "not read yet" })),
+        h("span", { class: "t3x-muted", text: t3.readAt ? `T3 cache read ${fmtAge(now - t3.readAt)}` : lu.fetchedAt ? `lab-usage updated ${fmtAge(now - lu.fetchedAt)}` : lu.antigravityFetchedAt ? `Antigravity updated ${fmtAge(now - lu.antigravityFetchedAt)}` : lu.grokFetchedAt ? `Grok updated ${fmtAge(now - lu.grokFetchedAt)}` : "not read yet" })),
+      summary ? h("div", { class: "t3x-hub-line", text: summary.text }) : null,
+      tier ? h("div", { class: "t3x-hub-tier", text: tier.text, title: tier.title }) : null,
       h("div", { class: "t3x-legend" }, h("div", { text: bLegend(withData) }), ...fableLegend(withData).filter((text) => text.startsWith("Thin bar")).map((text) => h("div", { text })), h("div", { text: `Strip: time across the window, height = % used. Dashed diagonal = even pace; solid = measured; faint dashes = estimated before logging; dots = projection; ✕ = estimated run-out.${withData.some((v) => v.short) ? ` Lane below: the ${[...new Set(withData.filter((v) => v.short).map((v) => v.shortWord))].join(" or ")} window at its real time, filled to its own % used.` : ""}` }),
         ...fableLegend(withData).filter((text) => !text.startsWith("Thin bar")).map((text) => h("div", { text }))),
       lastState?.transportFailedAt ? h("div", { class: "t3x-warn", text: `Couldn't reach the add-ons service ${fmtAge(now - lastState.transportFailedAt)}; its numbers are marked stale.` })
         : luFailed ? h("div", { class: "t3x-warn", text: `lab-usage's last refresh failed ${fmtAge(now - luFailed)}; its numbers are marked stale.` }) : null,
-      t3Note ? h("div", { class: "t3x-warn", text: t3Note + (withData.some((v) => v.source === "lab-usage") ? " Showing lab-usage readings." : "") }) : null,
-      withData.length ? withData.map(section) : h("div", { class: "t3x-muted", text: "No usage readings yet." }),
-      unknown.map((v) => h("section", { class: `t3x-lab${v.stale ? " t3x-stale" : ""}` },
-        h("h3", {}, h("span", { class: "t3x-swatch", style: `background:${v.colour}` }), v.name, v.stale ? h("span", { class: "t3x-tag", text: "stale" }) : null),
-        h("div", { text: "— · Usage unavailable" }),
-        h("div", { class: "t3x-muted", text: v.noMeter }),
+      !lastState?.transportFailedAt && agFailed ? h("div", { class: "t3x-warn", text: `antigravity-usage's last refresh failed ${fmtAge(now - agFailed)}; Gemini numbers are marked stale.` }) : null,
+      !lastState?.transportFailedAt && grokFailed ? h("div", { class: "t3x-warn", text: `grok-usage's last refresh failed ${fmtAge(now - grokFailed)}; Grok numbers are marked stale.` }) : null,
+      t3Note ? h("div", { class: "t3x-warn", text: t3Note + (withData.some((v) => v.source === "lab-usage") ? " Showing lab-usage readings." : withData.some((v) => v.source === "antigravity-usage") ? " Showing Antigravity readings." : withData.some((v) => v.source === "grok-usage") ? " Showing Grok readings." : "") }) : null,
+      withData.length ? null : h("div", { class: "t3x-muted", text: "No usage readings yet." }),
+      visibleLabs(vs).map((v) => v.hasData ? section(v) : h("section", { class: `t3x-lab${v.stale ? " t3x-stale" : ""}` },
+        heading(v),
+        h("div", { text: v.hubOffline ? `— · ${v.noMeter}` : "— · Usage unavailable" }),
+        v.hubOffline ? null : h("div", { class: "t3x-muted", text: v.noMeter }),
         v.note ? h("div", { class: "t3x-muted", text: v.note }) : null,
-        h("div", { class: "t3x-muted", text: known(v.age) ? `T3 last checked ${fmtAge(v.age)}` : "Last check unknown" }))),
+        v.hubOffline ? null : h("div", { class: "t3x-muted", text: hubSourceText(v) ?? (known(v.age) ? `T3 last checked ${fmtAge(v.age)}` : "Last check unknown") }))),
       without.length ? h("section", { class: "t3x-lab" }, h("h3", { text: "No meter yet" }),
         h("div", { class: "t3x-muted", text: without.map((v) => `${v.name} (${v.noMeter ?? "no meter yet"})`).join(" · ") })) : null,
       h("div", { class: "t3x-muted t3x-foot", text: gates.labUsage ? "From T3's own saved quota readings (read only) and lab-usage --json --read-only (tier, gate, projections). Remaining is shown everywhere." : "From T3's own saved quota readings (read only). Remaining is shown everywhere." }),
@@ -4176,7 +5171,7 @@
     node.__t3xSig = key;
     return true;
   };
-  const viewKey = (v) => `${v.id}|${v.hasData}|${v.noMeter}|${!v.hasData ? v.fetchedAt : ""}|${v.lp?.leftExact?.toFixed(1)}|${v.lp?.timeLeftExact?.toFixed(1)}|${v.sp?.leftExact?.toFixed(1)}|${v.sp?.pace}|${v.blocked}|${v.stale}|${v.barScoped?.model ?? ""}|${(v.scoped ?? []).map((e) => `${e.model}:${e.left}:${e.leftExact.toFixed(1)}:${e.resetsAt ?? ""}`).join(",")}|${v.stopLeft ?? ""}|${(v.scopedNoReading ?? []).map((e) => e.model).join(",")}`;
+  const viewKey = (v) => `${v.id}|${v.name}|${Boolean(v.hub)}|${v.hub?.cooldownUntil ?? ""}|${v.fable?.stale ?? ""}|${v.hasData}|${v.noMeter}|${!v.hasData ? v.fetchedAt : ""}|${v.lp?.leftExact?.toFixed(1)}|${v.lp?.timeLeftExact?.toFixed(1)}|${v.sp?.leftExact?.toFixed(1)}|${v.sp?.pace}|${v.blocked}|${v.stale}|${v.barScoped?.model ?? ""}|${(v.scoped ?? []).map((e) => `${e.model}:${e.left}:${e.leftExact.toFixed(1)}:${e.resetsAt ?? ""}`).join(",")}|${v.stopLeft ?? ""}|${(v.scopedNoReading ?? []).map((e) => e.model).join(",")}`;
 
   // Display names and Settings labels share one source; keeper identifiers stay in CHECK_NAMES.
   const ADDON_NAMES = [
@@ -4189,6 +5184,7 @@
     { id: "glyphs", name: "Header glyphs", plural: true, setting: "usageHeader", settingsLabel: "Header glyphs" },
     { id: "chain", name: "Handover chain pill", plural: false, setting: "chainPill", settingsLabel: "Handover chain pill" },
     { id: "burn", name: "Thread burn tells in the header", plural: true, setting: "burnTells", settingsLabel: "Thread burn tells" },
+    { id: "needs", name: "Needs you red pills", plural: true, setting: "needsYou", settingsLabel: "Mark threads that need you" },
     { id: "meter", name: "Tightest lab in composer", plural: false, setting: "usageComposer", settingsLabel: "Tightest lab in composer" },
     { id: "handover", name: "Prepare handover button", plural: false, setting: "handoverButton", settingsLabel: "Prepare handover button" },
     { id: "shortbars", name: null, plural: false, setting: "usageSidebarShort", settingsLabel: "Compact lab rows in a short window" },
@@ -4203,23 +5199,24 @@
       const view = settings.burnTells && burnData && isLocalThread() ? burnView(burnData.threads[route.threadId]) : null;
       return view?.chip ? view : null;
     },
-    meter: (vs, now, summary = composerSummary(vs, now)) => settings.usageComposer && summary,
+    meter: (vs, now, summary = composerSummary(vs, now, vs.some((v) => v.hub) ? hubOptions(now) : undefined)) => settings.usageComposer && summary,
     handover: () => settings.handoverButton && toolGates(lastState).handover,
     bars: () => settings.usageSidebar,
-    older: (list, ages = activeRows(list).map(rowAge)) => settings.foldOlder && olderRows(ages, settings.olderAfter).some(Boolean),
+    older: (list, ages = activeRows(list).map(rowAge)) => !rgActiveForList(list) && settings.foldOlder && olderRows(ages, settings.olderAfter).some(Boolean),
   };
 
-  // Header: the chain pill, and one compact B glyph per lab with data (no labels; tooltips).
+  // Header: the chain pill, one compact B glyph per lab, and the Done & read pill.
   const HEADER_ANCHOR = "[data-workspace-titlebar-controls]";
   features.header = {
-    on: () => settings.usageHeader || settings.chainPill || settings.burnTells,
+    on: () => settings.usageHeader || settings.chainPill || settings.burnTells || settings.settleStates,
     node: null,
     find: () => single(`${HEADER_ANCHOR} > div:not([aria-hidden])`),
     build() {
       const chain = h("button", { type: "button", class: "t3x-pill t3x-chain", [OWN]: "chain", "aria-haspopup": "dialog", "aria-expanded": "false", onclick: (e) => openChain(e.currentTarget) });
       const heat = h("span", { class: "t3x-pill t3x-burn-hdr", [OWN]: "burn-hdr", role: "img" });
       const usage = h("button", { type: "button", class: "t3x-pill t3x-hdr-usage", [OWN]: "hdr-usage", "aria-haspopup": "dialog", "aria-expanded": "false", onclick: (e) => openUsage(e.currentTarget) });
-      const box = h("div", { [OWN]: "hdr", class: "t3x-hdr" }, heat, chain, usage);
+      const readHdr = h("button", { type: "button", class: "t3x-pill t3x-read-hdr", [OWN]: "read-hdr", hidden: true, onclick: guarded("read-hdr-click", () => handleHeaderReadClick()) });
+      const box = h("div", { [OWN]: "hdr", class: "t3x-hdr" }, heat, chain, usage, readHdr);
       if (W.ResizeObserver) {
         const ro = new ResizeObserver(guarded("resize", () => {
           if (disposed) return;
@@ -4254,14 +5251,16 @@
       }
       const usage = node.querySelector(".t3x-hdr-usage");
       usage.hidden = !pieceVisible.glyphs();
+      updateHeaderReadPill(node.querySelector(".t3x-read-hdr"));
       node.hidden = !node.querySelector(":scope > :not([hidden])");
       if (usage.hidden) return;
       const labs = visibleLabs(vs);
       if (sig(usage, labs.map(viewKey).join(";"))) {
         usage.replaceChildren(...(labs.length
-          ? labs.map((v) => h("span", { class: "t3x-glyph", title: bTooltip(v, now) }, bSvg(v, 34, 14, "sm")))
+          ? labs.map((v) => h("span", { class: v.hub ? "t3x-glyph t3x-glyph-hub" : "t3x-glyph" }, bSvg(v, 34, 14, "sm")))
           : [h("span", { text: "Usage —" })]));
       }
+      updateUsageTitles(usage.querySelectorAll(".t3x-glyph"), labs, now);
       const spoken = (v) => spokenUsage(v) ?? compactLabel(v, now);
       usage.setAttribute("aria-label", labs.length ? `Usage on this Mac: ${labs.map((v) => `${v.name} ${spoken(v)}${v.stale ? " (stale)" : ""}`).join("; ")}. Click for details.` : "Usage on this Mac: no readings yet. Click for details.");
       usage.title = labs.length ? "" : "Usage on this Mac: no readings yet. Click for details.";
@@ -4289,11 +5288,11 @@
       btn.title = why ?? "Adds a handover request to the end of your message; you send it.";
       btn.setAttribute("aria-label", why ? `Prepare handover (unavailable: ${why})` : "Prepare handover: adds a request to the end of your message; you send it");
       const meters = node.querySelector(".t3x-meters");
-      const c = composerSummary(vs, now);
+      const c = composerSummary(vs, now, vs.some((v) => v.hub) ? hubOptions(now) : undefined);
       meters.hidden = !pieceVisible.meter(vs, now, c);
       if (!c) return;
       const v = c.view;
-      if (sig(meters, `${viewKey(v)}|${c.main}|${lowRefills(v).map((r) => `${r.which}${r.at}`).join()}`)) {
+      if (sig(meters, `${viewKey(v)}|${c.main}|${c.refill}|${lowRefills(v).map((r) => `${r.which}${r.at}`).join()}`)) {
         meters.replaceChildren(bSvg(v, 40, 14, "sm"), h("span", { class: `t3x-meter-text${v.stale ? " t3x-dim" : ""}` }, c.main,
           c.refill ? [" · ", h("span", { class: "t3x-rw", text: "refills " }), c.refill] : null));
       }
@@ -4316,6 +5315,13 @@
       probe.textContent = text ?? "";
       return probe.getBoundingClientRect().width;
     };
+  }
+  // Header glyphs and sidebar rows can keep their geometry when only their titles change.
+  function updateUsageTitles(nodes, labs, now) {
+    labs.forEach((v, i) => {
+      const title = bTooltip(v, now);
+      if (nodes[i].title !== title) nodes[i].title = title;
+    });
   }
   features.bars = {
     on: pieceVisible.bars,
@@ -4345,7 +5351,7 @@
       node.classList.toggle("t3x-bars-c", compact);
       // The 3.6em name column fits "Gemini"; a longer name ("Claude AG") widens it by 1.8em
       // (about 20 px at 11 px), and the glyphs give up the same width.
-      const wide = compact && labs.some((v) => v.name.length > 6);
+      const wide = compact && labs.some((v) => (v.shortName ?? v.name).length > 6);
       node.classList.toggle("t3x-bars-wide", wide);
       let measure = makeMeasure(node);
       const content = Math.max(80, Math.round((node.clientWidth || 226) - 16));
@@ -4356,6 +5362,15 @@
         // mode, groups that do not fit on one line take a line each (two at most).
         const lineVal = (v, room) => {
           const layout = lineLayout(v, now, room, measure);
+          if (layout.compactAt != null) {
+            // Keep a semantic full local time for copying and assistive technology.
+            // The fitted suffix drops the space and M and draws the meridiem in lowercase.
+            const full = fmtClock(layout.compactAt, now);
+            const suffix = /^(.*?)(\s*)([ap])(\.?m\.?)$/i.exec(full);
+            if (suffix) return h("span", { class: "t3x-bar-val" }, layout.text.slice(0, layout.text.lastIndexOf(" · ") + 3),
+              h("time", { datetime: new Date(layout.compactAt).toISOString(), title: full, "aria-label": full }, suffix[1],
+                h("span", { hidden: true, text: suffix[2] }), h("span", { class: "t3x-meridiem", text: suffix[3] }), h("span", { hidden: true, text: suffix[4] })));
+          }
           if (layout.wrap) return h("span", { class: "t3x-bar-val t3x-wrap" }, layout.lines.map((g) => h("span", { class: "t3x-ph" }, dotted(g))));
           return h("span", { class: `t3x-bar-val${layout.keep ? " t3x-bar-low" : ""}` }, layout.parts ? dotted(layout.parts) : layout.text);
         };
@@ -4366,10 +5381,10 @@
           ? compact ? labs.map((v) => {
             const gw = Math.max(28, width - (wide ? 156 : 136));
             const room = Math.max(0, content - (wide ? 5.4 : 3.6) * fs - gw - 12);
-            const val = v.barScoped ? lineVal(v, room) : h("span", { class: "t3x-bar-val", text: shortBarText(v, now) });
-            if (v.barScoped) refit.push({ v, val, room, make: lineVal });
-            return h("span", { class: `t3x-bar${v.stale ? " t3x-dim" : ""}`, title: bTooltip(v, now) },
-              h("span", { class: "t3x-bar-label" }, h("span", { class: "t3x-lab-name", text: v.name })),
+            const val = v.hasData ? lineVal(v, room) : h("span", { class: "t3x-bar-val", text: shortBarText(v, now) });
+            if (v.hasData) refit.push({ v, val, room, make: lineVal });
+            return h("span", { class: `t3x-bar${v.stale ? " t3x-dim" : ""}` },
+              h("span", { class: "t3x-bar-label" }, h("span", { class: "t3x-lab-name", text: v.shortName ?? v.name })),
               h("span", { class: "t3x-bar-glyph" }, bSvg(v, gw, 12, "sm")),
               val);
           })
@@ -4377,7 +5392,7 @@
             const room = Math.max(0, content - measure(v.name) - 8);
             const val = v.barScoped ? sideVal(v, room) : h("span", { class: "t3x-bar-val" }, compactParts(v, now).map((p) => (p.rw ? h("span", { class: "t3x-rw", text: p.t }) : p.t)));
             if (v.barScoped) refit.push({ v, val, room, make: sideVal });
-            return h("span", { class: `t3x-bar${v.stale ? " t3x-dim" : ""}`, title: bTooltip(v, now) },
+            return h("span", { class: `t3x-bar${v.stale ? " t3x-dim" : ""}` },
               h("span", { class: "t3x-bar-label" }, h("span", { class: "t3x-lab-name", text: v.name })),
               val,
               h("span", { class: "t3x-bar-glyph" }, bSvg(v, width, 17, "md")));
@@ -4391,6 +5406,7 @@
           }
         }
       }
+      updateUsageTitles(node.querySelectorAll(".t3x-bar"), labs, now);
       const spoken = (v) => spokenUsage(v) ?? compactLabel(v, now);
       node.setAttribute("aria-label", labs.length ? `This Mac: ${labs.map((v) => `${v.name} ${spoken(v)}${v.stale ? " (stale)" : ""}`).join("; ")}. Click for details.` : "Usage: no readings yet. Click for details.");
     },
@@ -4415,6 +5431,7 @@
     return out;
   }
   function rowAge(li) {
+    if (rowNativeGroup(li)) return null; // never split a member out of a T3 thread group
     if (li.querySelector('[aria-current]:not([aria-current="false"])')) return null; // the open thread
     if (li.contains(D.activeElement)) return null; // focused, or being renamed
     const slot = li.querySelector('[class*="group/sidebar-status-slot"]');
@@ -4441,6 +5458,11 @@
     update(node) {
       const list = node.parentElement;
       if (olderDragging(list)) return;
+      if (rgActiveForList(list)) {
+        for (const li of list.querySelectorAll(":scope > li[data-t3x-older]")) li.removeAttribute("data-t3x-older");
+        node.hidden = true;
+        return;
+      }
       const rows = activeRows(list);
       const ages = rows.map(rowAge);
       const isOlder = olderRows(ages, settings.olderAfter);
@@ -4587,8 +5609,12 @@
       onpointerdown: () => { shelfTogglePressed = true; },
       onclick: () => {
         shelfTogglePressed = false;
+        sidebarPointerPressed = false;
         shelfExpandedAll[shelf] = !shelfExpandedAll[shelf];
         syncShelfLimits({ user: true });
+        decorateLastMsg();
+        decorateNeeds();
+        decorateSettle();
       },
     }, label, chev);
     return h("li", { [OWN]: `shelf-more-${shelf}`, class: "t3x-shelf-more list-none", hidden: true }, btn);
@@ -4596,7 +5622,7 @@
   const finishShelfTogglePointer = () => {
     if (!shelfTogglePressed) return;
     shelfTogglePressed = false;
-    later(0, () => { if (!disposed && !paused && !shelfTogglePressed) syncShelfLimits(); });
+    later(0, () => { if (!disposed && !paused && !shelfTogglePressed && !fitTogglePressed && !sidebarPointerPressed) syncShelfLimits(); });
   };
   listen(W, "pointerup", finishShelfTogglePointer, true);
   listen(W, "pointercancel", finishShelfTogglePointer, true);
@@ -4614,13 +5640,16 @@
     return false;
   }
   function shelfOfElement(el) {
-    const li = el?.closest?.('li[data-thread-item], li[data-t3x^="shelf-more-"]');
+    const li = el?.closest?.('li[data-thread-item], li[data-t3x^="shelf-more-"], li.group\\/thread-group');
     if (!li) return null;
     const own = li.getAttribute(OWN);
     if (own === "shelf-more-snoozed") return "snoozed";
     if (own === "shelf-more-settled") return "settled";
-    if (li.querySelector('[data-sidebar-parent="shelf:snoozed"]')) return "snoozed";
-    if (li.querySelector('[data-sidebar-parent="shelf:settled"]')) return "settled";
+    const sec = rowSection(li);
+    if (sec === "snoozed" || sec === "settled") return sec;
+    const grp = li.querySelector('button[data-sidebar-row^="group:"]')?.getAttribute("data-sidebar-row") || "";
+    if (grp.startsWith("group:snoozed:")) return "snoozed";
+    if (grp.startsWith("group:settled:")) return "settled";
     return null;
   }
   listen(D, "pointerout", (e) => {
@@ -4644,7 +5673,11 @@
     if (resume) scheduleShelfSync();
   }, { passive: true });
   function syncShelfLimits(opts = {}) {
-    if (paused || disposed || shelfTogglePressed) return;
+    if (paused || disposed || shelfTogglePressed || fitTogglePressed || sidebarPointerPressed) {
+      if (shelfTogglePressed || fitTogglePressed || sidebarPointerPressed) shelfSyncDeferred = true;
+      return;
+    }
+    shelfSyncDeferred = false;
     const now = Date.now();
     const anyOpenTime = Object.entries(SHELF_LIMITS).some(([shelf, cfg]) => {
       if (!isShelfTimeRule(settings[cfg.key])) return false;
@@ -4690,10 +5723,34 @@
         continue;
       }
       if (shelfDragging(list)) continue;
+      // Collect standalone rows and native T3 thread groups as atomic units so folding never splits a group header from its members.
+      const units = [];
+      const groupsByKey = new Map();
       const rows = [];
       for (const li of list.children) {
         if (li.hasAttribute(OWN)) continue;
-        if (li.matches("li[data-thread-item]") && li.querySelector(`[data-sidebar-parent="shelf:${shelf}"]`)) rows.push(li);
+        const grpBtn = !li.matches("li[data-thread-item]") && li.querySelector(`button[data-sidebar-row^="group:${shelf}:"]`);
+        if (grpBtn) {
+          const gKey = grpBtn.getAttribute("data-sidebar-row");
+          const unit = { lis: [li], rows: [], groupKey: gKey };
+          groupsByKey.set(gKey, unit);
+          units.push(unit);
+          continue;
+        }
+        if (li.matches("li[data-thread-item]")) {
+          const parent = li.querySelector("[data-sidebar-parent]")?.getAttribute("data-sidebar-parent") || "";
+          const sec = rowSection(li);
+          if (parent === `shelf:${shelf}` || sec === shelf) {
+            rows.push(li);
+            if (parent.startsWith(`group:${shelf}:`) && groupsByKey.has(parent)) {
+              const unit = groupsByKey.get(parent);
+              unit.lis.push(li);
+              unit.rows.push(li);
+            } else {
+              units.push({ lis: [li], rows: [li], groupKey: null });
+            }
+          }
+        }
       }
       const keys = rows.map((li) => li.getAttribute("data-thread-item") || "");
       const moreLanded = shelf === "settled" && shelfNativeMorePending && keys.length > st.keys.length;
@@ -4701,7 +5758,7 @@
       const userAction = Boolean(opts?.user) || moreLanded;
       // While the pointer hovers a time-mode shelf, defer every non-user sync (30s tick,
       // T3's 1-minute age-badge mutation, and 60s /grouping refreshes) so rows never vanish under the cursor.
-      if (!userAction && isShelfTimeRule(rule) && isShelfHovered(rows, st.toggleNode)) {
+      if (!userAction && isShelfTimeRule(rule) && isShelfHovered(units.flatMap((u) => u.lis), st.toggleNode)) {
         shelfHoverDeferred[shelf] = true;
         continue;
       }
@@ -4723,11 +5780,12 @@
       if (shelf === "snoozed" && isShelfTimeRule(rule) && keysChanged) {
         fetchGroupingTimes(true); // bounded 5s refresh when Snoozed membership/order changes
       }
-      const items = rows.map((li) => {
-        const times = readShelfRowTimes(li);
+      const items = units.map((u) => {
+        const lead = u.rows[0] || u.lis[0];
+        const times = u.rows.length ? readShelfRowTimes(lead) : null;
         return {
-          protected: shelfRowProtected(li),
-          badgeText: shelf === "settled" ? readSettledRowBadgeText(li) : "",
+          protected: u.lis.some((li) => shelfRowProtected(li)),
+          badgeText: shelf === "settled" && u.rows.length ? readSettledRowBadgeText(lead) : "",
           settledAt: times?.settledAt ?? null,
           snoozedUntil: times?.snoozedUntil ?? null,
         };
@@ -4756,14 +5814,21 @@
         shelfPendingNativeMoreFocus = false;
       }
       const foldedSet = new Set();
-      rows.forEach((li, i) => {
+      let foldedThreadCount = 0;
+      units.forEach((u, i) => {
         if (plan.folded[i]) {
-          foldedSet.add(li);
-          if (li.getAttribute("data-t3x-shelf-folded") !== shelf) li.setAttribute("data-t3x-shelf-folded", shelf);
-        } else if (li.getAttribute("data-t3x-shelf-folded") === shelf) {
-          li.removeAttribute("data-t3x-shelf-folded");
+          foldedThreadCount += Math.max(1, u.rows.length);
+          for (const li of u.lis) {
+            foldedSet.add(li);
+            if (li.getAttribute("data-t3x-shelf-folded") !== shelf) li.setAttribute("data-t3x-shelf-folded", shelf);
+          }
+        } else {
+          for (const li of u.lis) {
+            if (li.getAttribute("data-t3x-shelf-folded") === shelf) li.removeAttribute("data-t3x-shelf-folded");
+          }
         }
       });
+      const hiddenCount = foldedThreadCount || plan.hiddenCount;
       for (const li of D.querySelectorAll(`li[data-t3x-shelf-folded="${shelf}"]`)) {
         if (!foldedSet.has(li)) li.removeAttribute("data-t3x-shelf-folded");
       }
@@ -4784,8 +5849,19 @@
         st.toggleNode ??= buildShelfToggle(shelf);
         const node = st.toggleNode;
         const hadFocus = node.contains(D.activeElement);
-        const anchor = plan.toggleAfterIndex >= 0 ? rows[plan.toggleAfterIndex] : shelfHeaderAnchor(list, headerLi, shelf);
-        if (anchor && (node.parentElement !== list || node.previousElementSibling !== anchor)) {
+        const anchor = plan.toggleAfterIndex >= 0 ? units[plan.toggleAfterIndex].lis.at(-1) : shelfHeaderAnchor(list, headerLi, shelf);
+        if (list.hasAttribute("data-t3x-rg-list")) {
+          if (node.parentElement !== list) {
+            list.append(node);
+            if (hadFocus) node.firstElementChild?.focus({ preventScroll: true });
+          }
+          const aOrd = Number(anchor?.getAttribute?.("data-t3x-rg-ord"));
+          const hOrd = Number(headerLi?.getAttribute?.("data-t3x-rg-ord"));
+          const ord = Number.isFinite(aOrd)
+            ? (plan.toggleAfterIndex >= 0 ? aOrd + 1 : aOrd + 3)
+            : (Number.isFinite(hOrd) ? hOrd + 5 : null);
+          if (ord !== null) setListOrder(node, ord);
+        } else if (anchor && (node.parentElement !== list || node.previousElementSibling !== anchor)) {
           anchor.after(node);
           if (hadFocus) node.firstElementChild?.focus({ preventScroll: true });
         }
@@ -4794,13 +5870,13 @@
         const labelEl = btn.firstElementChild;
         const isFewer = plan.toggleMode === "fewer";
         const suffixWord = plan.toggleMode === "older" ? "older" : plan.toggleMode === "later" ? "later" : "more";
-        const text = isFewer ? "Show fewer" : `Show ${plan.hiddenCount} ${suffixWord}`;
+        const text = isFewer ? "Show fewer" : `Show ${hiddenCount} ${suffixWord}`;
         if (labelEl.textContent !== text) labelEl.textContent = text;
         btn.setAttribute("aria-expanded", isFewer ? "true" : "false");
         const lower = cfg.label.toLowerCase();
         const ariaLabel = isFewer
           ? `Show fewer ${lower} threads`
-          : `Show ${plan.hiddenCount} ${suffixWord} ${lower} ${plan.hiddenCount === 1 ? "thread" : "threads"}`;
+          : `Show ${hiddenCount} ${suffixWord} ${lower} ${hiddenCount === 1 ? "thread" : "threads"}`;
         btn.setAttribute("aria-label", ariaLabel);
         btn.title = isFewer ? `Return ${cfg.label} to ${shelfRuleSummary(shelf, rule).toLowerCase()}` : ariaLabel;
         if (shelf === "settled" && plan.hideNativeMore && nativeMoreFocused && !isFewer) {
@@ -4808,6 +5884,7 @@
         }
       }
     }
+    if (settings.fitSections && !opts?.fromFit) scheduleFitSync();
   }
   function openShelfIfCollapsed(shelf) {
     const toggle = findShelfToggle(shelf);
@@ -4840,10 +5917,1442 @@
   }, true);
   // Protect focused/renaming shelf rows immediately, and re-fold once focus leaves.
   const onShelfFocus = (e) => {
-    if (e.target?.closest?.("li[data-thread-item]") || e.relatedTarget?.closest?.("li[data-thread-item]")) scheduleShelfSync();
+    if (e.target?.closest?.("li[data-thread-item]") || e.relatedTarget?.closest?.("li[data-thread-item]")) {
+      scheduleShelfSync();
+      scheduleFitSync();
+    }
   };
   listen(D, "focusin", onShelfFocus);
   listen(D, "focusout", onShelfFocus);
+
+  // ---------- sidebar sections: result status groups & reorderable section order ----------
+  // Splits open (active) threads into collapsible semantic sections matching T3's Working/Snoozed
+  // shelves (Needs input, Don't settle, Working, Read first, and Other when non-empty),
+  // driven by the live /settle + /needs single source of truth. Uses CSS Flexbox `order` on the
+  // sidebar <ul> so every section (result groups + Working/Snoozed/Settled) rearranges live in
+  // Andy's chosen order WITHOUT ever moving or removing a React-owned DOM node.
+  const WORKING_FALLBACK_OPEN_KEY = "t3x:working-fallback-open:v1";
+  const rgState = Object.fromEntries([...RESULT_GROUP_IDS, "working"].map((id) => [id, { headerNode: null, rows: [] }]));
+  let rgDragId = null;
+  let rgWorkingOpen = (() => {
+    try { return localStorage.getItem(WORKING_FALLBACK_OPEN_KEY) !== "false"; } catch { return true; }
+  })();
+  const workingHoldUntil = new Map();
+  let workingHoldTimer = 0;
+
+  function workingGraceMs() {
+    const v = Number(W.__T3X_WORKING_GRACE_MS__);
+    return Number.isFinite(v) && v >= 0 ? v : WORKING_GRACE_MS;
+  }
+  function clearWorkingHoldTimer() {
+    if (workingHoldTimer) {
+      clearTimeout(workingHoldTimer);
+      timers.delete(workingHoldTimer);
+      workingHoldTimer = 0;
+    }
+  }
+  cleanups.push(() => {
+    clearWorkingHoldTimer();
+    workingHoldUntil.clear();
+  });
+  function setWorkingFallbackOpen(nextOpen) {
+    rgWorkingOpen = Boolean(nextOpen);
+    try { localStorage.setItem(WORKING_FALLBACK_OPEN_KEY, rgWorkingOpen ? "true" : "false"); } catch {}
+    if (!rgWorkingOpen) {
+      fitExpanded.working = false;
+      fitState.working.expandAnchorEl = null;
+    }
+    render({ user: true });
+  }
+  function findNativeWorkingCountSpan(toggleBtn) {
+    if (!toggleBtn) return null;
+    const explicit = [...toggleBtn.querySelectorAll("span.tabular-nums:not([data-t3x])")]
+      .find((el) => /^\d+$/.test((el.textContent || "").trim()));
+    if (explicit) return explicit;
+    const kids = [...toggleBtn.children];
+    const ruleIdx = kids.findIndex((el) => el.matches?.("span[aria-hidden].flex-1"));
+    const start = ruleIdx >= 0 ? ruleIdx + 1 : 1;
+    for (let i = start; i < kids.length; i++) {
+      const el = kids[i];
+      if (el.tagName === "SPAN" && !el.hasAttribute(OWN) && /^\d+$/.test((el.textContent || "").trim())) return el;
+    }
+    return null;
+  }
+  function clearNativeWorkingCount(scope) {
+    const root = scope || D;
+    for (const el of root.querySelectorAll('[data-t3x="work-count"]')) el.remove();
+    for (const el of root.querySelectorAll("[data-t3x-work-orig-count]")) el.removeAttribute("data-t3x-work-orig-count");
+  }
+  function syncNativeWorkingCount(workingHeader, extraCount, nativeFallbackCount = 0) {
+    if (!workingHeader) return;
+    const toggle = workingHeader.querySelector('[data-testid="sidebar-working-shelf-toggle"]');
+    if (!toggle || !(extraCount > 0)) {
+      clearNativeWorkingCount(workingHeader);
+      return;
+    }
+    const orig = findNativeWorkingCountSpan(toggle);
+    if (!orig) {
+      clearNativeWorkingCount(workingHeader);
+      return;
+    }
+    const parsed = parseInt((orig.textContent || "").trim(), 10);
+    const total = (Number.isFinite(parsed) ? parsed : nativeFallbackCount) + extraCount;
+    if (!orig.hasAttribute("data-t3x-work-orig-count")) orig.setAttribute("data-t3x-work-orig-count", "");
+    let badge = toggle.querySelector('[data-t3x="work-count"]');
+    if (!badge) {
+      badge = h("span", { [OWN]: "work-count", class: "t3x-work-count font-normal tabular-nums" });
+      orig.after(badge);
+    } else if (badge.previousElementSibling !== orig) {
+      orig.after(badge);
+    }
+    const text = String(total);
+    if (badge.textContent !== text) badge.textContent = text;
+  }
+  function setWorkFailHeaderPill(btn, failedCount) {
+    if (!btn) return;
+    let pill = btn.querySelector(':scope > [data-t3x="work-fail-hdr"]');
+    if (!(failedCount > 0)) {
+      if (pill) pill.remove();
+      btn.removeAttribute("data-t3x-work-fail-hdr");
+      btn.removeAttribute("data-t3x-work-fail-2line");
+      if (btn.dataset.t3xWorkFailHadAria !== undefined) {
+        if (btn.dataset.t3xWorkFailHadAria === "1") btn.setAttribute("aria-label", btn.dataset.t3xWorkFailOrigAria || "");
+        else btn.removeAttribute("aria-label");
+        delete btn.dataset.t3xWorkFailHadAria;
+        delete btn.dataset.t3xWorkFailOrigAria;
+        delete btn.dataset.t3xWorkFailSetAria;
+      }
+      if (btn.dataset.t3xWorkFailHadTitle !== undefined) {
+        if (btn.dataset.t3xWorkFailHadTitle === "1") btn.setAttribute("title", btn.dataset.t3xWorkFailOrigTitle || "");
+        else btn.removeAttribute("title");
+        delete btn.dataset.t3xWorkFailHadTitle;
+        delete btn.dataset.t3xWorkFailOrigTitle;
+      }
+      return;
+    }
+    if (!pill) {
+      pill = h("span", { [OWN]: "work-fail-hdr", "aria-hidden": "true" });
+      btn.append(pill); // appended last so [chevron, label, count] children stay intact
+    }
+    const text = workFailHeaderPillText(failedCount);
+    if (pill.textContent !== text) pill.textContent = text;
+    btn.setAttribute("data-t3x-work-fail-hdr", "");
+    const suffix = workFailHeaderAriaSuffix(failedCount);
+    const curAria = btn.getAttribute("aria-label");
+    if (btn.dataset.t3xWorkFailHadAria === undefined || curAria !== btn.dataset.t3xWorkFailSetAria) {
+      btn.dataset.t3xWorkFailHadAria = btn.hasAttribute("aria-label") ? "1" : "0";
+      btn.dataset.t3xWorkFailOrigAria = (curAria || "").replace(/,\s*\d+\s+failed\s+threads?$/i, "");
+    }
+    const labelText = btn.textContent.replace(text, "").replace(/\s+/g, " ").trim();
+    const baseAria = btn.dataset.t3xWorkFailHadAria === "1" && btn.dataset.t3xWorkFailOrigAria ? btn.dataset.t3xWorkFailOrigAria : labelText;
+    const wantAria = `${baseAria}${suffix}`;
+    if (curAria !== wantAria) btn.setAttribute("aria-label", wantAria);
+    btn.dataset.t3xWorkFailSetAria = wantAria;
+    if (btn.dataset.t3xWorkFailHadTitle === undefined) {
+      btn.dataset.t3xWorkFailHadTitle = btn.hasAttribute("title") ? "1" : "0";
+      btn.dataset.t3xWorkFailOrigTitle = btn.getAttribute("title") || "";
+    }
+    const tipText = `${failedCount} failed or interrupted ${failedCount === 1 ? "thread" : "threads"} in this working group`;
+    if (btn.getAttribute("title") !== tipText) btn.setAttribute("title", tipText);
+    btn.removeAttribute("data-t3x-work-fail-2line");
+    const lab = btn.querySelector("span.truncate, span.min-w-0") || btn.firstElementChild;
+    if ((lab && lab.scrollWidth > lab.clientWidth + 0.5) || btn.scrollWidth > btn.clientWidth + 0.5) {
+      btn.setAttribute("data-t3x-work-fail-2line", "");
+    }
+  }
+  function buildFallbackWorkingHeader() {
+    const label = h("span", { class: "t3x-rg-label", text: "Working" });
+    const rule = h("span", { class: "t3x-rg-rule", "aria-hidden": "true" });
+    const count = h("span", { class: "t3x-rg-count", "aria-hidden": "true" });
+    const chev = h("span", { class: "t3x-rg-chev", "aria-hidden": "true" });
+    const btn = h("button", {
+      type: "button",
+      class: "t3x-rg-btn",
+      "data-t3x-rg-toggle": "working",
+      "aria-expanded": "true",
+      onclick: () => setWorkingFallbackOpen(!rgWorkingOpen),
+    }, label, rule, count, chev);
+    return h("li", { [OWN]: "rg-hdr-working", class: "t3x-rg-hdr list-none", "data-t3x-rg-sec": "working", hidden: true }, btn);
+  }
+
+  function setListOrder(el, ord) {
+    if (!el) return;
+    const s = String(ord);
+    if (el.getAttribute("data-t3x-rg-ord") !== s) el.setAttribute("data-t3x-rg-ord", s);
+    if (el.style.order !== s) el.style.order = s;
+  }
+  function clearListOrder(el) {
+    if (!el) return;
+    if (el.hasAttribute("data-t3x-rg-ord")) el.removeAttribute("data-t3x-rg-ord");
+    if (el.style.order) el.style.removeProperty("order");
+  }
+  function extractRowThreadId(li, localEnv) {
+    if (!li || !localEnv) return null;
+    const item = parseThreadItem(li.getAttribute("data-thread-item"));
+    if (item) {
+      if (normId(item.env) !== normId(localEnv)) return null;
+      return item.threadId;
+    }
+    const compactRow = li.querySelector('[data-testid^="thread-row-"]');
+    return compactRow?.getAttribute("data-testid")?.slice("thread-row-".length) || null;
+  }
+  function readRowDomStatus(li) {
+    const slot = li?.querySelector?.('[class*="group/sidebar-status-slot"] > span:first-child');
+    return slot?.textContent?.trim() ?? "";
+  }
+  function classifyActiveLi(li, localEnv, settleThreads, needsThreads) {
+    const tid = extractRowThreadId(li, localEnv);
+    const sInfo = tid && settleThreads ? settleThreads[tid] : null;
+    const nInfo = tid && needsThreads ? needsThreads[tid] : null;
+    return classifyRowResultGroup(sInfo, nInfo, readRowDomStatus(li));
+  }
+  function listHasActiveFolderRows(list) {
+    if (!list) return false;
+    let zone = "top";
+    for (const li of list.children) {
+      if (li.hasAttribute(OWN)) continue;
+      const tid = li.getAttribute("data-testid") || "";
+      if (tid === "sidebar-active-placeholder") { zone = "active"; continue; }
+      if (tid === "sidebar-working-header" || tid === "sidebar-snoozed-header" || tid === "sidebar-settled-header") { zone = "shelf"; continue; }
+      if (zone === "active" && li.matches("li[data-thread-item]") && li.querySelector('[data-testid="sidebar-row-folder"]')) return true;
+    }
+    return false;
+  }
+  function rgActiveForList(list) {
+    if (!settings.resultGroups || !list) return false;
+    if (listHasActiveFolderRows(list)) return false;
+    const localEnv = lastState?.localEnvironmentId || null;
+    const settleThreads = settleData?.threads || null;
+    const needsThreads = needsData?.threads || null;
+    if (!localEnv || (!settleThreads && !needsThreads)) return false;
+    for (const li of activeRows(list)) {
+      const gid = classifyActiveLi(li, localEnv, settleThreads, needsThreads);
+      if (gid !== "other") return true;
+    }
+    return false;
+  }
+  function buildResultGroupHeader(gid) {
+    const meta = SECTION_META[gid];
+    const label = h("span", { class: "t3x-rg-label", text: meta.label });
+    const rule = h("span", { class: "t3x-rg-rule", "aria-hidden": "true" });
+    const count = h("span", { class: "t3x-rg-count", "aria-hidden": "true" });
+    const chev = h("span", { class: "t3x-rg-chev", "aria-hidden": "true" });
+    const btn = h("button", {
+      type: "button",
+      class: "t3x-rg-btn",
+      "data-t3x-rg-toggle": gid,
+      "aria-expanded": "true",
+      onclick: () => {
+        const nextOpen = settings.resultGroupOpen[gid] === false;
+        if (!nextOpen) {
+          fitExpanded[gid] = false;
+          fitState[gid].expandAnchorEl = null;
+        }
+        change({ resultGroupOpen: { ...settings.resultGroupOpen, [gid]: nextOpen } });
+      },
+    }, label, rule, count, chev);
+    return h("li", { [OWN]: `rg-hdr-${gid}`, class: "t3x-rg-hdr list-none", "data-t3x-rg-sec": gid, hidden: true }, btn);
+  }
+  function syncResultGroupRowEdges(list) {
+    if (!list) return;
+    for (const li of list.querySelectorAll(":scope > li[data-t3x-rg-first]")) li.removeAttribute("data-t3x-rg-first");
+    for (const li of list.querySelectorAll(":scope > li[data-t3x-rg-mid]")) li.removeAttribute("data-t3x-rg-mid");
+    if (!list.hasAttribute("data-t3x-rg-active")) return;
+    for (const gid of RESULT_GROUP_IDS) {
+      let seen = 0;
+      for (const li of rgState[gid].rows) {
+        if (!li.isConnected || li.hasAttribute("data-t3x-rg-collapsed") || li.hasAttribute("data-t3x-fit-folded")) continue;
+        if (rowNativeGroup(li)) {
+          seen++;
+          continue; // keep T3 thread-group tree connectors free of compact divider hairlines
+        }
+        if (seen === 0) li.setAttribute("data-t3x-rg-first", "");
+        else li.setAttribute("data-t3x-rg-mid", "");
+        seen++;
+      }
+    }
+  }
+  function clearResultGroupsDom(list) {
+    const scope = list || D;
+    for (const u of D.querySelectorAll("ul[data-t3x-rg-list]")) {
+      if (!list || u === list) u.removeAttribute("data-t3x-rg-list");
+    }
+    for (const u of D.querySelectorAll("ul[data-t3x-rg-active]")) {
+      if (!list || u === list) u.removeAttribute("data-t3x-rg-active");
+    }
+    for (const id of [...RESULT_GROUP_IDS, "working"]) {
+      const st = rgState[id];
+      st.rows = [];
+      if (st.headerNode) {
+        const hadFocus = st.headerNode.contains(D.activeElement);
+        st.headerNode.hidden = true;
+        if (st.headerNode.isConnected) st.headerNode.remove();
+        if (hadFocus) focusFitFallback(id === "working" ? "working" : "active", []);
+      }
+    }
+    clearNativeWorkingCount(scope);
+    clearWorkingHoldTimer();
+    workingHoldUntil.clear();
+    for (const btn of scope.querySelectorAll("[data-t3x-work-fail-hdr]")) setWorkFailHeaderPill(btn, 0);
+    for (const el of scope.querySelectorAll("[data-t3x-rg]")) el.removeAttribute("data-t3x-rg");
+    for (const el of scope.querySelectorAll("[data-t3x-rg-work-row]")) el.removeAttribute("data-t3x-rg-work-row");
+    for (const el of scope.querySelectorAll("[data-t3x-rg-collapsed]")) el.removeAttribute("data-t3x-rg-collapsed");
+    for (const el of scope.querySelectorAll("[data-t3x-rg-first]")) el.removeAttribute("data-t3x-rg-first");
+    for (const el of scope.querySelectorAll("[data-t3x-rg-mid]")) el.removeAttribute("data-t3x-rg-mid");
+    for (const el of scope.querySelectorAll("[data-t3x-rg-ord]")) clearListOrder(el);
+  }
+  function syncResultGroups() {
+    const list = findFitList();
+    if (!list) {
+      clearResultGroupsDom();
+      return;
+    }
+    if (shelfDragging(list)) return;
+    if (listHasActiveFolderRows(list)) {
+      clearResultGroupsDom(list);
+      return;
+    }
+    const localEnv = lastState?.localEnvironmentId || null;
+    const settleThreads = settleData?.threads || null;
+    const needsThreads = needsData?.threads || null;
+    const hasStatusData = Boolean(localEnv && (settleThreads || needsThreads));
+
+    // Partition list children into zones without moving any T3-owned node.
+    // Capture native T3 thread groups (`group:<section>:<id>`) across ALL five sections so
+    // group headers NEVER detach from their members when CSS flexbox order rearranges sections.
+    const beforePinned = [];
+    let pinnedHeader = null, pinnedDivider = null, activePlaceholder = null;
+    const zoneEntries = { pinned: [], active: [], working: [], snoozed: [], settled: [] };
+    const nativeGroupsByKey = new Map();
+    let workingHeader = null, snoozedHeader = null, settledHeader = null;
+    let snoozedPlaceholder = null, settledPlaceholder = null;
+    let snoozedMore = null, settledMore = null, settledNativeMore = null;
+    let olderHeader = null;
+    let zone = "top";
+
+    const pushRowToZone = (targetZone, li, shelfParent) => {
+      if (shelfParent.startsWith("group:") && nativeGroupsByKey.has(shelfParent)) {
+        nativeGroupsByKey.get(shelfParent).memberLis.push(li);
+      } else {
+        zoneEntries[targetZone].push({ kind: "row", li });
+      }
+    };
+
+    for (const li of list.children) {
+      const own = li.getAttribute(OWN);
+      if (own?.startsWith("rg-hdr-") || own?.startsWith("fit-more-")) continue;
+      if (own === "older") { olderHeader = li; continue; }
+      if (own === "shelf-more-snoozed") { snoozedMore = li; continue; }
+      if (own === "shelf-more-settled") { settledMore = li; continue; }
+      const tid = li.getAttribute("data-testid") || "";
+      if (tid === "sidebar-pinned-header") { zone = "pinned"; pinnedHeader = li; continue; }
+      if (tid === "sidebar-pinned-divider") { zone = "between"; pinnedDivider = li; continue; }
+      if (tid === "sidebar-active-placeholder") { zone = "active"; activePlaceholder = li; continue; }
+      if (tid === "sidebar-working-header") { zone = "working"; workingHeader = li; continue; }
+      if (tid === "sidebar-snoozed-header") { zone = "snoozed"; snoozedHeader = li; continue; }
+      if (tid === "sidebar-settled-header") { zone = "settled"; settledHeader = li; continue; }
+      if (tid === "sidebar-snoozed-placeholder") { snoozedPlaceholder = li; continue; }
+      if (tid === "sidebar-settled-placeholder") { settledPlaceholder = li; continue; }
+      if (li.querySelector('button[data-sidebar-row="settled:more"]')) { settledNativeMore = li; continue; }
+
+      if (li.matches("li[data-thread-item]")) {
+        const shelfParent = li.querySelector("[data-sidebar-parent]")?.getAttribute("data-sidebar-parent") || "";
+        const sec = rowSection(li);
+        if (shelfParent === "shelf:working" || sec === "working" || zone === "working") { pushRowToZone("working", li, shelfParent); continue; }
+        if (shelfParent === "shelf:snoozed" || sec === "snoozed" || zone === "snoozed") { pushRowToZone("snoozed", li, shelfParent); continue; }
+        if (shelfParent === "shelf:settled" || sec === "settled" || zone === "settled") { pushRowToZone("settled", li, shelfParent); continue; }
+        if (sec === "pinned" || zone === "pinned") { pushRowToZone("pinned", li, shelfParent); continue; }
+        if (sec === "active" || zone === "active") { pushRowToZone("active", li, shelfParent); continue; }
+      }
+      const nativeGrpBtn = li.querySelector('button[data-sidebar-row^="group:"]');
+      if (nativeGrpBtn) {
+        const gKey = nativeGrpBtn.getAttribute("data-sidebar-row");
+        const gm = /^group:([a-z]+):/.exec(gKey);
+        const gZone = (gm && Object.prototype.hasOwnProperty.call(zoneEntries, gm[1]))
+          ? gm[1]
+          : (Object.prototype.hasOwnProperty.call(zoneEntries, zone) ? zone : "active");
+        const bundle = { kind: "native-group", groupKey: gKey, headerLi: li, memberLis: [] };
+        nativeGroupsByKey.set(gKey, bundle);
+        zoneEntries[gZone].push(bundle);
+        continue;
+      }
+      if (zone === "top" || zone === "between") beforePinned.push(li);
+    }
+
+    const activeEntries = zoneEntries.active;
+
+    // Classify every active entry; keep native T3 thread groups unified under their highest-urgency member
+    // (checking both visible DOM members and hidden members in React fiber when collapsed).
+    // Precedence: Needs input > Working > Don't settle > Read first > Other.
+    const buckets = Object.fromEntries([...RESULT_GROUP_IDS, "working"].map((id) => [id, []]));
+    let hasNamedResult = false;
+    const nowMs = Date.now();
+    const graceMs = workingGraceMs();
+    const seenHoldKeys = new Set();
+    let nextHoldWakeAt = Infinity;
+    if (settings.resultGroups && hasStatusData) {
+      for (const entry of activeEntries) {
+        let rawGid = "other";
+        let holdKey = null;
+        if (entry.kind === "row") {
+          const tid = extractRowThreadId(entry.li, localEnv);
+          holdKey = tid ? `row:${tid}` : null;
+          rawGid = classifyActiveLi(entry.li, localEnv, settleThreads, needsThreads);
+          entry.isOwnWorking = rawGid === "working";
+        } else {
+          holdKey = entry.groupKey || null;
+          let bestRank = RESULT_GROUP_RANK.other;
+          const seenMemberIds = new Set();
+          const failedMemberKeys = new Set();
+          const workingMemberLis = new Set();
+          for (const m of entry.memberLis) {
+            const mtid = extractRowThreadId(m, localEnv);
+            if (mtid) seenMemberIds.add(mtid);
+            const sInfo = mtid && settleThreads ? settleThreads[mtid] : null;
+            const nInfo = mtid && needsThreads ? needsThreads[mtid] : null;
+            const domSt = readRowDomStatus(m);
+            const mg = classifyRowResultGroup(sInfo, nInfo, domSt);
+            if (mg === "working") workingMemberLis.add(m);
+            if (isFailureHold(sInfo, domSt)) failedMemberKeys.add(mtid || m);
+            if (RESULT_GROUP_RANK[mg] < bestRank) {
+              bestRank = RESULT_GROUP_RANK[mg];
+              rawGid = mg;
+            }
+          }
+          const hdrBtn = entry.headerLi.querySelector('button[data-sidebar-row^="group:"]') || entry.headerLi.firstElementChild;
+          const hiddenIds = new Set();
+          const outline = groupOutlineFromFiber(entry.headerLi) || groupOutlineFromFiber(hdrBtn);
+          if (outline?.members) {
+            for (const t of outline.members) {
+              if (t?.id && normId(t.environmentId) === normId(localEnv) && !seenMemberIds.has(t.id)) hiddenIds.add(t.id);
+            }
+          }
+          const rawGroupId = /^group:[^:]+:(.+)$/.exec(entry.groupKey || "")?.[1] || null;
+          if (rawGroupId && settleThreads) {
+            for (const [tid, info] of Object.entries(settleThreads)) {
+              if (info?.groupId === rawGroupId && !seenMemberIds.has(tid)) hiddenIds.add(tid);
+            }
+          }
+          const attrMembers = hdrBtn?.getAttribute?.("data-t3x-group-members");
+          if (attrMembers) {
+            for (const id of attrMembers.split(",").map((s) => s.trim()).filter(Boolean)) {
+              if (!seenMemberIds.has(id)) hiddenIds.add(id);
+            }
+          }
+          entry.memberCount = Math.max(1, entry.memberLis.length, outline?.members?.length || 0);
+          entry.hdrBtn = hdrBtn;
+          entry.workingMemberLis = workingMemberLis;
+          for (const hid of hiddenIds) {
+            const sInfo = settleThreads?.[hid] ?? null;
+            const nInfo = needsThreads?.[hid] ?? null;
+            const mg = classifyRowResultGroup(sInfo, nInfo, "");
+            if (isFailureHold(sInfo, "")) failedMemberKeys.add(hid);
+            if (RESULT_GROUP_RANK[mg] < bestRank) {
+              bestRank = RESULT_GROUP_RANK[mg];
+              rawGid = mg;
+            }
+          }
+          entry.failedCount = failedMemberKeys.size;
+        }
+        if (holdKey) seenHoldKeys.add(holdKey);
+        const resolved = resolveWorkingHysteresis(holdKey, rawGid, nowMs, workingHoldUntil, graceMs);
+        const gid = resolved.bucket;
+        if (resolved.wakeAt !== null && resolved.wakeAt < nextHoldWakeAt) nextHoldWakeAt = resolved.wakeAt;
+        if (gid !== "other") hasNamedResult = true;
+        buckets[gid].push(entry);
+      }
+      for (const k of [...workingHoldUntil.keys()]) {
+        if (!seenHoldKeys.has(k)) workingHoldUntil.delete(k);
+      }
+      clearWorkingHoldTimer();
+      if (Number.isFinite(nextHoldWakeAt)) {
+        workingHoldTimer = later(Math.max(40, nextHoldWakeAt - nowMs + 20), () => {
+          workingHoldTimer = 0;
+          if (!disposed && !paused) render();
+        });
+      }
+    } else {
+      clearWorkingHoldTimer();
+      workingHoldUntil.clear();
+    }
+
+    const rgGroupingOn = Boolean(settings.resultGroups && hasNamedResult);
+    const customOrderOn = !sectionOrderIsDefault(settings.sectionOrder);
+    if (!rgGroupingOn && !customOrderOn) {
+      clearResultGroupsDom(list);
+      return;
+    }
+
+    if (!list.hasAttribute("data-t3x-rg-list")) list.setAttribute("data-t3x-rg-list", "");
+    list.toggleAttribute("data-t3x-rg-active", rgGroupingOn);
+
+    // Pause Older while Result Groups owns the active zone.
+    if (rgGroupingOn) {
+      for (const li of list.querySelectorAll(":scope > li[data-t3x-older]")) li.removeAttribute("data-t3x-older");
+      if (olderHeader) olderHeader.hidden = true;
+    }
+
+    const assignedOrd = new Set();
+    const assignedRg = new Set();
+    const collapsedSet = new Set();
+    const workRowLis = new Set();
+    const workFailButtons = new Map();
+    const assign = (el, ord) => {
+      if (!el) return;
+      assignedOrd.add(el);
+      setListOrder(el, ord);
+    };
+    const assignZoneEntries = (entries, startOrd) => {
+      let cur = startOrd;
+      const flatLis = [];
+      for (const entry of entries) {
+        if (entry.kind === "row") {
+          assign(entry.li, cur);
+          flatLis.push(entry.li);
+          cur += 2;
+        } else {
+          assign(entry.headerLi, cur);
+          flatLis.push(entry.headerLi);
+          cur += 2;
+          for (const m of entry.memberLis) {
+            assign(m, cur);
+            flatLis.push(m);
+            cur += 2;
+          }
+        }
+      }
+      return flatLis;
+    };
+
+    // Fixed top zone (drafts + Pinned + active placeholder)
+    beforePinned.forEach((li, i) => assign(li, i));
+    if (pinnedHeader) assign(pinnedHeader, 100);
+    assignZoneEntries(zoneEntries.pinned, 110);
+    if (pinnedDivider) assign(pinnedDivider, 9000);
+    if (activePlaceholder) assign(activePlaceholder, 9100);
+
+    const orderList = normalizeSectionOrder(settings.sectionOrder);
+    let placedUngroupedActive = false;
+
+    orderList.forEach((secId, slotIdx) => {
+      const base = (slotIdx + 1) * 10000;
+      if (RESULT_GROUP_IDS.includes(secId)) {
+        const st = rgState[secId];
+        if (rgGroupingOn) {
+          const entries = buckets[secId];
+          if (!entries.length) {
+            st.rows = [];
+            if (st.headerNode) {
+              const hadFocus = st.headerNode.contains(D.activeElement);
+              st.headerNode.hidden = true;
+              if (st.headerNode.isConnected) st.headerNode.remove();
+              if (hadFocus) focusFitFallback("active", []);
+            }
+            return;
+          }
+          st.headerNode ??= buildResultGroupHeader(secId);
+          const hdr = st.headerNode;
+          if (hdr.parentElement !== list) list.append(hdr);
+          hdr.hidden = false;
+          assign(hdr, base);
+          const open = settings.resultGroupOpen[secId] !== false;
+          const rows = [];
+          let countNum = 0;
+          let ordCursor = base + 10;
+          for (const entry of entries) {
+            if (entry.kind === "row") {
+              const li = entry.li;
+              rows.push(li);
+              countNum += 1;
+              assignedRg.add(li);
+              if (li.getAttribute("data-t3x-rg") !== secId) li.setAttribute("data-t3x-rg", secId);
+              if (!open) collapsedSet.add(li);
+              assign(li, ordCursor);
+              ordCursor += 2;
+            } else {
+              countNum += Math.max(1, entry.memberCount || entry.memberLis.length);
+              assignedRg.add(entry.headerLi);
+              if (entry.headerLi.getAttribute("data-t3x-rg") !== secId) entry.headerLi.setAttribute("data-t3x-rg", secId);
+              if (!open) collapsedSet.add(entry.headerLi);
+              assign(entry.headerLi, ordCursor);
+              ordCursor += 2;
+              for (const m of entry.memberLis) {
+                rows.push(m);
+                assignedRg.add(m);
+                if (m.getAttribute("data-t3x-rg") !== secId) m.setAttribute("data-t3x-rg", secId);
+                if (!open) collapsedSet.add(m);
+                assign(m, ordCursor);
+                ordCursor += 2;
+              }
+            }
+          }
+          st.rows = rows;
+          const btn = hdr.firstElementChild;
+          const countEl = btn.querySelector(".t3x-rg-count");
+          const countText = String(countNum);
+          if (countEl && countEl.textContent !== countText) countEl.textContent = countText;
+          btn.setAttribute("aria-expanded", open ? "true" : "false");
+          const meta = SECTION_META[secId];
+          const nText = countNum === 1 ? "1 thread" : `${countNum} threads`;
+          btn.setAttribute("aria-label", `${meta.label}: ${nText}`);
+          btn.title = `${meta.label}: ${nText}. Click to ${open ? "collapse" : "expand"}.`;
+        } else {
+          // Result groups turned off (or no status data), but user customized section order:
+          // place ungrouped Active (+ Older) rows at the first result-group slot.
+          st.rows = [];
+          if (st.headerNode) {
+            st.headerNode.hidden = true;
+            if (st.headerNode.isConnected) st.headerNode.remove();
+          }
+          if (!placedUngroupedActive) {
+            placedUngroupedActive = true;
+            let ordCursor = base + 10;
+            let olderPlaced = false;
+            for (const entry of activeEntries) {
+              if (entry.kind === "row") {
+                if (!olderPlaced && olderHeader && !olderHeader.hidden && entry.li.hasAttribute("data-t3x-older")) {
+                  olderPlaced = true;
+                  assign(olderHeader, ordCursor);
+                  ordCursor += 2;
+                }
+                assign(entry.li, ordCursor);
+                ordCursor += 2;
+              } else {
+                assign(entry.headerLi, ordCursor);
+                ordCursor += 2;
+                for (const m of entry.memberLis) {
+                  assign(m, ordCursor);
+                  ordCursor += 2;
+                }
+              }
+            }
+          }
+        }
+        return;
+      }
+      if (secId === "working") {
+        const st = rgState.working;
+        const routed = rgGroupingOn ? buckets.working : [];
+        const routedCount = routed.reduce((acc, e) => acc + (e.kind === "row" ? 1 : Math.max(1, e.memberCount || e.memberLis.length)), 0);
+        const placeRoutedWorking = (startOrd, open) => {
+          const rows = [];
+          let ordCursor = startOrd;
+          for (const entry of routed) {
+            if (entry.kind === "row") {
+              const li = entry.li;
+              rows.push(li);
+              assignedRg.add(li);
+              if (li.getAttribute("data-t3x-rg") !== "working") li.setAttribute("data-t3x-rg", "working");
+              if (entry.isOwnWorking) workRowLis.add(li);
+              if (!open) collapsedSet.add(li);
+              assign(li, ordCursor);
+              ordCursor += 2;
+            } else {
+              assignedRg.add(entry.headerLi);
+              if (entry.headerLi.getAttribute("data-t3x-rg") !== "working") entry.headerLi.setAttribute("data-t3x-rg", "working");
+              if (!open) collapsedSet.add(entry.headerLi);
+              assign(entry.headerLi, ordCursor);
+              ordCursor += 2;
+              if (entry.failedCount > 0 && entry.hdrBtn) workFailButtons.set(entry.hdrBtn, entry.failedCount);
+              for (const m of entry.memberLis) {
+                rows.push(m);
+                assignedRg.add(m);
+                if (m.getAttribute("data-t3x-rg") !== "working") m.setAttribute("data-t3x-rg", "working");
+                if (entry.workingMemberLis?.has(m)) workRowLis.add(m);
+                if (!open) collapsedSet.add(m);
+                assign(m, ordCursor);
+                ordCursor += 2;
+              }
+            }
+          }
+          st.rows = rows;
+        };
+
+        if (workingHeader) {
+          if (st.headerNode) {
+            const hadFocus = st.headerNode.contains(D.activeElement);
+            st.headerNode.hidden = true;
+            if (st.headerNode.isConnected) st.headerNode.remove();
+            if (hadFocus) focusFitFallback("working", []);
+          }
+          assign(workingHeader, base);
+          const nativeFlat = assignZoneEntries(zoneEntries.working, base + 10);
+          const nativeToggle = workingHeader.querySelector('[data-testid="sidebar-working-shelf-toggle"]');
+          const workOpen = nativeToggle?.getAttribute("aria-expanded") !== "false";
+          const nativeCountFallback = zoneEntries.working.reduce((acc, e) => acc + (e.kind === "row" ? 1 : Math.max(1, e.memberLis.length)), 0);
+          syncNativeWorkingCount(workingHeader, routedCount, nativeCountFallback);
+          placeRoutedWorking(base + 10 + nativeFlat.length * 2, workOpen);
+        } else if (routed.length > 0) {
+          clearNativeWorkingCount(list);
+          st.headerNode ??= buildFallbackWorkingHeader();
+          const hdr = st.headerNode;
+          if (hdr.parentElement !== list) list.append(hdr);
+          hdr.hidden = false;
+          assign(hdr, base);
+          const workOpen = rgWorkingOpen;
+          placeRoutedWorking(base + 10, workOpen);
+          const btn = hdr.firstElementChild;
+          const countEl = btn.querySelector(".t3x-rg-count");
+          const countText = String(routedCount);
+          if (countEl && countEl.textContent !== countText) countEl.textContent = countText;
+          btn.setAttribute("aria-expanded", workOpen ? "true" : "false");
+          const nText = routedCount === 1 ? "1 thread" : `${routedCount} threads`;
+          btn.setAttribute("aria-label", `Working: ${nText}`);
+          btn.title = `Working: ${nText}. Click to ${workOpen ? "collapse" : "expand"}.`;
+        } else {
+          clearNativeWorkingCount(list);
+          st.rows = [];
+          if (st.headerNode) {
+            const hadFocus = st.headerNode.contains(D.activeElement);
+            st.headerNode.hidden = true;
+            if (st.headerNode.isConnected) st.headerNode.remove();
+            if (hadFocus) focusFitFallback("working", []);
+          }
+        }
+        return;
+      }
+      if (secId === "snoozed") {
+        if (snoozedHeader) assign(snoozedHeader, base);
+        if (snoozedPlaceholder) assign(snoozedPlaceholder, base + 2);
+        const snoozedFlat = assignZoneEntries(zoneEntries.snoozed, base + 10);
+        if (snoozedMore && !snoozedMore.hidden) {
+          let lastOrd = null;
+          for (const li of snoozedFlat) {
+            if (!li.hasAttribute("data-t3x-shelf-folded")) lastOrd = Number(li.getAttribute("data-t3x-rg-ord"));
+            else break;
+          }
+          assign(snoozedMore, Number.isFinite(lastOrd) ? lastOrd + 1 : base + 5);
+        }
+        return;
+      }
+      if (secId === "settled") {
+        if (settledHeader) assign(settledHeader, base);
+        if (settledPlaceholder) assign(settledPlaceholder, base + 2);
+        const settledFlat = assignZoneEntries(zoneEntries.settled, base + 10);
+        if (settledMore && !settledMore.hidden) {
+          let lastOrd = null;
+          for (const li of settledFlat) {
+            if (!li.hasAttribute("data-t3x-shelf-folded")) lastOrd = Number(li.getAttribute("data-t3x-rg-ord"));
+            else break;
+          }
+          assign(settledMore, Number.isFinite(lastOrd) ? lastOrd + 1 : base + 5);
+        }
+        if (settledNativeMore) assign(settledNativeMore, base + 9900);
+      }
+    });
+
+    // Clean stale attributes/orders on any rows no longer assigned.
+    for (const el of list.querySelectorAll(":scope > [data-t3x-rg]")) {
+      if (!assignedRg.has(el)) el.removeAttribute("data-t3x-rg");
+    }
+    for (const el of list.querySelectorAll(":scope > [data-t3x-rg-work-row]")) {
+      if (!workRowLis.has(el)) el.removeAttribute("data-t3x-rg-work-row");
+    }
+    for (const el of workRowLis) {
+      if (el.getAttribute("data-t3x-rg-work-row") !== "1") el.setAttribute("data-t3x-rg-work-row", "1");
+    }
+    for (const [btn, n] of workFailButtons) setWorkFailHeaderPill(btn, n);
+    for (const btn of list.querySelectorAll("[data-t3x-work-fail-hdr]")) {
+      if (!workFailButtons.has(btn)) setWorkFailHeaderPill(btn, 0);
+    }
+    for (const el of list.querySelectorAll(":scope > [data-t3x-rg-collapsed]")) {
+      if (!collapsedSet.has(el)) el.removeAttribute("data-t3x-rg-collapsed");
+    }
+    for (const el of collapsedSet) {
+      const sec = el.getAttribute("data-t3x-rg") || "";
+      if (el.getAttribute("data-t3x-rg-collapsed") !== sec) el.setAttribute("data-t3x-rg-collapsed", sec);
+    }
+    for (const el of list.querySelectorAll(":scope > [data-t3x-rg-ord]")) {
+      if (!assignedOrd.has(el) && !el.getAttribute(OWN)?.startsWith("fit-more-")) clearListOrder(el);
+    }
+    syncResultGroupRowEdges(list);
+  }
+
+  // ---------- sidebar sections: dynamic auto-fit (Option A) ----------
+  // Dynamically measures the sidebar scroll viewport and every section's rows so each present
+  // section's header and at least its first thread stay in view without scrolling. Prioritizes
+  // Working rows first, then balances Active / Result Groups / Pinned / open Older, then Snoozed / Settled.
+  const FIT_LABELS = Object.freeze({
+    pinned: "pinned",
+    active: "open",
+    older: "older",
+    "needs-input": "needs input",
+    "dont-settle": "don't settle",
+    "read-first": "read first",
+    other: "other",
+    working: "working",
+    snoozed: "snoozed",
+    settled: "settled",
+  });
+  const fitExpanded = Object.fromEntries(FIT_SECTIONS.map((id) => [id, false]));
+  const fitTookShelf = { snoozed: false, settled: false };
+  const fitState = Object.fromEntries(FIT_SECTIONS.map((id) => [id, { toggleNode: null, hasExtraHidden: false, rows: [], lastAnchorEl: null, expandAnchorEl: null }]));
+  let fitRowHeights = new WeakMap();
+  let fitFoldHeight = 29;
+  let fitTogglePressed = false;
+  let sidebarPointerPressed = false;
+  let shelfSyncDeferred = false;
+  let fitSyncDeferred = false;
+  let fitSyncRaf = 0;
+  let fitSyncUser = false;
+  let fitResizeObs = null;
+  let fitObservedVp = null;
+  let fitLastWidth = 0;
+  let fitLastScope = "";
+  let fitLastList = null;
+  let fitLastKeys = [];
+
+  function resetFitExpandState() {
+    for (const id of FIT_SECTIONS) {
+      fitExpanded[id] = false;
+      fitState[id].expandAnchorEl = null;
+    }
+    fitTookShelf.snoozed = false;
+    fitTookShelf.settled = false;
+  }
+  function clearFitHeightCache() {
+    fitRowHeights = new WeakMap();
+    fitFoldHeight = 29;
+  }
+  function detachFitResizeObserver() {
+    fitResizeObs?.disconnect();
+    fitResizeObs = null;
+    fitObservedVp = null;
+  }
+  function clearFitDom() {
+    detachFitResizeObserver();
+    for (const li of D.querySelectorAll("li[data-t3x-fit-folded]")) li.removeAttribute("data-t3x-fit-folded");
+    for (const u of D.querySelectorAll("ul[data-t3x-fit-shelf]")) u.removeAttribute("data-t3x-fit-shelf");
+    for (const u of D.querySelectorAll("ul[data-t3x-fit-hide-settled-more]")) u.removeAttribute("data-t3x-fit-hide-settled-more");
+    for (const id of FIT_SECTIONS) {
+      const st = fitState[id];
+      if (st.toggleNode) {
+        const hadFocus = st.toggleNode.contains(D.activeElement);
+        st.toggleNode.hidden = true;
+        if (st.toggleNode.isConnected) st.toggleNode.remove();
+        if (hadFocus) focusFitFallback(id, st.rows);
+      }
+      st.hasExtraHidden = false;
+      st.rows = [];
+      st.lastAnchorEl = null;
+      st.expandAnchorEl = null;
+    }
+    fitLastList = null;
+    fitLastScope = "";
+    fitLastKeys = [];
+  }
+  function focusFitFallback(secId, rows) {
+    if (secId === "working" || secId === "snoozed" || secId === "settled") {
+      const hdr = findShelfToggle(secId);
+      if (hdr?.isConnected) { hdr.focus({ preventScroll: true }); return; }
+      if (secId === "working") {
+        const fb = rgState.working?.headerNode?.querySelector?.(".t3x-rg-btn");
+        if (fb?.isConnected && !rgState.working.headerNode.hidden) { fb.focus({ preventScroll: true }); return; }
+      }
+    }
+    if (RESULT_GROUP_IDS.includes(secId)) {
+      const rgBtn = rgState[secId]?.headerNode?.querySelector?.(".t3x-rg-btn");
+      if (rgBtn?.isConnected && !rgState[secId].headerNode.hidden) { rgBtn.focus({ preventScroll: true }); return; }
+    }
+    if (secId === "older") {
+      const olderBtn = features.older?.node?.querySelector?.(".t3x-older-btn");
+      if (olderBtn?.isConnected && !features.older.node.hidden) { olderBtn.focus({ preventScroll: true }); return; }
+    }
+    const list = Array.isArray(rows) ? rows : [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const li = list[i];
+      if (!li?.isConnected || li.hasAttribute("data-t3x-fit-folded")) continue;
+      const target = li.querySelector('button, [role="button"], a[href], [tabindex]');
+      if (target) { target.focus({ preventScroll: true }); return; }
+    }
+  }
+  function scheduleFitSync(opts) {
+    if (disposed || paused) return;
+    if (opts?.user) fitSyncUser = true;
+    if (fitSyncRaf) return;
+    fitSyncRaf = requestAnimationFrame(() => {
+      fitSyncRaf = 0;
+      const user = fitSyncUser;
+      fitSyncUser = false;
+      if (disposed || paused) return;
+      if (fitTogglePressed || shelfTogglePressed || sidebarPointerPressed) {
+        fitSyncDeferred = true;
+        return;
+      }
+      syncFitSections({ user });
+    });
+  }
+  const isSidebarInteractiveTarget = (target) => {
+    if (!target || target.nodeType !== 1) return false;
+    if (target.closest?.('li[data-thread-item], li[data-t3x^="fit-more-"], li[data-t3x^="shelf-more-"], li[data-t3x^="rg-hdr-"], li[data-t3x="older"], [data-testid^="sidebar-"][data-testid$="-shelf-toggle"]')) return true;
+    const list = findFitList();
+    return Boolean(list && list.contains(target));
+  };
+  listen(D, "pointerdown", (e) => {
+    if (disposed || paused) return;
+    if (isSidebarInteractiveTarget(e.target)) sidebarPointerPressed = true;
+  }, true);
+  const finishSidebarPointer = () => {
+    if (!sidebarPointerPressed) return;
+    sidebarPointerPressed = false;
+    later(0, () => {
+      if (disposed || paused || sidebarPointerPressed || fitTogglePressed || shelfTogglePressed) return;
+      if (shelfSyncDeferred) {
+        shelfSyncDeferred = false;
+        syncShelfLimits({ fromFit: true });
+      }
+      if (fitSyncDeferred) {
+        fitSyncDeferred = false;
+        syncFitSections();
+      }
+    });
+  };
+  const clearSidebarPointer = () => {
+    sidebarPointerPressed = false;
+  };
+  const finishFitTogglePointer = () => {
+    if (!fitTogglePressed) return;
+    fitTogglePressed = false;
+    later(0, () => {
+      if (!disposed && !paused && !fitTogglePressed && !shelfTogglePressed && !sidebarPointerPressed) {
+        syncShelfLimits({ fromFit: true });
+        syncFitSections();
+      }
+    });
+  };
+  listen(W, "pointerup", finishSidebarPointer, true);
+  listen(W, "pointercancel", finishSidebarPointer, true);
+  listen(W, "dragstart", clearSidebarPointer, true);
+  listen(W, "dragend", finishSidebarPointer, true);
+  listen(W, "blur", finishSidebarPointer);
+  listen(W, "pointerup", finishFitTogglePointer, true);
+  listen(W, "pointercancel", finishFitTogglePointer, true);
+  listen(W, "resize", () => { if (settings.fitSections) scheduleFitSync(); });
+  cleanups.push(() => {
+    if (fitSyncRaf && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(fitSyncRaf);
+      fitSyncRaf = 0;
+    }
+    detachFitResizeObserver();
+  });
+
+  function findFitList() {
+    const ph = single('li[data-testid="sidebar-active-placeholder"]').el;
+    if (ph?.parentElement?.tagName === "UL") return ph.parentElement;
+    for (const tid of ["sidebar-working-header", "sidebar-settled-header", "sidebar-snoozed-header"]) {
+      const hdr = single(`li[data-testid="${tid}"]`).el;
+      if (hdr?.parentElement?.tagName === "UL") return hdr.parentElement;
+    }
+    return null;
+  }
+  function findFitViewport(list) {
+    if (!list) return null;
+    const explicit = list.closest('[data-slot="scroll-area-viewport"]');
+    if (explicit) return explicit;
+    for (let cur = list.parentElement; cur && cur !== D.body && cur !== D.documentElement; cur = cur.parentElement) {
+      const oy = getComputedStyle(cur).overflowY;
+      if (oy === "auto" || oy === "scroll" || oy === "overlay") return cur;
+    }
+    return null;
+  }
+  function observeFitViewport(vp) {
+    if (fitObservedVp === vp) return;
+    detachFitResizeObserver();
+    fitObservedVp = vp;
+    if (vp && typeof ResizeObserver === "function") {
+      fitResizeObs = new ResizeObserver(() => scheduleFitSync());
+      fitResizeObs.observe(vp);
+    }
+  }
+  function buildFitToggle(secId) {
+    const chev = h("span", { class: "t3x-fit-chev", "aria-hidden": "true" });
+    const label = h("span", { class: "t3x-fit-label" });
+    const pill = h("span", { class: "t3x-fit-pill" }, chev, label);
+    const rule = h("span", { class: "t3x-fit-rule", "aria-hidden": "true" });
+    const btn = h("button", {
+      type: "button",
+      class: "t3x-fit-more-btn",
+      "data-t3x-fit-toggle": secId,
+      "aria-expanded": "false",
+      onpointerdown: () => { fitTogglePressed = true; },
+      onclick: () => {
+        fitTogglePressed = false;
+        sidebarPointerPressed = false;
+        const next = !fitExpanded[secId];
+        fitExpanded[secId] = next;
+        fitState[secId].expandAnchorEl = next ? fitState[secId].lastAnchorEl : null;
+        let touchedShelf = false;
+        if (secId === "snoozed" || secId === "settled") {
+          if (next && fitState[secId].hasExtraHidden) {
+            fitTookShelf[secId] = true;
+            shelfExpandedAll[secId] = true;
+            touchedShelf = true;
+          } else if (!next && fitTookShelf[secId]) {
+            fitTookShelf[secId] = false;
+            shelfExpandedAll[secId] = false;
+            touchedShelf = true;
+          }
+        }
+        if (touchedShelf) syncShelfLimits({ user: true, fromFit: true });
+        syncFitSections({ user: true });
+        decorateLastMsg();
+        decorateNeeds();
+        decorateSettle();
+      },
+    }, pill, rule);
+    return h("li", { [OWN]: `fit-more-${secId}`, class: "t3x-fit-more list-none", hidden: true }, btn);
+  }
+  function fitElementHeight(el, rowGap, ignoreAutoMargin) {
+    if (!el || el.hidden) return 0;
+    const h = el.offsetHeight;
+    if (h <= 0) return 0;
+    let mt = 0, mb = 0;
+    if (!ignoreAutoMargin) {
+      const cs = getComputedStyle(el);
+      mt = parseFloat(cs.marginTop) || 0;
+      mb = parseFloat(cs.marginBottom) || 0;
+    }
+    return h + mt + mb + rowGap;
+  }
+  function syncFitSections(opts = {}) {
+    if (paused || disposed || fitTogglePressed || shelfTogglePressed || sidebarPointerPressed) {
+      if (fitTogglePressed || shelfTogglePressed || sidebarPointerPressed) fitSyncDeferred = true;
+      return;
+    }
+    fitSyncDeferred = false;
+    if (!settings.fitSections) {
+      resetFitExpandState();
+      clearFitDom();
+      return;
+    }
+    const list = findFitList();
+    const vp = findFitViewport(list);
+    if (!list || !vp) {
+      clearFitDom();
+      return;
+    }
+    observeFitViewport(vp);
+    const vpH = vp.clientHeight;
+    const vpW = vp.clientWidth;
+    if (vpH <= 0) return;
+    if (fitLastWidth > 0 && Math.abs(vpW - fitLastWidth) > 2) clearFitHeightCache();
+    fitLastWidth = vpW;
+    if (shelfDragging(list)) return;
+
+    const listStyle = getComputedStyle(list);
+    const rowGap = parseFloat(listStyle.rowGap) || 0;
+    // Measure vertical wrapper padding/borders from list up through viewport + tiny cushion so rounding never scrolls.
+    let chromeH = 4;
+    for (let cur = list; cur; cur = cur.parentElement) {
+      const cs = cur === list ? listStyle : getComputedStyle(cur);
+      chromeH += (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+      if (cur !== vp) {
+        chromeH += (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+      } else {
+        break;
+      }
+    }
+
+    const nativeWorkToggle = findShelfToggle("working");
+    const fallbackWorkBtn = rgState.working?.headerNode && !rgState.working.headerNode.hidden
+      ? rgState.working.headerNode.querySelector(".t3x-rg-btn")
+      : null;
+    const workExpanded = nativeWorkToggle
+      ? nativeWorkToggle.getAttribute("aria-expanded") !== "false"
+      : (fallbackWorkBtn ? fallbackWorkBtn.getAttribute("aria-expanded") !== "false" : true);
+    const snoozeExpanded = findShelfToggle("snoozed")?.getAttribute("aria-expanded") === "true";
+    const settleExpanded = findShelfToggle("settled")?.getAttribute("aria-expanded") === "true";
+    if (!workExpanded) { fitExpanded.working = false; fitState.working.expandAnchorEl = null; }
+    if (!snoozeExpanded) { fitExpanded.snoozed = false; fitTookShelf.snoozed = false; fitState.snoozed.expandAnchorEl = null; }
+    if (!settleExpanded) { fitExpanded.settled = false; fitTookShelf.settled = false; fitState.settled.expandAnchorEl = null; }
+
+    const rawUnits = Object.fromEntries(FIT_SECTIONS.map((id) => [id, []]));
+    const fitGroupsByKey = new Map();
+    const extraHidden = { snoozed: 0, settled: 0 };
+    const shelfToggleH = { snoozed: 0, settled: 0 };
+    let settledNativeMoreH = 0;
+    let shelfHeaderCount = 0;
+    let rgHeaderCount = 0;
+    let olderHeaderVisible = false;
+    let zone = "top";
+
+    const pushFitRow = (secId, li, shelfParent) => {
+      if (shelfParent.startsWith("group:") && fitGroupsByKey.has(shelfParent)) {
+        const g = fitGroupsByKey.get(shelfParent);
+        g.lis.push(li);
+        g.rows.push(li);
+      } else {
+        rawUnits[secId].push({ lis: [li], rows: [li], isGroup: false });
+      }
+    };
+
+    for (const li of list.children) {
+      const own = li.getAttribute(OWN);
+      if (own?.startsWith("fit-more-")) continue;
+      if (own?.startsWith("rg-hdr-")) {
+        if (!li.hidden) {
+          rgHeaderCount++;
+          chromeH += fitElementHeight(li, rowGap, false);
+        }
+        continue;
+      }
+      if (own === "shelf-more-snoozed" || own === "shelf-more-settled") {
+        const key = own === "shelf-more-snoozed" ? "snoozed" : "settled";
+        if (!li.hidden) {
+          const sh = fitElementHeight(li, rowGap, false);
+          if (sh > 0) fitRowHeights.set(li, sh);
+          shelfToggleH[key] = sh || fitRowHeights.get(li) || 29;
+        }
+        continue;
+      }
+      const tid = li.getAttribute("data-testid") || "";
+      if (tid === "sidebar-pinned-header") {
+        zone = "pinned";
+        chromeH += fitElementHeight(li, rowGap, false);
+        continue;
+      }
+      if (tid === "sidebar-pinned-divider") {
+        zone = "between";
+        chromeH += fitElementHeight(li, rowGap, false);
+        continue;
+      }
+      if (tid === "sidebar-active-placeholder") {
+        zone = "active";
+        chromeH += fitElementHeight(li, rowGap, false);
+        continue;
+      }
+      if (tid === "sidebar-working-header") {
+        zone = "working";
+        shelfHeaderCount++;
+        chromeH += fitElementHeight(li, rowGap, true); // never count Tailwind mt-auto spacer!
+        continue;
+      }
+      if (tid === "sidebar-snoozed-header") {
+        zone = "snoozed";
+        shelfHeaderCount++;
+        chromeH += fitElementHeight(li, rowGap, true);
+        continue;
+      }
+      if (tid === "sidebar-settled-header") {
+        zone = "settled";
+        shelfHeaderCount++;
+        chromeH += fitElementHeight(li, rowGap, true);
+        continue;
+      }
+      if (tid === "sidebar-settled-placeholder" || tid === "sidebar-snoozed-placeholder") {
+        chromeH += fitElementHeight(li, rowGap, false);
+        continue;
+      }
+      if (own === "older") {
+        if (!li.hidden) {
+          olderHeaderVisible = true;
+          chromeH += fitElementHeight(li, rowGap, false);
+        }
+        continue;
+      }
+      // Native T3 thread group header: keep header + all its outline members as one atomic Auto-Fit unit.
+      const grpBtn = !li.matches("li[data-thread-item]") && li.querySelector('button[data-sidebar-row^="group:"]');
+      if (grpBtn) {
+        const gKey = grpBtn.getAttribute("data-sidebar-row");
+        const gm = /^group:([a-z]+):/.exec(gKey);
+        const gZone = gm ? gm[1] : zone;
+        if (gZone === "working" && !workExpanded) continue;
+        if (gZone === "snoozed") {
+          if (!snoozeExpanded || li.hasAttribute("data-t3x-shelf-folded")) continue;
+        }
+        if (gZone === "settled") {
+          if (!settleExpanded || li.hasAttribute("data-t3x-shelf-folded")) continue;
+        }
+        let targetSec = gZone;
+        if (gZone === "active" && list.hasAttribute("data-t3x-rg-active")) {
+          const gid = li.getAttribute("data-t3x-rg");
+          if (gid && Object.prototype.hasOwnProperty.call(rawUnits, gid)) {
+            if (li.hasAttribute("data-t3x-rg-collapsed")) continue;
+            targetSec = gid;
+          }
+        }
+        if (Object.prototype.hasOwnProperty.call(rawUnits, targetSec)) {
+          const unit = { lis: [li], rows: [], isGroup: true, groupKey: gKey };
+          fitGroupsByKey.set(gKey, unit);
+          rawUnits[targetSec].push(unit);
+          continue;
+        }
+      }
+      if (li.matches("li[data-thread-item]")) {
+        // Respect T3's project-folder mode: never fold rows nested under project folders.
+        if (li.querySelector('[data-testid="sidebar-row-folder"]')) {
+          chromeH += fitElementHeight(li, rowGap, false);
+          continue;
+        }
+        const shelfParent = li.querySelector("[data-sidebar-parent]")?.getAttribute("data-sidebar-parent") || "";
+        const sec = rowSection(li);
+        if (shelfParent === "shelf:working" || sec === "working" || zone === "working") {
+          if (workExpanded) pushFitRow("working", li, shelfParent);
+          continue;
+        }
+        if (shelfParent === "shelf:snoozed" || sec === "snoozed" || zone === "snoozed") {
+          if (!snoozeExpanded) continue;
+          if (li.hasAttribute("data-t3x-shelf-folded")) extraHidden.snoozed++;
+          else pushFitRow("snoozed", li, shelfParent);
+          continue;
+        }
+        if (shelfParent === "shelf:settled" || sec === "settled" || zone === "settled") {
+          if (!settleExpanded) continue;
+          if (li.hasAttribute("data-t3x-shelf-folded")) extraHidden.settled++;
+          else pushFitRow("settled", li, shelfParent);
+          continue;
+        }
+        if (sec === "pinned" || zone === "pinned") {
+          pushFitRow("pinned", li, shelfParent);
+          continue;
+        }
+        if (sec === "active" || zone === "active") {
+          if (list.hasAttribute("data-t3x-rg-active")) {
+            const gid = li.getAttribute("data-t3x-rg");
+            if (gid && Object.prototype.hasOwnProperty.call(rawUnits, gid)) {
+              if (!li.hasAttribute("data-t3x-rg-collapsed")) {
+                pushFitRow(gid, li, shelfParent);
+              }
+              continue;
+            }
+          }
+          if (settings.foldOlder && li.hasAttribute("data-t3x-older")) {
+            if (settings.olderOpen) pushFitRow("older", li, shelfParent);
+          } else {
+            pushFitRow("active", li, shelfParent);
+          }
+          continue;
+        }
+      }
+      // Draft rows, project-folder headers, native settled:more (when visible), or any other chrome <li>.
+      if (li.querySelector('button[data-sidebar-row="settled:more"]')) {
+        if (!list.hasAttribute("data-t3x-settled-folded")) {
+          const mh = fitElementHeight(li, rowGap, false);
+          if (mh > 0) fitRowHeights.set(li, mh);
+          settledNativeMoreH = mh || fitRowHeights.get(li) || 29;
+        }
+        continue;
+      }
+      chromeH += fitElementHeight(li, rowGap, li.classList.contains("mt-auto"));
+    }
+
+    // Keep Working Auto-Fit units in exact CSS Flexbox visual order (native Working rows first, then routed Working groups/rows).
+    if (list.hasAttribute("data-t3x-rg-list") && rawUnits.working.length > 1) {
+      const unitOrd = (u) => {
+        const n = Number(u.lis[0]?.getAttribute?.("data-t3x-rg-ord"));
+        return Number.isFinite(n) ? n : Infinity;
+      };
+      rawUnits.working.sort((a, b) => unitOrd(a) - unitOrd(b));
+    }
+
+    const rawRows = Object.fromEntries(FIT_SECTIONS.map((id) => [id, rawUnits[id].flatMap((u) => u.rows)]));
+
+    // If only one section exists with no shelf, result group, or older header below it, there is no other section to reveal.
+    const presentSections = (rawUnits.pinned.length > 0 ? 1 : 0) + (rawUnits.active.length > 0 ? 1 : 0) + (olderHeaderVisible ? 1 : 0) + rgHeaderCount + shelfHeaderCount;
+    if (presentSections < 2) {
+      for (const li of D.querySelectorAll("li[data-t3x-fit-folded]")) li.removeAttribute("data-t3x-fit-folded");
+      for (const u of D.querySelectorAll("ul[data-t3x-fit-shelf]")) u.removeAttribute("data-t3x-fit-shelf");
+      for (const u of D.querySelectorAll("ul[data-t3x-fit-hide-settled-more]")) u.removeAttribute("data-t3x-fit-hide-settled-more");
+      for (const id of FIT_SECTIONS) {
+        const st = fitState[id];
+        if (st.toggleNode) {
+          const hadFocus = st.toggleNode.contains(D.activeElement);
+          st.toggleNode.hidden = true;
+          if (st.toggleNode.isConnected) st.toggleNode.remove();
+          if (hadFocus) focusFitFallback(id, rawRows[id]);
+        }
+      }
+      syncResultGroupRowEdges(list);
+      return;
+    }
+
+    // Reset temporary expands on project-scope switch (not on small row updates or pagination).
+    const scope = list.closest('[data-slot="sidebar-content"]')?.getAttribute("data-sidebar-scope") ?? "";
+    const allKeys = [...rawRows.pinned, ...rawRows.active, ...RESULT_GROUP_IDS.flatMap((id) => rawRows[id]), ...rawRows.working].map((li) => li.getAttribute("data-thread-item") || "");
+    if (fitLastList !== null && ((fitLastScope !== scope) || shelfScopeChanged(fitLastKeys, allKeys, "active"))) {
+      resetFitExpandState();
+    }
+    fitLastList = list;
+    fitLastScope = scope;
+    fitLastKeys = allKeys;
+
+    // Measure or recall each atomic unit's outer height without forcing layout thrash on hidden rows.
+    const sectionsInput = [];
+    for (const id of FIT_SECTIONS) {
+      const units = rawUnits[id];
+      fitState[id].rows = rawRows[id];
+      fitState[id].hasExtraHidden = (id === "snoozed" || id === "settled") && extraHidden[id] > 0;
+      if (!units.length) {
+        sectionsInput.push({ id, items: [], expanded: false, extraHidden: 0, shelfToggleH: 0 });
+        continue;
+      }
+      let sumVis = 0, countVis = 0;
+      const measured = units.map((u) => {
+        let total = 0, allVis = true;
+        for (const li of u.lis) {
+          if (!li.hasAttribute("data-t3x-fit-folded") && li.offsetHeight > 0) {
+            const h = fitElementHeight(li, rowGap, false);
+            fitRowHeights.set(li, h);
+            total += h;
+          } else {
+            allVis = false;
+            total += fitRowHeights.get(li) || 0;
+          }
+        }
+        if (allVis && total > 0) {
+          sumVis += total;
+          countVis++;
+          return total;
+        }
+        return total > 0 ? total : null;
+      });
+      const fallbackH = id === "snoozed" || id === "settled" ? 32 : 38;
+      const avgH = countVis > 0 ? sumVis / countVis : fallbackH;
+      const items = units.map((u, i) => ({
+        height: measured[i] ?? (u.lis.reduce((acc, li) => acc + (fitRowHeights.get(li) ?? fallbackH), 0) || avgH),
+        protected: u.lis.some((li) => shelfRowProtected(li)),
+      }));
+      const isShelf = id === "snoozed" || id === "settled";
+      const anchorEl = fitExpanded[id] ? fitState[id].expandAnchorEl : null;
+      const anchorIndex = anchorEl ? units.findIndex((u) => u.lis.includes(anchorEl)) : -1;
+      sectionsInput.push({
+        id,
+        items,
+        expanded: fitExpanded[id],
+        anchorIndex,
+        extraHidden: isShelf ? extraHidden[id] : 0,
+        shelfToggleH: isShelf ? shelfToggleH[id] : 0,
+        nativeMoreH: id === "settled" ? settledNativeMoreH : 0,
+        tookShelf: isShelf && fitTookShelf[id],
+        userExpandedShelf: isShelf && shelfExpandedAll[id] && !fitExpanded[id],
+      });
+    }
+
+    let foldHeight = fitFoldHeight;
+    for (const id of FIT_SECTIONS) {
+      const n = fitState[id].toggleNode;
+      if (n && n.isConnected && !n.hidden && n.offsetHeight > 0) {
+        foldHeight = fitElementHeight(n, rowGap, false);
+        fitFoldHeight = foldHeight;
+        break;
+      }
+    }
+
+    const primaryOrder = list.hasAttribute("data-t3x-rg-active")
+      ? [...normalizeSectionOrder(settings.sectionOrder).filter((id) => id !== "snoozed" && id !== "settled"), "pinned", "active", "older"]
+      : null;
+    const plan = fitSectionsPlan(sectionsInput, vpH - chromeH, primaryOrder ? { foldHeight, primaryOrder } : { foldHeight });
+    const foldedSet = new Set();
+    const overrideShelves = [];
+    let hideSettledMore = false;
+    let unfoldedActiveOrOlder = false;
+    let unfoldedAny = false;
+
+    for (const id of FIT_SECTIONS) {
+      const st = fitState[id];
+      const units = rawUnits[id];
+      const rows = rawRows[id];
+      const sp = plan.sections[id];
+      if (!sp) continue;
+      let foldedThreadCount = 0;
+      units.forEach((u, i) => {
+        if (sp.folded[i]) {
+          foldedThreadCount += Math.max(1, u.rows.length);
+          for (const li of u.lis) {
+            foldedSet.add(li);
+            if (li.getAttribute("data-t3x-fit-folded") !== id) li.setAttribute("data-t3x-fit-folded", id);
+          }
+        } else {
+          for (const li of u.lis) {
+            if (li.getAttribute("data-t3x-fit-folded") === id) {
+              li.removeAttribute("data-t3x-fit-folded");
+              unfoldedAny = true;
+              if (id === "active" || id === "older" || RESULT_GROUP_IDS.includes(id)) unfoldedActiveOrOlder = true;
+            }
+          }
+        }
+      });
+      if (sp.overridesShelfToggle) overrideShelves.push(id);
+      if (sp.hideNativeMore) hideSettledMore = true;
+
+      if (!sp.showToggle) {
+        st.lastAnchorEl = null;
+        if (st.toggleNode) {
+          const hadFocus = st.toggleNode.contains(D.activeElement);
+          st.toggleNode.hidden = true;
+          if (st.toggleNode.isConnected) st.toggleNode.remove();
+          if (hadFocus) focusFitFallback(id, rows);
+        }
+      } else {
+        st.toggleNode ??= buildFitToggle(id);
+        const node = st.toggleNode;
+        const hadFocus = node.contains(D.activeElement);
+        const anchor = sp.toggleAfterIndex >= 0 ? units[sp.toggleAfterIndex].lis.at(-1) : null;
+        if (sp.toggleMode === "more") st.lastAnchorEl = anchor;
+        if (list.hasAttribute("data-t3x-rg-list")) {
+          if (node.parentElement !== list) {
+            list.append(node);
+            if (hadFocus) node.firstElementChild?.focus({ preventScroll: true });
+          }
+          const aOrd = Number(anchor?.getAttribute?.("data-t3x-rg-ord"));
+          if (Number.isFinite(aOrd)) setListOrder(node, aOrd + 1);
+        } else if (anchor && (node.parentElement !== list || node.previousElementSibling !== anchor)) {
+          clearListOrder(node);
+          anchor.after(node);
+          if (hadFocus) node.firstElementChild?.focus({ preventScroll: true });
+        }
+        node.hidden = false;
+        const btn = node.firstElementChild;
+        const pill = btn.firstElementChild;
+        const labelEl = pill.lastElementChild;
+        const isFewer = sp.toggleMode === "fewer";
+        const shownHidden = foldedThreadCount + ((id === "snoozed" || id === "settled") ? extraHidden[id] : 0) || sp.displayHidden;
+        const text = isFewer ? "Show fewer" : `${shownHidden} more`;
+        if (labelEl.textContent !== text) labelEl.textContent = text;
+        btn.setAttribute("aria-expanded", isFewer ? "true" : "false");
+        const secWord = FIT_LABELS[id] || id;
+        const ariaLabel = isFewer
+          ? `Show fewer ${secWord} threads`
+          : `Show ${shownHidden} more ${secWord} ${shownHidden === 1 ? "thread" : "threads"}`;
+        btn.setAttribute("aria-label", ariaLabel);
+        btn.title = isFewer ? `Return ${secWord} threads to auto-fit` : ariaLabel;
+      }
+    }
+
+    for (const li of D.querySelectorAll("li[data-t3x-fit-folded]")) {
+      if (!foldedSet.has(li)) {
+        const old = li.getAttribute("data-t3x-fit-folded");
+        li.removeAttribute("data-t3x-fit-folded");
+        unfoldedAny = true;
+        if (old === "active" || old === "older" || RESULT_GROUP_IDS.includes(old)) unfoldedActiveOrOlder = true;
+      }
+    }
+    const shelfAttr = overrideShelves.join(" ");
+    for (const u of D.querySelectorAll("ul[data-t3x-fit-shelf]")) {
+      if (u !== list || !shelfAttr) u.removeAttribute("data-t3x-fit-shelf");
+    }
+    if (shelfAttr && list.getAttribute("data-t3x-fit-shelf") !== shelfAttr) {
+      list.setAttribute("data-t3x-fit-shelf", shelfAttr);
+    }
+    for (const u of D.querySelectorAll("ul[data-t3x-fit-hide-settled-more]")) {
+      if (u !== list || !hideSettledMore) u.removeAttribute("data-t3x-fit-hide-settled-more");
+    }
+    if (hideSettledMore && !list.hasAttribute("data-t3x-fit-hide-settled-more")) {
+      list.setAttribute("data-t3x-fit-hide-settled-more", "");
+    }
+    syncResultGroupRowEdges(list);
+    if (unfoldedActiveOrOlder && settings.timeGaps && !opts?.fromGaps) {
+      const tracked = [...rawRows.active, ...rawRows.older, ...RESULT_GROUP_IDS.flatMap((id) => rawRows[id])];
+      const beforeGaps = tracked.map((li) => li.hasAttribute("data-t3x-gap"));
+      decorateGaps();
+      if (tracked.some((li, i) => li.hasAttribute("data-t3x-gap") !== beforeGaps[i])) {
+        syncFitSections({ ...opts, fromGaps: true });
+      }
+    }
+    if (unfoldedAny && settings.showLastMessageTime) decorateLastMsg();
+    if (unfoldedAny && settings.needsYou) decorateNeeds();
+    if (unfoldedAny && settings.settleStates) decorateSettle();
+  }
 
   // ---------- shared /grouping timestamps (gaps by time + shelf time limits) ----------
   let gapTimes = null, groupTimes = null, groupInflight = null, groupTriedAt = 0, groupForceAt = 0, groupEnv = null, groupAsOf = 0, groupOk = false;
@@ -4920,6 +7429,18 @@
     const marked = new Set(D.querySelectorAll("li[data-t3x-gap]"));
     if (on && gapTimes) {
       for (const ph of D.querySelectorAll('li[data-testid="sidebar-active-placeholder"]')) {
+        const ul = ph.parentElement;
+        if (ul?.hasAttribute("data-t3x-rg-active")) {
+          for (const gid of RESULT_GROUP_IDS) {
+            const run = rgState[gid].rows.filter((li) => li.isConnected && !rowNativeGroup(li) && li.checkVisibility());
+            gapsBefore(run.map(rowTime)).forEach((g, i) => {
+              if (!g) return;
+              marked.delete(run[i]);
+              if (!run[i].hasAttribute("data-t3x-gap")) run[i].setAttribute("data-t3x-gap", "");
+            });
+          }
+          continue;
+        }
         let run = [];
         const flush = () => {
           gapsBefore(run.map(rowTime)).forEach((g, i) => {
@@ -4932,7 +7453,9 @@
         for (let li = ph.nextElementSibling; li; li = li.nextElementSibling) {
           if (li.hasAttribute(OWN)) { flush(); continue; } // the fold row
           if (isMarker(li)) break;
-          if (li.matches("li[data-thread-item]") && li.checkVisibility()) run.push(li);
+          if (!li.matches("li[data-thread-item]")) { flush(); continue; } // T3 thread-group header
+          if (rowNativeGroup(li)) { flush(); continue; } // never insert time gaps inside a thread group
+          if (li.checkVisibility()) run.push(li);
         }
         flush();
       }
@@ -4945,7 +7468,7 @@
   // ending in "(2)" or "(Opus)" is cut, an owned aria-hidden copy of that ending sits beside it, so
   // handover chains stay apart. Screen readers keep T3's own label; the text is never edited.
   // 4736 removed the title attributes; data-thread-item is T3's stable row hook.
-  const TITLE_SEL = '[data-thread-item] [data-sidebar-row] span.text-start.text-sm, [data-thread-item] span.min-w-0.flex-1.text-start, :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"]) span[aria-hidden].min-w-0.flex-1';
+  const TITLE_SEL = '[data-thread-item] [data-sidebar-row] span.text-start.text-sm, [data-thread-item] span.min-w-0.flex-1.text-start, :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"], [data-testid="sidebar-row-outline"]) span[aria-hidden].min-w-0.flex-1';
 
   // ---------- break check (checker 1) ----------
   // No DOM text, ids, settings values or discovered font families enter a result.
@@ -5036,7 +7559,8 @@
       for (const id of ["threadtitles", "onerow", "compact"]) {
         if (!checkOn(id)) continue;
         const matched = rows.filter(row => {
-          const title = row.querySelector(TITLE_SEL);
+          // Since 5465 a spacer can have flex-1 while the title has its own grow value.
+          const title = (id === "threadtitles" && row.querySelector('[data-sidebar-row] span.text-start.text-sm')) || row.querySelector(TITLE_SEL);
           if (!title) return false;
           const css = getComputedStyle(title);
           if (id === "threadtitles") return css.fontFamily.split(",")[0].trim().replace(/^["']|["']$/g, "") === ROLE.threadtitles.alias;
@@ -5107,7 +7631,7 @@
     if (checkPair !== null) return;
     const active = Object.keys(CHECK_NAMES).filter(checkOn), before = checkRead();
     for (const id of checkUnsent) if (!active.includes(id)) checkUnsent.delete(id); // switched off since: nothing to resend
-    if (!force && !checkUnsent.size && active.every(id => before[id] && checkResults[id]?.result === "ok")) return;
+    if (!force && !checkUnsent.size && active.every(id => before[id]?.result === "ok" && checkResults[id]?.result === "ok")) return;
     const epoch = checkEpoch, hash = location.hash, options = JSON.stringify(settings);
     const fontsLoaded = D.fonts.status === "loaded";
     checkPairFonts = fontsLoaded;
@@ -5396,20 +7920,29 @@
   }
 
   // ✦ panel button in the sidebar footer row (always on: it is the off switch for everything else).
+  // T3 marks the footer and menu two ways. Let it add wrappers (e.g. 6171's drag region)
+  // but still require one visible native menu, never a list elsewhere in the sidebar.
+  const FOOTER_MENU = ':is([data-slot="sidebar-footer"], [data-sidebar="footer"]) ul:is([data-slot="sidebar-menu"], [data-sidebar="menu"])';
+  const isFooterRightItem = (li) => !li.hasAttribute(OWN) && li.matches("[data-sidebar-update], .ml-auto, .ms-auto");
   features.panel = {
     on: () => true,
     node: null,
-    find: () => single('[data-slot="sidebar-footer"] > ul[data-slot="sidebar-menu"]'),
+    find: () => single(FOOTER_MENU),
     build() {
       const btn = h("button", { type: "button", class: "t3x-star", "aria-label": "Add-ons (switch each one on or off)", title: "Add-ons", "aria-haspopup": "dialog", "aria-expanded": "false", onclick: (e) => openPanel(e.currentTarget) }, "✦");
       return h("li", { [OWN]: "panel-li", class: "t3x-star-li" }, btn);
     },
     mount(anchor, node) {
       // After T3's own icon buttons, before its right-aligned item (if any).
-      const right = [...anchor.children].find((li) => !li.hasAttribute(OWN) && li.classList.contains("ml-auto"));
+      const right = [...anchor.children].find(isFooterRightItem);
       anchor.insertBefore(node, right ?? null);
     },
-    update() {},
+    update(node) {
+      const anchor = node?.parentElement;
+      if (!anchor || node.contains(D.activeElement)) return;
+      const right = [...anchor.children].find(isFooterRightItem);
+      if (right && (right.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)) anchor.insertBefore(node, right);
+    },
   };
 
   // ---------- burn-rate tells: /burn every 30 s while visible, rows decorated with our own nodes ----------
@@ -5460,7 +7993,7 @@
   function layoutBurn(li, node, kind) {
     const L = li.getBoundingClientRect();
     if (!L.width) return;
-    const slot = kind === "card" ? li.querySelector('[class*="group/sidebar-status-slot"]') : kind === "slim" ? li.querySelector('[data-testid="sidebar-row-slim"] > span.relative[class*="ml-auto"]') : null;
+    const slot = kind === "card" ? li.querySelector('[class*="group/sidebar-status-slot"]') : kind === "slim" ? li.querySelector(':is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-outline"], [data-testid="sidebar-row-folder"]) span.relative[class*="ml-auto"]') : null;
     const icon = kind === "card" ? li.querySelector('[data-testid="sidebar-row-card"] div.relative > div:nth-child(3) > span.ml-auto, [data-testid="sidebar-row-card"] div.relative > div:nth-child(2):last-child > span.min-w-0.flex-1.text-start ~ span[aria-hidden].inline-flex') : null;
     const S = slot?.getBoundingClientRect();
     const I = icon?.getBoundingClientRect();
@@ -5520,6 +8053,1554 @@
     }
     burnCounts.rows = keep.size;
   }
+
+  // ---------- "Needs you" red pills: /needs every 15 s while visible (Rules 1-7) ----------
+
+  let needsData = null;
+  let needsInflight = null;
+  let needsSeq = 0;
+  let pendingNeedsScroll = null; // { env, threadId, replyId, liEl, at, seenRoute }
+  let forwardingNeedsClick = false;
+  let pendingHeaderReveal = null; // { btn, shelf, targetIds: Set, at, loadsLeft, lastLoadAt }
+  const needsBaseCache = new WeakMap(); // li -> { key, base, pb, card }
+  const needsCounts = { rows: 0, hdrs: 0, err: "none", budget: 0 };
+  const NEEDS_ERR_TOKENS = new Set(["none", "timeout", "read", "schema", "exit", "worker", "fetch", "err"]);
+  const NEEDS_STALE_HOLD_MS = 60e3; // keep last good snapshot through a single transient busy-DB poll, then clear
+
+  function fetchNeeds() {
+    if (disposed || !settings.needsYou || needsInflight) return needsInflight;
+    const ctrl = new AbortController();
+    requests.add(ctrl);
+    const kill = setTimeout(() => ctrl.abort(), 10e3);
+    needsInflight = fetch(`${BASE}needs`, { cache: "no-store", signal: ctrl.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then(guarded("needs", (j) => {
+        if (disposed) return;
+        const now = Date.now();
+        if (j && typeof j === "object" && j.ok !== false && j.threads && typeof j.threads === "object") {
+          needsData = { at: Number.isFinite(j.asOf) ? j.asOf : now, threads: j.threads, ok: true };
+          needsCounts.err = "none";
+          needsCounts.budget = Number(j.stats?.budgetSkipped) || 0;
+        } else {
+          const code = typeof j?.error === "string" && NEEDS_ERR_TOKENS.has(j.error) ? j.error : "err";
+          needsCounts.err = code;
+          const asOf = Number.isFinite(j?.asOf) ? j.asOf : (needsData?.at ?? 0);
+          const freshEnough = Boolean(j && j.threads && typeof j.threads === "object" && asOf > 0 && now - asOf <= NEEDS_STALE_HOLD_MS);
+          needsData = freshEnough ? { at: asOf, threads: j.threads, ok: false } : null;
+        }
+        render();
+      }), () => {
+        if (!disposed) {
+          needsCounts.err = "fetch";
+          if (!needsData || Date.now() - needsData.at > NEEDS_STALE_HOLD_MS) needsData = null;
+          render();
+        }
+      })
+      .finally(() => {
+        clearTimeout(kill);
+        requests.delete(ctrl);
+        needsInflight = null;
+      });
+    return needsInflight;
+  }
+
+  function hideNeedsTip() {
+    if (needsTipEl) {
+      needsTipEl.remove();
+      needsTipEl = null;
+    }
+    needsTipOwner = null;
+  }
+
+  function showNeedsTip(anchorEl, info, threadId = null) {
+    if (!anchorEl || !info || !info.n) return hideNeedsTip();
+    hideNeedsTip();
+    const topics = Array.isArray(info.topics) ? info.topics.slice(0, 5) : [];
+    const more = Number(info.more) > 0 ? Number(info.more) : Math.max(0, info.n - topics.length);
+    const lm = threadId ? threadLastMsgInfo(threadId) : null;
+    const lmText = lm ? fmtLastMsgTooltip(lm.at, lm.settledAt, false) : "";
+    const tip = h("div", { [OWN]: "needs-tip", class: "t3x-needs-tip", role: "tooltip" },
+      h("span", { class: "t3x-needs-tip-ttl", text: needsPillText(info.n) }),
+      ...topics.map((t, i) => h("div", { class: "t3x-needs-tip-row", text: /^\d+\.\s/.test(t) ? t : `${i + 1}. ${t}` })),
+      more > 0 ? h("div", { class: "t3x-needs-tip-more", text: `+${more} more in the reply` }) : null,
+      lmText ? h("div", { class: "t3x-lm-tip-when", text: lmText }) : null,
+    );
+    D.body.append(tip);
+    const ar = anchorEl.getBoundingClientRect();
+    const tr = tip.getBoundingClientRect();
+    const vw = W.innerWidth || 1000;
+    const vh = W.innerHeight || 800;
+    const left = Math.max(8, Math.min(ar.left, vw - tr.width - 8));
+    const top = ar.bottom + 6 + tr.height <= vh - 8 ? ar.bottom + 6 : Math.max(8, ar.top - tr.height - 6);
+    tip.style.left = `${Math.round(left)}px`;
+    tip.style.top = `${Math.round(top)}px`;
+    needsTipEl = tip;
+    needsTipOwner = anchorEl;
+  }
+
+  function addDescribedBy(row, id) {
+    if (!row || !id) return;
+    const prevAdded = row.dataset.t3xNeedsDesc;
+    let tokens = (row.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean);
+    if (prevAdded === id && tokens.includes(id)) return;
+    if (prevAdded && prevAdded !== id) tokens = tokens.filter((t) => t !== prevAdded);
+    if (!tokens.includes(id)) tokens.push(id);
+    row.setAttribute("aria-describedby", tokens.join(" "));
+    row.dataset.t3xNeedsDesc = id;
+  }
+
+  function removeDescribedBy(row) {
+    if (!row || !row.dataset.t3xNeedsDesc) return;
+    const id = row.dataset.t3xNeedsDesc;
+    const tokens = (row.getAttribute("aria-describedby") || "").split(/\s+/).filter((t) => t && t !== id);
+    if (tokens.length) row.setAttribute("aria-describedby", tokens.join(" "));
+    else row.removeAttribute("aria-describedby");
+    delete row.dataset.t3xNeedsDesc;
+  }
+
+  const NEEDS_ROW_SEL = '[data-sidebar-row], [data-testid^="sidebar-row-"], [data-testid^="thread-row-"]';
+  const NEEDS_TITLE_SEL = 'span.min-w-0.flex-1.text-start, span[aria-hidden].min-w-0.flex-1, span.text-start';
+
+  function folderHiddenFromFiber(node) {
+    let f = reactFiber(node);
+    for (let i = 0; f && i < 10; i++, f = f.return) {
+      const p = f.memoizedProps;
+      if (p && Array.isArray(p.hiddenThreads)) {
+        return { hiddenThreads: p.hiddenThreads, memberProjects: p.group?.memberProjects || null };
+      }
+    }
+    return null;
+  }
+
+  function groupOutlineFromFiber(node) {
+    let f = reactFiber(node);
+    for (let i = 0; f && i < 12; i++, f = f.return) {
+      const o = f.memoizedProps?.outline;
+      if (o && Array.isArray(o.members)) return o;
+    }
+    return null;
+  }
+
+  function rowSection(li, row = null) {
+    const sec = li?.getAttribute?.("data-sidebar-section") || "";
+    if (sec) return sec;
+    const r = row || li?.querySelector?.("[data-sidebar-parent]");
+    const parent = r?.getAttribute?.("data-sidebar-parent") || "";
+    if (parent.startsWith("shelf:")) return parent.slice("shelf:".length);
+    const gm = /^group:([a-z]+):/.exec(parent);
+    return gm ? gm[1] : "";
+  }
+
+  function rowNativeGroup(li, row = null) {
+    const r = row || li?.querySelector?.("[data-sidebar-parent]");
+    const parent = r?.getAttribute?.("data-sidebar-parent") || "";
+    return parent.startsWith("group:") ? parent : "";
+  }
+
+  function measureRightGlyphPos(li, row, stationary = false) {
+    const L = li.getBoundingClientRect();
+    if (L.width <= 0 || L.height <= 0) return null;
+    const R = row.getBoundingClientRect();
+    const slot = row.querySelector('[class*="group/sidebar-status-slot"], span.relative.ml-auto');
+    if (slot) {
+      const sr = slot.getBoundingClientRect();
+      if (sr.width > 0 && sr.height > 0) {
+        const top = Math.max(10, Math.round((sr.top + sr.height / 2) - L.top));
+        const hoverBox = slot.children.length >= 2 ? slot.children[1] : null;
+        const hr = hoverBox ? hoverBox.getBoundingClientRect() : null;
+        if (stationary) {
+          const tailRight = Math.max(8, Math.round(L.right - sr.right));
+          const isCard = row.matches('[data-testid="sidebar-row-card"]');
+          const settleBtn = slot.querySelector('button[aria-label="Settle thread"]');
+          const sbr = settleBtn ? settleBtn.getBoundingClientRect() : null;
+          const hoverTail = hr && hr.width > 0
+            ? Math.max(0, Math.ceil(sr.right - hr.left))
+            : (sbr && sbr.width > 0 ? Math.max(0, Math.ceil(sr.right - sbr.left)) : (isCard ? 24 : 22));
+          const lm = li.querySelector('[data-t3x="last-msg"]');
+          const lmW = lm ? Math.ceil(lm.getBoundingClientRect().width) : 0;
+          const restEl = slot.firstElementChild;
+          const rr = restEl ? restEl.getBoundingClientRect() : null;
+          const restTail = rr && rr.width > 0 ? Math.max(Math.ceil(rr.width), Math.ceil(sr.right - rr.left)) : 0;
+          const rawTail = Math.max(hoverTail, lmW, restTail, 22);
+          const tailW = Math.min(rawTail, Math.max(24, Math.round(L.width * 0.30)));
+          const fixedRight = Math.max(10, Math.min(Math.round(L.width - 36), Math.round(tailRight + tailW + 3)));
+          return { restRight: fixedRight, hoverRight: fixedRight, top, slotMin: Math.ceil(tailW + 26) };
+        }
+        const restRight = Math.max(10, Math.min(Math.round(L.width - 36), Math.round(L.right - (sr.left + 18))));
+        const hoverRight = hr && hr.width > 0
+          ? Math.max(restRight, Math.min(Math.round(L.width - 36), Math.round(L.right - hr.left + 4)))
+          : restRight;
+        return { restRight, hoverRight, top, slotMin: 0 };
+      }
+    }
+    const nativeSettle = row.querySelector('button[aria-label="Settle thread"]');
+    const nr = nativeSettle ? nativeSettle.getBoundingClientRect() : null;
+    const restRight = nr && nr.width > 0
+      ? Math.max(12, Math.min(Math.round(L.width - 36), Math.round(L.right - nr.left + 6)))
+      : 12;
+    const top = R.height > 44
+      ? Math.max(12, Math.round((R.top - L.top) + 16))
+      : Math.max(10, Math.round((R.top + R.height / 2) - L.top));
+    return { restRight, hoverRight: restRight, top, slotMin: 0 };
+  }
+
+  function clearNeedsRow(li, entry) {
+    if (entry?.pill) entry.pill.remove();
+    const row = li.querySelector(NEEDS_ROW_SEL);
+    removeDescribedBy(row);
+    li.removeAttribute("data-t3x-needs");
+    li.removeAttribute("data-t3x-needs-card");
+    li.style.removeProperty("--t3x-needs-base");
+    li.style.removeProperty("--t3x-needs-pb");
+    li.style.removeProperty("--t3x-needs-x");
+    li.style.removeProperty("--t3x-needs-r");
+    li.style.removeProperty("--t3x-needs-hover-r");
+    li.style.removeProperty("--t3x-needs-top");
+    if (needsTipOwner && (needsTipOwner === entry?.pill || needsTipOwner === row)) hideNeedsTip();
+    needsNodes.delete(li);
+  }
+
+  function isSamePendingNeedsRow(target) {
+    if (!pendingNeedsScroll || forwardingNeedsClick) return true;
+    const li = target.closest("li[data-thread-item]");
+    if (!li) return false;
+    const item = parseThreadItem(li.getAttribute("data-thread-item"));
+    if (item) {
+      if (item.threadId !== pendingNeedsScroll.threadId) return false;
+      if (pendingNeedsScroll.env && normId(item.env) !== normId(pendingNeedsScroll.env)) return false;
+      return true;
+    }
+    // Compact row (`data-thread-item="true"`): must be the exact same `<li>` AND still hold the same `thread-row-<id>`
+    if (!pendingNeedsScroll.liEl || li !== pendingNeedsScroll.liEl) return false;
+    const compactRow = li.querySelector('[data-testid^="thread-row-"]');
+    const compactId = compactRow?.getAttribute("data-testid")?.slice("thread-row-".length) || null;
+    return !compactId || compactId === pendingNeedsScroll.threadId;
+  }
+
+  function tryScrollToNeedsRow() {
+    if (!pendingNeedsScroll) return;
+    const onTarget = route?.kind === "thread"
+      && route.threadId === pendingNeedsScroll.threadId
+      && (!pendingNeedsScroll.env || normId(route.environmentId) === normId(pendingNeedsScroll.env));
+    if (onTarget) {
+      pendingNeedsScroll.seenRoute = true;
+    } else {
+      if (pendingNeedsScroll.seenRoute || Date.now() - pendingNeedsScroll.at > 15_000) {
+        pendingNeedsScroll = null;
+      }
+      return;
+    }
+    // R2 B5 fix: while still on the clicked thread waiting for a late-mounting replyId, wait up to 60 s
+    // (manual scroll, clicking another row, or navigating away cancels immediately).
+    if (Date.now() - pendingNeedsScroll.at > 60_000) {
+      pendingNeedsScroll = null;
+      return;
+    }
+    const findHit = (card, ownerDetails = null) => {
+      const rows = [...card.querySelectorAll("tbody tr")];
+      return rows.find((tr) => {
+        if (tr.closest("details, [data-markdown-details]") !== ownerDetails) return false;
+        const first = tr.querySelector("td");
+        return first && first.textContent.trim().toLowerCase() === "needs you";
+      });
+    };
+    // R6 B3, R7 B2, R10 B8 & R11 B4 fix: inspect ONLY footer disclosure sibling(s) immediately following the marked card
+    // (never an earlier disclosure in the reply body, and never a nested <details> example inside a footer fold),
+    // opening closed native <details> or T3 [data-markdown-details] folds so the counted row is revealed and scrolled.
+    const PENDING_FOLD = Symbol("pending-fold");
+    const findDetailsHit = (card) => {
+      if (!card) return null;
+      let sib = card.nextElementSibling;
+      while (sib) {
+        const det = sib.matches("details, [data-markdown-details]")
+          ? sib
+          : sib.querySelector(":scope > details, :scope > [data-markdown-details]");
+        if (!det) break;
+        const isNative = det.tagName === "DETAILS";
+        const sum = isNative
+          ? det.querySelector(":scope > summary")
+          : det.querySelector(":scope > [data-markdown-details-summary]");
+        const isMade = Boolean(sum?.querySelector('[itemprop="made"]'));
+        if (!isMade && sum && /needs\s+you/i.test(sum.textContent || "")) {
+          const isOpenNow = () => {
+            if (isNative) return Boolean(det.open);
+            if (det.getAttribute("data-markdown-details-open") !== "true") return false;
+            const c = det.querySelector(":scope > [data-markdown-details-content]");
+            return !c || !c.hidden;
+          };
+          const pickRow = () => {
+            const scope = isNative ? det : (det.querySelector(":scope > [data-markdown-details-content]") || det);
+            return findHit(scope, det) || [...scope.querySelectorAll("tbody tr")].find((tr) => {
+              if (tr.closest("details, [data-markdown-details]") !== det) return false;
+              const first = tr.querySelector("td");
+              return first && /^\d+\.?(?:\s|$)/.test(first.textContent.trim());
+            }) || null;
+          };
+          const preHit = pickRow();
+          if (isNative && !preHit) {
+            sib = sib.nextElementSibling;
+            continue;
+          }
+          if (!isOpenNow()) {
+            if (!pendingNeedsScroll.openedFolds) pendingNeedsScroll.openedFolds = new WeakSet();
+            if (!pendingNeedsScroll.openedFolds.has(det)) {
+              pendingNeedsScroll.openedFolds.add(det);
+              if (isNative) det.open = true;
+              else sum.click();
+            }
+            if (!isOpenNow()) {
+              pendingNeedsScroll.foldRetries = (pendingNeedsScroll.foldRetries || 0) + 1;
+              if (pendingNeedsScroll.foldRetries <= 25) {
+                setTimeout(tryScrollToNeedsRow, 40);
+                return PENDING_FOLD;
+              }
+              return preHit ? sum : null;
+            }
+          }
+          const hit = pickRow() || preHit;
+          if (hit) return hit;
+        }
+        sib = sib.nextElementSibling;
+      }
+      return null;
+    };
+    const isVerdictCard = (el) => {
+      if (!el) return false;
+      if (el.matches(FOOTER_CARD)) return true;
+      const ths = el.querySelectorAll("thead th");
+      if (ths.length < 3) return false;
+      const h0 = ths[0];
+      if (h0.matches('[itemprop~="settle-yes"], [itemprop~="settle-no"]') || h0.querySelector('[itemprop~="settle-yes"], [itemprop~="settle-no"]')) return true;
+      return /^(?:[^\p{L}\p{N}]*\s*)?(?:Done|Safe to settle|Don['’]t settle yet)[.!]?$/iu.test((h0.textContent || "").trim());
+    };
+    const FOOTER_TABLE_CAND = ".chat-markdown > hr:last-of-type + .chat-markdown-table-container";
+    const findFooterCards = (root) => {
+      const fast = [...root.querySelectorAll(FOOTER_CARD)];
+      const all = [...root.querySelectorAll(FOOTER_TABLE_CAND)].filter((el) => fast.includes(el) || isVerdictCard(el));
+      return all.length ? all : fast;
+    };
+    const findLeanNeedsHit = (root) => {
+      const hrs = [...root.querySelectorAll(".chat-markdown > hr")];
+      const hr = hrs[hrs.length - 1];
+      if (!hr) return null;
+      let sib = hr.nextElementSibling;
+      while (sib) {
+        const strongs = [...sib.querySelectorAll("strong, b")];
+        const hit = strongs.find((el) => /^needs\s+you\s*:?$/i.test((el.textContent || "").trim()));
+        if (hit) return hit.closest("li, p") || hit;
+        sib = sib.nextElementSibling;
+      }
+      return null;
+    };
+    if (pendingNeedsScroll.replyId) {
+      const msgEl = D.querySelector(`[data-message-id="${CSS.escape(pendingNeedsScroll.replyId)}"]`);
+      const card = msgEl ? (msgEl.querySelector(FOOTER_CARD) || findFooterCards(msgEl)[0] || null) : null;
+      const hit = (card ? (findHit(card) || findDetailsHit(card)) : null) || (msgEl ? findLeanNeedsHit(msgEl) : null);
+      if (hit && hit !== PENDING_FOLD) {
+        hit.scrollIntoView({ block: "center", behavior: "smooth" });
+        pendingNeedsScroll = null;
+      }
+      // Blocker 6 fix: while waiting for the exact marked replyId to mount, never fall back to an older footer.
+      return;
+    }
+    const cards = findFooterCards(D);
+    for (let i = cards.length - 1; i >= 0; i--) {
+      const hit = findHit(cards[i]) || findDetailsHit(cards[i]);
+      if (hit === PENDING_FOLD) return;
+      if (hit) {
+        hit.scrollIntoView({ block: "center", behavior: "smooth" });
+        pendingNeedsScroll = null;
+        return;
+      }
+    }
+    const asstMsgs = [...D.querySelectorAll('[data-message-role="assistant"]')];
+    for (let i = asstMsgs.length - 1; i >= 0; i--) {
+      const hit = findLeanNeedsHit(asstMsgs[i]);
+      if (hit) {
+        hit.scrollIntoView({ block: "center", behavior: "smooth" });
+        pendingNeedsScroll = null;
+        return;
+      }
+    }
+  }
+
+  function setHeaderPill(btn, n, targetIds, meta) {
+    let pill = btn.querySelector(':scope > [data-t3x="needs-hdr"]');
+    if (!n) {
+      if (pill) pill.remove();
+      btn.removeAttribute("data-t3x-needs-hdr");
+      btn.removeAttribute("data-t3x-needs-2line");
+      if (btn.dataset.t3xHadAria !== undefined) {
+        if (btn.hasAttribute("data-t3x-work-fail-hdr") && btn.dataset.t3xWorkFailSetAria) {
+          btn.setAttribute("aria-label", btn.dataset.t3xWorkFailSetAria);
+        } else if (btn.dataset.t3xHadAria === "1") btn.setAttribute("aria-label", btn.dataset.t3xOrigAria || "");
+        else btn.removeAttribute("aria-label");
+        delete btn.dataset.t3xHadAria;
+        delete btn.dataset.t3xOrigAria;
+        delete btn.dataset.t3xSetAria;
+      }
+      delete btn._t3xNeedsHdr;
+      return false;
+    }
+    if (!pill) {
+      pill = h("span", { [OWN]: "needs-hdr", "aria-hidden": "true" });
+      btn.append(pill); // appended last so [label, count] = btn.children stays intact
+    }
+    const text = needsHeaderPillText(n);
+    if (pill.textContent !== text) pill.textContent = text;
+    btn.setAttribute("data-t3x-needs-hdr", "");
+    const suffix = needsHeaderAriaSuffix(n);
+    const curAria = btn.getAttribute("aria-label");
+    if (btn.dataset.t3xHadAria === undefined || curAria !== btn.dataset.t3xSetAria) {
+      btn.dataset.t3xHadAria = btn.hasAttribute("aria-label") ? "1" : "0";
+      btn.dataset.t3xOrigAria = (curAria || "").replace(/,\s*\d+\s+threads?\s+needs?\s+you$/i, "");
+    }
+    const labelText = btn.textContent.replace(text, "").replace(/\s+/g, " ").trim();
+    const baseAria = btn.dataset.t3xHadAria === "1" && btn.dataset.t3xOrigAria ? btn.dataset.t3xOrigAria : labelText;
+    const wantAria = `${baseAria}${suffix}`;
+    if (curAria !== wantAria) btn.setAttribute("aria-label", wantAria);
+    btn.dataset.t3xSetAria = wantAria;
+    // Inline when the label fits in full (divider shrinks to 0 via CSS first); else 2-line inside same button
+    btn.removeAttribute("data-t3x-needs-2line");
+    const lab = btn.querySelector(".t3x-older-label, .t3x-shelf-more-label, span.truncate, span.min-w-0") || btn.firstElementChild;
+    if ((lab && lab.scrollWidth > lab.clientWidth + 0.5) || btn.scrollWidth > btn.clientWidth + 0.5) {
+      btn.setAttribute("data-t3x-needs-2line", "");
+    }
+    btn._t3xNeedsHdr = { targetIds, btn, ...meta };
+    return true;
+  }
+
+  function tryRevealFromHeader() {
+    if (!pendingHeaderReveal) return;
+    if (Date.now() - pendingHeaderReveal.at > 6000) {
+      pendingHeaderReveal = null;
+      return;
+    }
+    const { shelf, targetIds, btn } = pendingHeaderReveal;
+    const localEnv = lastState?.localEnvironmentId;
+    if (!localEnv) return;
+    // Stop if Andy collapsed the shelf or folder again
+    if (shelf === "older" && !settings.olderOpen) { pendingHeaderReveal = null; return; }
+    if ((shelf === "snoozed" || shelf === "settled") && findShelfToggle(shelf)?.getAttribute("aria-expanded") === "false") {
+      pendingHeaderReveal = null;
+      return;
+    }
+    if ((shelf === "folder" || shelf === "group") && btn?.isConnected && btn.getAttribute("aria-expanded") === "false") {
+      pendingHeaderReveal = null;
+      return;
+    }
+    const lis = [...D.querySelectorAll("li[data-thread-item]")];
+    for (const li of lis) {
+      const item = parseThreadItem(li.getAttribute("data-thread-item"));
+      if (!item || normId(item.env) !== normId(localEnv) || !targetIds.has(item.threadId)) continue;
+      // If still behind our shelf cap, open the shelf cap automatically
+      const foldedShelf = li.getAttribute("data-t3x-shelf-folded");
+      if (foldedShelf && !shelfExpandedAll[foldedShelf]) {
+        shelfExpandedAll[foldedShelf] = true;
+        scheduleShelfSync({ user: true });
+        return;
+      }
+      const r = li.getBoundingClientRect();
+      if (r.height > 0) {
+        const scroller = li.closest('[data-slot="sidebar-content"], [class*="overflow-y-auto"]') || li.parentElement;
+        const sr = scroller?.getBoundingClientRect();
+        const visible = sr ? (r.top >= sr.top && r.bottom <= sr.bottom) : (r.top >= 0 && r.bottom <= (W.innerHeight || 800));
+        if (!visible) {
+          // Minimal scroll that reveals the row, keeping the clicked header in view whenever both fit (Rule 7)
+          if (scroller && sr && btn?.isConnected) {
+            const hr = btn.getBoundingClientRect();
+            const needDown = r.bottom > sr.bottom ? (r.bottom - sr.bottom + 8) : 0;
+            if (needDown > 0 && r.bottom - hr.top <= sr.height - 8) {
+              scroller.scrollBy({ top: needDown, behavior: "smooth" });
+            } else {
+              li.scrollIntoView({ block: "nearest", behavior: "smooth" });
+            }
+          } else {
+            li.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          }
+        }
+        pendingHeaderReveal = null;
+        return;
+      }
+    }
+    // If settled thread isn't loaded yet, click T3's settled:more (bounded & paced)
+    if (shelf === "settled" && pendingHeaderReveal.loadsLeft > 0) {
+      const now = Date.now();
+      if (pendingHeaderReveal.lastLoadAt && now - pendingHeaderReveal.lastLoadAt < 250) return;
+      const moreBtn = D.querySelector('button[data-sidebar-row="settled:more"]');
+      if (moreBtn && !moreBtn.disabled && moreBtn.getAttribute("aria-disabled") !== "true") {
+        pendingHeaderReveal.loadsLeft--;
+        pendingHeaderReveal.lastLoadAt = now;
+        moreBtn.click();
+        later(300, tryRevealFromHeader);
+      }
+    }
+  }
+
+  // ---------- per-thread last-message timestamps: /thread-times every 15 s while visible ----------
+  let threadTimesData = null;
+  let threadTimesInflight = null;
+  let threadTimesFreshAt = 0;
+  const THREAD_TIMES_STALE_HOLD_MS = 120e3;
+
+  function threadLastMsgInfo(threadId) {
+    if (!threadId || !threadTimesData?.threads) return null;
+    if (!Object.prototype.hasOwnProperty.call(threadTimesData.threads, threadId)) return null;
+    const rec = threadTimesData.threads[threadId];
+    return rec && Number.isFinite(rec.at) ? rec : null;
+  }
+
+  function fetchThreadTimes(fresh = false) {
+    if (disposed || !settings.showLastMessageTime || threadTimesInflight) return threadTimesInflight;
+    const now = Date.now();
+    if (fresh) {
+      if (now - threadTimesFreshAt < 6e3) return null;
+      threadTimesFreshAt = now;
+    }
+    const ctrl = new AbortController();
+    requests.add(ctrl);
+    const kill = setTimeout(() => ctrl.abort(), 10e3);
+    const qs = fresh ? "?fresh=1" : "";
+    threadTimesInflight = fetch(`${BASE}thread-times${qs}`, { cache: "no-store", signal: ctrl.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then(guarded("thread-times", (j) => {
+        if (disposed) return;
+        const ts = Date.now();
+        if (j && typeof j === "object" && j.ok !== false && j.threads && typeof j.threads === "object") {
+          threadTimesData = {
+            at: Number.isFinite(j.asOf) ? j.asOf : ts,
+            env: typeof j.localEnvironmentId === "string" && j.localEnvironmentId ? j.localEnvironmentId : null,
+            threads: j.threads,
+            ok: true,
+          };
+        } else {
+          const asOf = Number.isFinite(j?.asOf) ? j.asOf : (threadTimesData?.at ?? 0);
+          const freshEnough = Boolean(j && j.threads && typeof j.threads === "object" && asOf > 0 && ts - asOf <= THREAD_TIMES_STALE_HOLD_MS);
+          threadTimesData = freshEnough ? {
+            at: asOf,
+            env: typeof j.localEnvironmentId === "string" && j.localEnvironmentId ? j.localEnvironmentId : (threadTimesData?.env ?? null),
+            threads: j.threads,
+            ok: false,
+          } : null;
+        }
+        render();
+      }), () => {
+        if (!disposed) {
+          if (!threadTimesData || Date.now() - threadTimesData.at > THREAD_TIMES_STALE_HOLD_MS) threadTimesData = null;
+          render();
+        }
+      })
+      .finally(() => {
+        clearTimeout(kill);
+        requests.delete(ctrl);
+        threadTimesInflight = null;
+      });
+    return threadTimesInflight;
+  }
+
+  function clearLastMsgRow(li, entry) {
+    if (entry?.el) entry.el.remove();
+    li.removeAttribute("data-t3x-lm");
+    li.style.removeProperty("--t3x-lm-pad");
+    li.style.removeProperty("--t3x-lm-r");
+    li.style.removeProperty("--t3x-lm-top");
+    lastMsgNodes.delete(li);
+  }
+
+  function decorateLastMsg() {
+    const keep = new Set();
+    const localEnv = threadTimesData?.env || lastState?.localEnvironmentId || null;
+    const threads = settings.showLastMessageTime && threadTimesData?.threads && localEnv ? threadTimesData.threads : null;
+
+    if (threads) {
+      const nowMs = Date.now();
+      const lis = [...D.querySelectorAll("li[data-thread-item]")].slice(0, 800);
+      const targets = [];
+      let sawMissing = false;
+
+      for (const li of lis) {
+        const row = li.querySelector(NEEDS_ROW_SEL);
+        if (!row) continue;
+        const slot = row.querySelector('[class*="group/sidebar-status-slot"], span.relative[class*="ml-auto"]');
+        if (!slot) continue;
+        const item = parseThreadItem(li.getAttribute("data-thread-item"));
+        let tid = null;
+        if (item) {
+          if (normId(item.env) !== normId(localEnv)) continue;
+          tid = item.threadId;
+        } else {
+          const compactRow = li.querySelector('[data-testid^="thread-row-"]');
+          tid = compactRow?.getAttribute("data-testid")?.slice("thread-row-".length) || null;
+        }
+        if (!tid) continue;
+        const rec = Object.prototype.hasOwnProperty.call(threads, tid) ? threads[tid] : null;
+        if (!rec || !Number.isFinite(rec.at)) {
+          if (li.checkVisibility?.() !== false) sawMissing = true;
+          continue;
+        }
+        const sec = rowSection(li, row);
+        const parentShelf = row.getAttribute("data-sidebar-parent") || "";
+        const isSnoozed = sec === "snoozed" || parentShelf === "shelf:snoozed";
+        const isSettled = sec === "settled" || parentShelf === "shelf:settled";
+        const rest = slot.firstElementChild;
+        const restText = rest ? (rest.textContent || "") : "";
+        const restHasSvg = Boolean(rest?.querySelector?.("svg"));
+        const restIsDoneSuccess = Boolean(rest && (rest.classList?.contains?.("text-success-foreground") || rest.querySelector?.(".text-success-foreground")));
+        const cls = classifyLastMsgSlot({ restText, restHasSvg, restIsDoneSuccess, isSnoozed, isSettled });
+        const shortText = fmtShortAge(rec.at, nowMs);
+        if (!shortText) continue;
+        const tipText = fmtLastMsgTooltip(rec.at, rec.settledAt, isSettled, nowMs);
+        targets.push({ li, row, slot, rest, tid, mode: cls.mode, dot: cls.dot, shortText, tipText });
+      }
+
+      const needMeasure = [];
+      for (const t of targets) {
+        let entry = lastMsgNodes.get(t.li);
+        if (!entry || !entry.el) {
+          const el = h("span", { [OWN]: "last-msg" });
+          entry = { el, threadId: t.tid, sig: "", mode: "", pad: "", hasPos: false };
+          lastMsgNodes.set(t.li, entry);
+        }
+        entry.threadId = t.tid;
+        if (entry.el.parentElement !== t.li) t.li.append(entry.el);
+        if (t.li.getAttribute("data-t3x-lm") !== t.mode) t.li.setAttribute("data-t3x-lm", t.mode);
+        const sig = `${t.mode}|${t.dot ? 1 : 0}|${t.shortText}|${t.tipText}`;
+        if (entry.sig !== sig) {
+          entry.sig = sig;
+          entry.mode = t.mode;
+          const txt = h("span", { class: "t3x-lm-txt", text: t.shortText });
+          const sep = t.dot ? h("span", { class: "t3x-lm-sep", "aria-hidden": "true", text: "\u00b7" }) : null;
+          if (t.mode === "before") entry.el.replaceChildren(txt, ...(sep ? [sep] : []));
+          else entry.el.replaceChildren(...(sep ? [sep] : []), txt);
+          if (t.tipText) {
+            entry.el.title = t.tipText;
+            entry.el.setAttribute("aria-label", t.tipText);
+          }
+          needMeasure.push({ ...t, entry });
+        } else if (!entry.pad) {
+          needMeasure.push({ ...t, entry });
+        }
+        keep.add(t.li);
+      }
+
+      const padWrites = [];
+      for (const item of needMeasure) {
+        const w = Math.ceil(item.entry.el.getBoundingClientRect().width);
+        if (w > 0) {
+          const extra = item.mode === "replace" ? 4 : (item.mode === "before" ? 6 : (item.dot ? 4 : 5));
+          padWrites.push([item.li, item.entry, `${w + extra}px`]);
+        }
+      }
+      for (const [li, entry, padPx] of padWrites) {
+        entry.pad = padPx;
+        if (li.style.getPropertyValue("--t3x-lm-pad") !== padPx) li.style.setProperty("--t3x-lm-pad", padPx);
+      }
+
+      const posWrites = [];
+      for (const t of targets) {
+        const entry = lastMsgNodes.get(t.li);
+        if (!entry) continue;
+        let hovered = false;
+        try { hovered = t.li.matches(":hover") || t.li.classList.contains("bg-sidebar-row-hover") || t.row.classList.contains("bg-sidebar-row-hover"); } catch {}
+        if (hovered && entry.hasPos) continue;
+        const L = t.li.getBoundingClientRect();
+        if (L.width <= 0 || L.height <= 0) continue;
+        const sr = t.slot.getBoundingClientRect();
+        if (sr.height <= 0) continue;
+        let right = Math.max(6, Math.round(L.right - sr.right));
+        if (t.mode === "before" && t.rest) {
+          const rr = t.rest.getBoundingClientRect();
+          if (rr.width > 0) right = Math.max(6, Math.round(L.right - rr.left + 4));
+        }
+        const top = Math.max(8, Math.round((sr.top + sr.height / 2) - L.top));
+        posWrites.push([t.li, entry, `${right}px`, `${top}px`]);
+      }
+      for (const [li, entry, rPx, tPx] of posWrites) {
+        entry.hasPos = true;
+        if (li.style.getPropertyValue("--t3x-lm-r") !== rPx) li.style.setProperty("--t3x-lm-r", rPx);
+        if (li.style.getPropertyValue("--t3x-lm-top") !== tPx) li.style.setProperty("--t3x-lm-top", tPx);
+      }
+
+      if (sawMissing) fetchThreadTimes(true);
+    }
+
+    for (const [li, entry] of [...lastMsgNodes.entries()]) {
+      if (!keep.has(li)) clearLastMsgRow(li, entry);
+    }
+  }
+
+  function decorateNeeds() {
+    const keep = new Set();
+    const threads = settings.needsYou && needsData?.threads && lastState?.localEnvironmentId ? needsData.threads : null;
+    const localEnv = lastState?.localEnvironmentId || null;
+
+    if (threads) {
+      const lis = [...D.querySelectorAll("li[data-thread-item]")].slice(0, 800);
+      const targets = needsTargets(lis, threads, localEnv, route);
+
+      // Phase 1 (writes only): apply zero-extra-row D1 marks, compact red count badge, and accessible descriptions
+      const placedRows = [];
+      for (const { li, threadId } of targets) {
+        const info = threads[threadId];
+        if (!info || !info.n) continue;
+        const row = li.querySelector(NEEDS_ROW_SEL);
+        if (!row) continue;
+
+        if (li.getAttribute("data-t3x-needs") !== String(info.n)) li.setAttribute("data-t3x-needs", String(info.n));
+        li.removeAttribute("data-t3x-needs-card");
+
+        let entry = needsNodes.get(li);
+        if (!entry) {
+          const pillId = `t3x-needs-${++needsSeq}`;
+          const pill = h("span", { [OWN]: "needs", id: pillId, role: "img" });
+          pill.addEventListener("mouseenter", guarded("needs-hover", () => {
+            const cur = needsNodes.get(li);
+            const curInfo = cur && needsData?.threads?.[cur.threadId];
+            if (curInfo) showNeedsTip(pill, curInfo, cur.threadId);
+          }));
+          pill.addEventListener("mouseleave", guarded("needs-leave", () => {
+            if (needsTipOwner === pill) hideNeedsTip();
+          }));
+          pill.addEventListener("click", guarded("needs-click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            hideNeedsTip();
+            const cur = needsNodes.get(li);
+            const curInfo = cur && needsData?.threads?.[cur.threadId];
+            if (cur) {
+              const env = lastState?.localEnvironmentId || null;
+              pendingNeedsScroll = {
+                env,
+                threadId: cur.threadId,
+                replyId: curInfo?.replyId || null,
+                liEl: li,
+                at: Date.now(),
+                seenRoute: route?.kind === "thread" && route.threadId === cur.threadId && (!env || normId(route.environmentId) === normId(env)),
+              };
+            }
+            const liveRow = li.querySelector(NEEDS_ROW_SEL);
+            if (liveRow) {
+              forwardingNeedsClick = true;
+              try { liveRow.click(); } finally { forwardingNeedsClick = false; }
+            }
+            later(120, tryScrollToNeedsRow);
+          }));
+          entry = { pill, threadId };
+          needsNodes.set(li, entry);
+        }
+        entry.threadId = threadId;
+        if (entry.pill.parentElement !== li) li.append(entry.pill);
+        const countText = String(info.n);
+        if (entry.pill.textContent !== countText) entry.pill.textContent = countText;
+        const aria = needsAriaLabel(info.n);
+        if (entry.pill.getAttribute("aria-label") !== aria) entry.pill.setAttribute("aria-label", aria);
+        addDescribedBy(row, entry.pill.id);
+        placedRows.push({ li, row });
+        keep.add(li);
+      }
+
+      // Phase 2 (reads only -> batched writes): align compact badge inside the reserved right-slot pocket (+0px row height)
+      const posWrites = [];
+      for (const { li, row } of placedRows) {
+        const pos = measureRightGlyphPos(li, row);
+        if (pos) posWrites.push([li, pos]);
+      }
+      for (const [li, pos] of posWrites) {
+        const rPx = `${pos.restRight}px`;
+        const hrPx = `${pos.hoverRight}px`;
+        const tPx = `${pos.top}px`;
+        if (li.style.getPropertyValue("--t3x-needs-r") !== rPx) li.style.setProperty("--t3x-needs-r", rPx);
+        if (li.style.getPropertyValue("--t3x-needs-hover-r") !== hrPx) li.style.setProperty("--t3x-needs-hover-r", hrPx);
+        if (li.style.getPropertyValue("--t3x-needs-top") !== tPx) li.style.setProperty("--t3x-needs-top", tPx);
+      }
+    }
+
+    for (const [li, entry] of [...needsNodes.entries()]) {
+      if (!keep.has(li)) clearNeedsRow(li, entry);
+    }
+    needsCounts.rows = keep.size;
+
+    // Phase 3: hidden-thread header pills (Rule 7) — reading the exact same `threads` map
+    let hdrCount = 0;
+    const allHdrBtns = new Set([
+      ...D.querySelectorAll('.t3x-older-btn, .t3x-shelf-more-btn, button[data-sidebar-row="shelf:snoozed"], button[data-sidebar-row="shelf:settled"], button[data-sidebar-row="settled:more"], button[data-sidebar-row^="folder:"], button[data-sidebar-row^="project:"], button[data-sidebar-row^="group:"], button[data-testid^="sidebar-folder-"]'),
+      ...D.querySelectorAll("[data-t3x-needs-hdr]"),
+    ]);
+
+    if (!threads) {
+      for (const btn of allHdrBtns) setHeaderPill(btn, 0, new Set(), {});
+    } else {
+      const domThreadIds = new Set();
+      const visibleDomIds = new Set();
+      for (const li of D.querySelectorAll("li[data-thread-item]")) {
+        const item = parseThreadItem(li.getAttribute("data-thread-item"));
+        if (!item || normId(item.env) !== normId(localEnv)) continue;
+        domThreadIds.add(item.threadId);
+        if (li.getBoundingClientRect().height > 0) visibleDomIds.add(item.threadId);
+      }
+
+      for (const btn of allHdrBtns) {
+        if (!btn.isConnected) continue;
+        // 1. Older fold header
+        if (btn.classList.contains("t3x-older-btn")) {
+          const ids = new Set();
+          if (!settings.olderOpen) {
+            for (const li of D.querySelectorAll("li[data-t3x-older]")) {
+              const item = parseThreadItem(li.getAttribute("data-thread-item"));
+              if (item && normId(item.env) === normId(localEnv) && threads[item.threadId]?.n > 0) ids.add(item.threadId);
+            }
+          }
+          if (setHeaderPill(btn, ids.size, ids, { shelf: "older" })) hdrCount++;
+          continue;
+        }
+        // 2. Snoozed & Settled collapsed shelf headers
+        const srow = btn.getAttribute("data-sidebar-row") || "";
+        if (srow === "shelf:snoozed" || srow === "shelf:settled") {
+          const shelf = srow.slice("shelf:".length);
+          const collapsed = btn.getAttribute("aria-expanded") === "false";
+          const ids = new Set();
+          if (collapsed) {
+            for (const [tid, info] of Object.entries(threads)) {
+              if (info?.n > 0 && info.shelf === shelf && info.countsOnHidden) ids.add(tid);
+            }
+          }
+          if (setHeaderPill(btn, ids.size, ids, { shelf })) hdrCount++;
+          continue;
+        }
+        // 3. Capped shelf "Show N more" button
+        if (btn.classList.contains("t3x-shelf-more-btn")) {
+          const shelf = btn.getAttribute("data-t3x-shelf-toggle") || (btn.closest("ul")?.querySelector('[data-t3x-shelf-folded]')?.getAttribute("data-t3x-shelf-folded")) || "";
+          const collapsed = btn.getAttribute("aria-expanded") === "false";
+          const ids = new Set();
+          if (collapsed && shelf) {
+            for (const li of D.querySelectorAll(`li[data-t3x-shelf-folded="${shelf}"]`)) {
+              const item = parseThreadItem(li.getAttribute("data-thread-item"));
+              if (item && normId(item.env) === normId(localEnv) && threads[item.threadId]?.n > 0 && threads[item.threadId].countsOnHidden) {
+                ids.add(item.threadId);
+              }
+            }
+            if (shelf === "settled") {
+              for (const [tid, info] of Object.entries(threads)) {
+                if (info?.n > 0 && info.shelf === "settled" && info.countsOnHidden && !domThreadIds.has(tid)) ids.add(tid);
+              }
+            }
+          }
+          if (setHeaderPill(btn, ids.size, ids, { shelf })) hdrCount++;
+          continue;
+        }
+        // 4. T3's own settled:more button
+        if (srow === "settled:more") {
+          const ids = new Set();
+          if (btn.getBoundingClientRect().height > 0) {
+            for (const [tid, info] of Object.entries(threads)) {
+              if (info?.n > 0 && info.shelf === "settled" && info.countsOnHidden && !domThreadIds.has(tid)) ids.add(tid);
+            }
+          }
+          if (setHeaderPill(btn, ids.size, ids, { shelf: "settled" })) hdrCount++;
+          continue;
+        }
+        // 5. T3 Nightly project folder "Show N more" cap button (`folder:<key>:more`)
+        if (srow.startsWith("folder:") && srow.endsWith(":more")) {
+          const parentRow = btn.getAttribute("data-sidebar-parent") || srow.slice(0, -":more".length);
+          const ids = new Set();
+          if (!/^show\s+less/i.test(btn.textContent.trim())) {
+            const hdr = parentRow ? D.querySelector(`button[data-sidebar-row="${CSS.escape(parentRow)}"]`) : null;
+            const fib = hdr ? (folderHiddenFromFiber(hdr) || folderHiddenFromFiber(hdr.parentElement)) : null;
+            if (fib?.hiddenThreads) {
+              for (const t of fib.hiddenThreads) {
+                if (t && normId(t.environmentId) === normId(localEnv) && !visibleDomIds.has(t.id) && threads[t.id]?.n > 0 && threads[t.id].countsOnHidden) {
+                  ids.add(t.id);
+                }
+              }
+            }
+          }
+          if (setHeaderPill(btn, ids.size, ids, { shelf: "folder" })) hdrCount++;
+          continue;
+        }
+        // 6. Collapsed project folders (Nightly `folder:<projectKey>`, plus legacy `project:` / `sidebar-folder-`)
+        if ((srow.startsWith("folder:") || srow.startsWith("project:") || btn.getAttribute("data-testid")?.startsWith("sidebar-folder-")) && btn.getAttribute("aria-expanded") === "false") {
+          const ids = new Set();
+          const fib = folderHiddenFromFiber(btn) || folderHiddenFromFiber(btn.parentElement);
+          if (fib?.hiddenThreads) {
+            for (const t of fib.hiddenThreads) {
+              if (t && normId(t.environmentId) === normId(localEnv) && !visibleDomIds.has(t.id) && threads[t.id]?.n > 0 && threads[t.id].countsOnHidden) {
+                ids.add(t.id);
+              }
+            }
+          } else {
+            const pids = new Set();
+            if (fib?.memberProjects) for (const mp of fib.memberProjects) if (mp?.id) pids.add(mp.id);
+            const attrPid = btn.getAttribute("data-project-id");
+            if (attrPid) pids.add(attrPid);
+            if (srow.startsWith("project:")) pids.add(srow.slice("project:".length));
+            else if (srow.startsWith("folder:")) pids.add(srow.slice("folder:".length));
+            for (const [tid, info] of Object.entries(threads)) {
+              if (info?.n > 0 && info.shelf === "main" && info.countsOnHidden && pids.has(info.projectId) && !visibleDomIds.has(tid)) {
+                ids.add(tid);
+              }
+            }
+          }
+          if (setHeaderPill(btn, ids.size, ids, { shelf: "folder" })) hdrCount++;
+          continue;
+        }
+        // 7. Collapsed T3 Nightly thread groups (`group:<section>:<id>`)
+        if (srow.startsWith("group:") && btn.getAttribute("aria-expanded") === "false") {
+          const ids = new Set();
+          const outline = groupOutlineFromFiber(btn) || groupOutlineFromFiber(btn.parentElement);
+          if (outline?.members) {
+            for (const t of outline.members) {
+              if (t && normId(t.environmentId) === normId(localEnv) && !visibleDomIds.has(t.id) && threads[t.id]?.n > 0 && threads[t.id].countsOnHidden) {
+                ids.add(t.id);
+              }
+            }
+          } else {
+            const attrIds = (btn.getAttribute("data-t3x-group-members") || "").split(",").map((x) => x.trim()).filter(Boolean);
+            for (const tid of attrIds) {
+              if (!visibleDomIds.has(tid) && threads[tid]?.n > 0 && threads[tid].countsOnHidden) ids.add(tid);
+            }
+          }
+          if (setHeaderPill(btn, ids.size, ids, { shelf: "group" })) hdrCount++;
+          continue;
+        }
+        setHeaderPill(btn, 0, new Set(), {});
+      }
+    }
+    needsCounts.hdrs = hdrCount;
+    tryScrollToNeedsRow();
+    tryRevealFromHeader();
+  }
+
+  // ---------- Reading controls and status indicators ----------
+  let settleData = null;
+  let settleInflight = null;
+  let lastViewReport = 0;
+  let viewClosed = false;
+  let settleSeq = 0;
+  const settleBaseCache = new WeakMap(); // li -> { key, base, pb, card }
+  const SETTLE_STALE_HOLD_MS = 60e3;
+  const SETTLE_SKIP_SHELVES = new Set(["shelf:working", "shelf:snoozed", "shelf:settled"]);
+
+  function closeReadingView() {
+    if (viewClosed || !lastViewReport) return;
+    viewClosed = true;
+    const q = new URLSearchParams({tab:readingTab, closed:"1"});
+    fetch(`${BASE}settle?${q}`, {cache:"no-store",keepalive:true}).catch(() => {});
+  }
+
+  function fetchSettle(fresh = false) {
+    if (disposed || viewClosed || (!settings.settleStates && !settings.resultGroups)) return;
+    if (settleInflight) {
+      if (fresh) settleInflight.then(() => fetchSettle(true));
+      return settleInflight;
+    }
+    const q = readingView();
+    lastViewReport = Date.now();
+    if (fresh) q.set("fresh","1");
+    const ctrl = new AbortController();
+    requests.add(ctrl);
+    const kill = setTimeout(() => ctrl.abort(), 10e3);
+    settleInflight = fetch(`${BASE}settle?${q}`, { cache: "no-store", signal: ctrl.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then(guarded("settle", (j) => {
+        if (disposed) return;
+        const now = Date.now();
+        if (j && typeof j === "object" && j.ok !== false && j.threads && typeof j.threads === "object") {
+          settleData = { at: Number.isFinite(j.asOf) ? j.asOf : now, threads: j.threads, ok: true };
+        } else {
+          const asOf = Number.isFinite(j?.asOf) ? j.asOf : (settleData?.at ?? 0);
+          const freshEnough = Boolean(j && j.threads && typeof j.threads === "object" && asOf > 0 && now - asOf <= SETTLE_STALE_HOLD_MS);
+          settleData = freshEnough ? { at: asOf, threads: j.threads, ok: false } : null;
+        }
+        render();
+      }), () => {
+        if (!disposed) {
+          if (!settleData || Date.now() - settleData.at > SETTLE_STALE_HOLD_MS) settleData = null;
+          render();
+        }
+      })
+      .finally(() => {
+        clearTimeout(kill);
+        requests.delete(ctrl);
+        settleInflight = null;
+      });
+    return settleInflight;
+  }
+
+  let settleTipHideTimer = 0;
+  function cancelSettleTipHide() {
+    if (settleTipHideTimer) {
+      clearTimeout(settleTipHideTimer);
+      timers.delete(settleTipHideTimer);
+      settleTipHideTimer = 0;
+    }
+  }
+  function scheduleSettleTipHide() {
+    cancelSettleTipHide();
+    settleTipHideTimer = later(220, () => {
+      settleTipHideTimer = 0;
+      hideSettleTip();
+    });
+  }
+  function cancelSettleTipShow() {
+    if (settleTipShowTimer) {
+      clearTimeout(settleTipShowTimer);
+      timers.delete(settleTipShowTimer);
+      settleTipShowTimer = 0;
+    }
+  }
+  function hideSettleTip() {
+    cancelSettleTipShow();
+    cancelSettleTipHide();
+    if (settleTipEl) {
+      settleTipEl.remove();
+      settleTipEl = null;
+    }
+    settleTipOwner = null;
+  }
+
+  function settleStateLabel(info) {
+    if (!info) return "";
+    if (info.state === "needs") return needsPillText(info.n || 1);
+    if (info.state === "read") return "Read first";
+    if (info.state === "hold") return "Don't settle";
+    if (info.state === "working") return info.workingKind === "waiting" ? "Waiting" : "Working";
+    return "";
+  }
+
+  function makeBookSvg(cls = "") {
+    return s("svg", { class: cls || undefined, viewBox: "0 0 14 14", fill: "none", stroke: "currentColor", "stroke-width": "1.6", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, [
+      s("path", { d: "M2 3.2c1.8-.6 3.5-.4 5 .6 1.5-1 3.2-1.2 5-.6v7.6c-1.8-.6-3.5-.4-5 .6-1.5-1-3.2-1.2-5-.6V3.2Z" }),
+      s("path", { d: "M7 3.8v7.6" }),
+    ]);
+  }
+  function makeCheckSvg(cls = "") {
+    return s("svg", { class: cls || undefined, viewBox: "0 0 12 12", fill: "none", stroke: "currentColor", "stroke-width": "1.9", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, [
+      s("path", { d: "M2.5 6.3 5 8.8 9.5 3.6" }),
+    ]);
+  }
+  function makeSettleGlyph(info) {
+    if (info.state === "needs") return null;
+    if (info.state === "read") return makeBookSvg();
+    if (info.state === "hold") {
+      return s("svg", { viewBox: "0 0 12 12", fill: "currentColor", "aria-hidden": "true" }, [
+        s("rect", { x: "3", y: "2.5", width: "2.2", height: "7", rx: ".6" }),
+        s("rect", { x: "6.8", y: "2.5", width: "2.2", height: "7", rx: ".6" }),
+      ]);
+    }
+    if (info.state === "working") {
+      if (info.workingKind === "waiting") {
+        return s("svg", { viewBox: "0 0 12 12", fill: "none", stroke: "currentColor", "stroke-width": "1.5", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, [
+          s("circle", { cx: "6", cy: "6", r: "4.4" }),
+          s("path", { d: "M6 3.5v2.6l1.7 1.1" }),
+        ]);
+      }
+      return s("svg", { viewBox: "0 0 12 12", fill: "none", stroke: "currentColor", "stroke-width": "1.6", "stroke-linecap": "round", "aria-hidden": "true" }, [
+        s("path", { d: "M6 1.7a4.3 4.3 0 1 1-3.4 1.7" }),
+      ]);
+    }
+    return null;
+  }
+
+  function hideReadErrorToast() {
+    if (pendingErrTimer) {
+      clearTimeout(pendingErrTimer);
+      timers.delete(pendingErrTimer);
+      pendingErrTimer = 0;
+    }
+    if (readErrorToast) {
+      readErrorToast.remove();
+      readErrorToast = null;
+    }
+  }
+
+  function positionReadToast(el) {
+    const side = D.querySelector('[data-slot="sidebar-content"], [data-slot="sidebar-inner"]');
+    const sr = side?.getBoundingClientRect?.();
+    if (sr && sr.width >= 160) {
+      el.style.left = `${Math.max(6, Math.round(sr.left + 8))}px`;
+      el.style.width = `${Math.max(160, Math.round(sr.width - 16))}px`;
+    } else {
+      el.style.left = "8px";
+      el.style.width = "264px";
+    }
+  }
+
+  function showReadingError(msg) {
+    hideReadErrorToast();
+    const el = h("div", { [OWN]: "read-toast", class: "t3x-read-toast", role: "status", "data-t3x-toast-err": "1" },
+      h("span", { class: "t3x-read-toast-txt", text: msg }),
+    );
+    D.body.append(el);
+    positionReadToast(el);
+    readErrorToast = el;
+    pendingErrTimer = later(3200, () => {
+      pendingErrTimer = 0;
+      if (readErrorToast === el) hideReadErrorToast();
+    });
+  }
+
+  function handleThreadAction(threadId, info) {
+    if (disposed || !threadId) return;
+    hideSettleTip();
+    if (info?.state === "read" && info.replyId) {
+      applyReadHold(threadId, "done", info.replyId || null);
+    }
+  }
+
+  function handleHeaderReadClick() {
+    if (disposed || !settings.settleStates || !isLocalThread() || !route.threadId) return;
+    const tid = route.threadId;
+    const info = settleData?.threads?.[tid] || null;
+    if (info?.replyId && features.header.node?.querySelector(".t3x-read-hdr")?.dataset.replyId === info.replyId) handleThreadAction(tid, info);
+  }
+
+  function updateHeaderReadPill(btn) {
+    if (!btn) return;
+    const tid = settings.settleStates && isLocalThread() ? route.threadId : null;
+    const info = tid ? settleData?.threads?.[tid] : null;
+    let mode = "";
+    let label = "";
+    let title = "";
+    let icon = null;
+    if (tid && info?.state === "read" && info.replyId) {
+      mode = "read";
+      label = "Done & read";
+      title = "Finish reading and settle when unblocked";
+      icon = () => makeBookSvg();
+    }
+    if (!mode) {
+      btn.hidden = true;
+      btn.removeAttribute("data-t3x-hdr-mode");
+      return;
+    }
+    btn.hidden = false;
+    btn.dataset.replyId = info.replyId;
+    btn.setAttribute("data-t3x-hdr-mode", mode);
+    btn.setAttribute("aria-label", `${label}: ${title}`);
+    btn.title = title;
+    if (sig(btn, `${mode}|${label}`)) {
+      btn.replaceChildren(icon(), h("span", { class: "t3x-read-hdr-lbl", text: label }));
+    }
+  }
+
+  function captureSidebarScrollAnchor(excludeTid) {
+    const scroller = D.querySelector('[data-slot="scroll-area-viewport"]') || D.querySelector('[data-slot="sidebar-content"]');
+    if (!scroller) return null;
+    const sr = scroller.getBoundingClientRect();
+    const localEnv = lastState?.localEnvironmentId || null;
+    for (const li of scroller.querySelectorAll("li[data-thread-item]")) {
+      const item = parseThreadItem(li.getAttribute("data-thread-item"));
+      const tid = item && (!localEnv || normId(item.env) === normId(localEnv)) ? item.threadId : null;
+      if (tid === excludeTid) continue;
+      const r = li.getBoundingClientRect();
+      if (r.height > 0 && r.bottom > sr.top + 2 && r.top < sr.bottom) {
+        return { scroller, li, topBefore: r.top };
+      }
+    }
+    return null;
+  }
+
+  function restoreSidebarScrollAnchor(anchor) {
+    if (!anchor || !anchor.li?.isConnected || !anchor.scroller?.isConnected) return;
+    const r = anchor.li.getBoundingClientRect();
+    if (r.height <= 0) return;
+    const delta = r.top - anchor.topBefore;
+    if (Math.abs(delta) >= 1) anchor.scroller.scrollTop += delta;
+  }
+
+
+  function showSettleTip(anchorEl, info, threadId = null) {
+    if (!anchorEl || !info || !info.state || info.state === "none") return hideSettleTip();
+    hideSettleTip();
+    const label = settleStateLabel(info);
+    const guardText = info.onLeave ? "Settles on leaving" : "Stays open";
+    const topics = info.state === "needs" && Array.isArray(info.topics) ? info.topics.slice(0, 5) : [];
+    const tipGlyph = makeSettleGlyph(info);
+    let actBtn = null;
+    if (threadId && info.state === "read" && info.replyId && info.holdMode !== "keep") {
+      actBtn = h("button", {
+        type: "button",
+        class: "t3x-st-act",
+        "data-act": "keep",
+        text: "Keep to read",
+        title: "Protect from auto-settling until you finish reading",
+        onclick: guarded("settle-tip-act", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          applyReadHold(threadId, "keep", info.replyId || null);
+        }),
+      });
+    }
+    const lm = threadId ? threadLastMsgInfo(threadId) : null;
+    const lmText = lm ? fmtLastMsgTooltip(lm.at, lm.settledAt, false) : "";
+    const tip = h("div", { [OWN]: "settle-tip", class: `t3x-needs-tip${actBtn ? " t3x-tip-interactive" : ""}`, role: actBtn ? "dialog" : "tooltip" },
+      h("div", { style: "display:flex;align-items:center;margin-bottom:4px" },
+        h("span", { class: `t3x-st-pill t3x-st-${info.state}` }, ...(tipGlyph ? [tipGlyph] : []), D.createTextNode(label)),
+        h("span", { class: "t3x-st-tip-guard t3x-st-tip-lock", text: guardText }),
+      ),
+      topics.length
+        ? topics.map((t, i) => h("div", { class: "t3x-needs-tip-row", text: /^\d+\.\s/.test(t) ? t : `${i + 1}. ${t}` }))
+        : (info.reason ? h("div", { class: "t3x-needs-tip-row", style: "white-space:normal", text: info.reason }) : null),
+      lmText ? h("div", { class: "t3x-lm-tip-when", text: lmText }) : null,
+      actBtn ? h("div", { class: "t3x-st-tip-foot" }, actBtn) : null,
+    );
+    if (actBtn) {
+      tip.addEventListener("mouseenter", cancelSettleTipHide);
+      tip.addEventListener("mouseleave", scheduleSettleTipHide);
+    }
+    D.body.append(tip);
+    const ar = anchorEl.getBoundingClientRect();
+    const tr = tip.getBoundingClientRect();
+    const vw = W.innerWidth || 1000;
+    const vh = W.innerHeight || 800;
+    const left = Math.max(8, Math.min(ar.left, vw - tr.width - 8));
+    const top = ar.bottom + 6 + tr.height <= vh - 8 ? ar.bottom + 6 : Math.max(8, ar.top - tr.height - 6);
+    tip.style.left = `${Math.round(left)}px`;
+    tip.style.top = `${Math.round(top)}px`;
+    settleTipEl = tip;
+    settleTipOwner = anchorEl;
+  }
+
+  // Only the user's explicit Done gesture may invoke T3's manual action.
+  // Validate every group member before the first click.
+  function finishReading(replies, tid, replyId, token, start, prev, accepted) {
+    if (token !== routeToken || Date.now() - start > 10000 || replies[tid] !== replyId ||
+        JSON.stringify(route) !== JSON.stringify(parseRoute(location.hash))) return false;
+    const view = readingView();
+    if (view.has("unknown") || !settleData?.ok || !accepted?.manualDoneReady || accepted.groupBlocked ||
+        accepted.replyId !== replyId || accepted.holdMode !== "done") return false;
+    const drafts = new Set(view.getAll("draft"));
+    const buttons = new Map();
+    for (const li of D.querySelectorAll('li[data-thread-item], li:has([data-testid^="thread-row-"])')) {
+      const id = extractRowThreadId(li, lastState?.localEnvironmentId);
+      if (!id || !Object.hasOwn(replies,id)) continue;
+      const btn = li.querySelector('button[aria-label="Settle thread"]');
+      if (btn && !btn.disabled && btn.getAttribute("aria-disabled") !== "true") buttons.set(id,btn);
+    }
+    const members = Object.keys(replies);
+    for (const id of members) {
+      const current = settleData.threads[id];
+      if (!buttons.has(id) || drafts.has(id) || savingReadHolds.has(id) || !current ||
+          current.replyId !== replies[id] || current.pinned || current.n || needsData?.threads?.[id]?.n ||
+          !["read","none"].includes(current.state)) return false;
+      if (id === tid) {
+        const unchanged = current.holdMode === prev?.holdMode && current.holdAt === prev?.holdAt;
+        const saved = current.holdMode === "done" && current.holdAt === accepted.holdAt;
+        if (!unchanged && !saved) return false;
+      } else if (current.holdMode === "keep" || view.get("active") === id) return false;
+    }
+    for (const id of members) buttons.get(id).click();
+    return true;
+  }
+
+  async function applyReadHold(threadId, action, replyId) {
+    if (disposed || !threadId || !replyId) return;
+    const pending = savingReadHolds.get(threadId);
+    if (pending && (action !== "keep" || pending.action === "keep")) return;
+    if (action === "done") {
+      const editor = route.threadId === threadId && D.querySelector('[data-testid="composer-editor"]');
+      if (editor?.textContent?.trim() || hasUnsentDraft(lastState?.localEnvironmentId, threadId)) {
+        showReadingError("Send or clear your draft first");
+        return;
+      }
+    }
+    hideSettleTip();
+    const prev = settleData?.threads?.[threadId] ? { ...settleData.threads[threadId] } : null;
+    if (action === "keep" && prev) {
+      settleData.threads[threadId] = {
+        ...prev,
+        state: "read",
+        holdMode: "keep",
+        autoSettleAllowed: false,
+        reason: "Protected by you — stays until done",
+      };
+      render();
+    }
+    const start = Date.now(), token = routeToken;
+    const qs = readingView();
+    qs.set("thread",threadId);
+    qs.set("action",action);
+    if (replyId) qs.set("reply", replyId);
+    if (action === "done") qs.set("expectedAt", String(prev?.holdAt || 0));
+    const request = {action};
+    savingReadHolds.set(threadId,request);
+    let result;
+    try {
+      const r = await fetch(`${BASE}read-hold?${qs}`, { cache: "no-store", keepalive: true });
+      if (r.ok || r.status === 409) result = await r.json();
+    } catch {
+      // Handle network errors and rejected saves identically below.
+    }
+    if (savingReadHolds.get(threadId) !== request) return;
+    savingReadHolds.delete(threadId);
+    if (disposed) return;
+    const live = settleData?.threads?.[threadId];
+    if (!live || (replyId && live.replyId && live.replyId !== replyId)) return;
+    if (result?.ok && result.thread) {
+      const anchor = action === "done" ? captureSidebarScrollAnchor(threadId) : null;
+      if (action === "done" && result.manual) {
+        if (!finishReading(result.manual,threadId,replyId,token,start,prev,result.thread)) {
+          showReadingError("Still open. Check the thread and try Done again.");
+          fetchSettle(true);
+          return;
+        }
+        later(1100, () => fetchSettle(true));
+      }
+      settleData.threads[threadId] = result.thread;
+      render();
+      restoreSidebarScrollAnchor(anchor);
+    } else {
+      if (action === "keep" && prev) settleData.threads[threadId] = prev;
+      render();
+      if (action !== "leave") {
+        showReadingError(result?.error === "deferred" ? "Still open. Try Done again when the thread is ready."
+          : result?.error === "changed" ? "Thread changed. Check the latest reply."
+          : "Couldn't save reading status");
+      }
+      fetchSettle(true);
+    }
+  }
+
+  function hasNativeWorkingIcon(row) {
+    const slot = row?.querySelector?.('[class*="group/sidebar-status-slot"], span.relative.ml-auto');
+    if (!slot) return false;
+    const rest = slot.firstElementChild;
+    if (!rest) return false;
+    if (rest.querySelector("svg")) return true;
+    return /^(?:waiting|working|preparing)\b/i.test((rest.textContent || "").trim());
+  }
+
+  function clearSettleRow(li, entry) {
+    if (entry?.lane) entry.lane.remove();
+    li.removeAttribute("data-t3x-settle");
+    li.removeAttribute("data-t3x-settle-card");
+    li.removeAttribute("data-t3x-settle-rail-only");
+    li.style.removeProperty("--t3x-settle-base");
+    li.style.removeProperty("--t3x-settle-pb");
+    li.style.removeProperty("--t3x-settle-x");
+    li.style.removeProperty("--t3x-settle-r");
+    li.style.removeProperty("--t3x-settle-hover-r");
+    li.style.removeProperty("--t3x-settle-top");
+    li.style.removeProperty("--t3x-st-slot-min");
+    if (settleTipOwner && (settleTipOwner === entry?.pill || settleTipOwner === entry?.lane)) hideSettleTip();
+    settleNodes.delete(li);
+  }
+
+  function decorateSettle() {
+    const keep = new Set();
+    const threads = settings.settleStates && settleData?.threads && lastState?.localEnvironmentId ? settleData.threads : null;
+    const localEnv = lastState?.localEnvironmentId || null;
+
+    if (threads) {
+      const lis = [...D.querySelectorAll("li[data-thread-item]")].slice(0, 600);
+      const targets = [];
+      for (const li of lis) {
+        if (li.hasAttribute("data-t3x-needs")) continue; // Needs you owns the right-side indicator
+        const row = li.querySelector(NEEDS_ROW_SEL);
+        if (!row) continue;
+        const parentShelf = row.getAttribute("data-sidebar-parent") || "";
+        const sec = rowSection(li, row);
+        if (SETTLE_SKIP_SHELVES.has(parentShelf) || sec === "working" || sec === "snoozed" || sec === "settled") continue;
+        const item = parseThreadItem(li.getAttribute("data-thread-item"));
+        let tid = null;
+        if (item) {
+          if (normId(item.env) !== normId(localEnv)) continue;
+          tid = item.threadId;
+        } else {
+          const compactRow = li.querySelector('[data-testid^="thread-row-"]');
+          tid = compactRow?.getAttribute("data-testid")?.slice("thread-row-".length) || null;
+        }
+        if (!tid) continue;
+        const info = threads[tid];
+        if (!info || !["read", "hold", "needs", "working"].includes(info.state)) continue;
+        if (info.state === "needs" && !settings.needsYou) continue;
+        targets.push({ li, row, threadId: tid, info });
+      }
+
+      const placed = [];
+      for (const { li, row, threadId, info } of targets) {
+        const railOnly = info.state === "working" && hasNativeWorkingIcon(row);
+        if (li.getAttribute("data-t3x-settle") !== info.state) li.setAttribute("data-t3x-settle", info.state);
+        li.toggleAttribute("data-t3x-settle-rail-only", railOnly);
+        li.removeAttribute("data-t3x-settle-card");
+        if (railOnly) {
+          const prev = settleNodes.get(li);
+          if (prev?.lane) {
+            if (settleTipOwner && (settleTipOwner === prev.pill || settleTipOwner === prev.lane)) hideSettleTip();
+            prev.lane.remove();
+          }
+          settleNodes.set(li, { lane: null, pill: null, threadId, sig: "rail-only" });
+          keep.add(li);
+          continue;
+        }
+
+        const wantsButton = info.state === "read" && Boolean(info.replyId);
+        let entry = settleNodes.get(li);
+        if (!entry || !entry.lane || entry.isButton !== wantsButton) {
+          if (entry?.lane) {
+            if (settleTipOwner && (settleTipOwner === entry.pill || settleTipOwner === entry.lane)) hideSettleTip();
+            entry.lane.remove();
+          }
+          const pillId = `t3x-st-${++settleSeq}`;
+          const pill = wantsButton
+            ? h("button", { type: "button", class: "t3x-st-pill", id: pillId })
+            : h("span", { class: "t3x-st-pill", id: pillId, role: "img" });
+          const lane = h("span", { [OWN]: "settle-lane" }, pill);
+
+          pill.addEventListener("mouseenter", guarded("settle-hover", () => {
+            cancelSettleTipHide();
+            cancelSettleTipShow();
+            const cur = settleNodes.get(li);
+            const curInfo = cur && settleData?.threads?.[cur.threadId];
+            if (!curInfo) return;
+            if (curInfo.state === "read") {
+              settleTipShowTimer = later(500, () => {
+                settleTipShowTimer = 0;
+                const live = settleNodes.get(li);
+                const liveInfo = live && settleData?.threads?.[live.threadId];
+                if (liveInfo && pill.isConnected) showSettleTip(pill, liveInfo, live.threadId);
+              });
+            } else {
+              showSettleTip(pill, curInfo, cur.threadId);
+            }
+          }));
+          pill.addEventListener("mouseleave", guarded("settle-leave", () => {
+            cancelSettleTipShow();
+            if (settleTipOwner === pill) scheduleSettleTipHide();
+          }));
+          pill.addEventListener("click", guarded("settle-pill-click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            hideSettleTip();
+            const cur = settleNodes.get(li);
+            const curInfo = cur && settleData?.threads?.[cur.threadId];
+            if (curInfo?.state === "read" && curInfo.replyId && curInfo.replyId === cur.replyId) {
+              handleThreadAction(cur.threadId, curInfo);
+              return;
+            }
+            if (cur && curInfo?.state === "needs") {
+              pendingNeedsScroll = {
+                env: lastState?.localEnvironmentId || null,
+                threadId: cur.threadId,
+                replyId: curInfo.replyId || null,
+                liEl: li,
+                at: Date.now(),
+                seenRoute: route?.kind === "thread" && route.threadId === cur.threadId,
+              };
+            }
+            const liveRow = li.querySelector(NEEDS_ROW_SEL);
+            if (liveRow) {
+              forwardingNeedsClick = true;
+              try { liveRow.click(); } finally { forwardingNeedsClick = false; }
+            }
+            if (curInfo?.state === "needs") later(120, tryScrollToNeedsRow);
+          }));
+          entry = { lane, pill, threadId, sig: "", isButton: wantsButton };
+          settleNodes.set(li, entry);
+        }
+        entry.threadId = threadId;
+        entry.replyId = info.replyId;
+        if (entry.lane.parentElement !== li) li.append(entry.lane);
+
+        const labelText = settleStateLabel(info);
+        const countStr = info.state === "needs" ? String(info.n || 1) : "";
+        const sigKey = `${info.state}|${info.workingKind || ""}|${countStr}|${labelText}|${info.reason || ""}|${info.replyId || ""}|${info.groupBlocked ? 1 : 0}`;
+        if (entry.sig !== sigKey) {
+          entry.sig = sigKey;
+          entry.pill.className = `t3x-st-pill t3x-st-${info.state}`;
+          if (info.state === "needs") {
+            entry.pill.replaceChildren(D.createTextNode(countStr));
+            entry.pill.setAttribute("aria-label", `${labelText}${info.reason ? `: ${info.reason}` : ""}`);
+          } else if (info.state === "read") {
+            entry.pill.replaceChildren(makeBookSvg("t3x-ic-book"), makeCheckSvg("t3x-ic-check"));
+            entry.pill.removeAttribute("aria-pressed");
+            entry.pill.removeAttribute("aria-disabled");
+            entry.pill.setAttribute("aria-label", `Read first: click to mark done & read${info.reason ? ` (${info.reason})` : ""}`);
+          } else {
+            const glyph = makeSettleGlyph(info);
+            entry.pill.replaceChildren(...(glyph ? [glyph] : []));
+            entry.pill.setAttribute("aria-label", `${labelText}${info.reason ? `: ${info.reason}` : ""}`);
+          }
+        }
+        placed.push({ li, row, stationary: wantsButton });
+        keep.add(li);
+      }
+
+      const posWrites = [];
+      for (const { li, row, stationary } of placed) {
+        const pos = measureRightGlyphPos(li, row, stationary);
+        if (pos) posWrites.push([li, pos, stationary]);
+      }
+      for (const [li, pos, stationary] of posWrites) {
+        const rPx = `${pos.restRight}px`;
+        const hrPx = `${pos.hoverRight}px`;
+        const tPx = `${pos.top}px`;
+        if (li.style.getPropertyValue("--t3x-settle-r") !== rPx) li.style.setProperty("--t3x-settle-r", rPx);
+        if (li.style.getPropertyValue("--t3x-settle-hover-r") !== hrPx) li.style.setProperty("--t3x-settle-hover-r", hrPx);
+        if (li.style.getPropertyValue("--t3x-settle-top") !== tPx) li.style.setProperty("--t3x-settle-top", tPx);
+        if (stationary && pos.slotMin > 0) {
+          const minPx = `${pos.slotMin}px`;
+          if (li.style.getPropertyValue("--t3x-st-slot-min") !== minPx) li.style.setProperty("--t3x-st-slot-min", minPx);
+        } else if (li.style.getPropertyValue("--t3x-st-slot-min")) {
+          li.style.removeProperty("--t3x-st-slot-min");
+        }
+      }
+    }
+
+    for (const [li, entry] of [...settleNodes.entries()]) {
+      if (!keep.has(li)) clearSettleRow(li, entry);
+    }
+  }
+
+  // Rule 6: keyboard :focus-visible on the row itself shows the tooltip; Escape hides it only when open
+  listen(D, "focusin", (e) => {
+    const t = e.target;
+    if (!(t instanceof Element) || !t.matches(NEEDS_ROW_SEL)) return;
+    const li = t.closest("li[data-thread-item]");
+    const entry = li ? needsNodes.get(li) : null;
+    if (!entry) return;
+    let focusVis = false;
+    try { focusVis = t.matches(":focus-visible"); } catch {}
+    if (!focusVis) return;
+    const info = needsData?.threads?.[entry.threadId];
+    if (info) showNeedsTip(t, info, entry.threadId);
+  });
+  listen(D, "focusout", (e) => {
+    if (needsTipOwner && (e.target === needsTipOwner || (e.target instanceof Element && needsTipOwner.contains?.(e.target)))) {
+      hideNeedsTip();
+    }
+  });
+  listen(D, "keydown", (e) => {
+    if (e.key === "Escape" && (needsTipEl || settleTipEl)) {
+      e.preventDefault();
+      e.stopPropagation();
+      hideNeedsTip();
+      hideSettleTip();
+    }
+    // Rule 7: opening a header carrying a Needs you pill via Enter or Space triggers scroll-to-first-counted-thread
+    if (e.key === "Enter" || e.key === " ") {
+      if (pendingNeedsScroll && e.target instanceof Element && e.target.closest(`${NEEDS_ROW_SEL}, li[data-thread-item]`) && !e.target.closest('[data-t3x="needs"]')) {
+        if (!isSamePendingNeedsRow(e.target)) pendingNeedsScroll = null;
+      }
+      const btn = e.target?.closest?.("[data-t3x-needs-hdr]");
+      if (btn?._t3xNeedsHdr?.targetIds?.size) {
+        pendingHeaderReveal = { ...btn._t3xNeedsHdr, at: Date.now(), loadsLeft: 5, lastLoadAt: 0 };
+        later(120, tryRevealFromHeader);
+      }
+    }
+  }, true);
+  listen(D, "click", (e) => {
+    if (pendingNeedsScroll && e.target instanceof Element && e.target.closest(`${NEEDS_ROW_SEL}, li[data-thread-item]`) && !e.target.closest('[data-t3x="needs"]')) {
+      if (!isSamePendingNeedsRow(e.target)) pendingNeedsScroll = null;
+    }
+    const btn = e.target?.closest?.("[data-t3x-needs-hdr]");
+    if (btn?._t3xNeedsHdr?.targetIds?.size) {
+      pendingHeaderReveal = { ...btn._t3xNeedsHdr, at: Date.now(), loadsLeft: 5, lastLoadAt: 0 };
+      later(120, tryRevealFromHeader);
+    }
+  }, true);
+  listen(D, "wheel", () => { pendingHeaderReveal = null; pendingNeedsScroll = null; }, { passive: true });
+  listen(D, "touchstart", () => { pendingHeaderReveal = null; pendingNeedsScroll = null; }, { passive: true });
 
   function styleForLane(node) {
     const view = node && node.ownerDocument && node.ownerDocument.defaultView;
@@ -5982,6 +10063,7 @@
         syncMadeHost();
         madePass(D, settings.footerMade, madeSession);
         enhanceMadeLists(D, { group: settings.footerMadeGroup, ownAttr: OWN });
+        markFooterMixedSubs(D);
         watchMadeLanes(D);
       }
       hadFooterLists = hasLists;
@@ -6026,6 +10108,26 @@
       noteError("shelves", e);
     }
     try {
+      syncResultGroups();
+    } catch (e) {
+      noteError("resultGroups", e);
+    }
+    try {
+      decorateLastMsg();
+    } catch (e) {
+      noteError("lastMsg", e);
+    }
+    try {
+      decorateNeeds();
+    } catch (e) {
+      noteError("needs", e);
+    }
+    try {
+      decorateSettle();
+    } catch (e) {
+      noteError("settle", e);
+    }
+    try {
       decorateBurn();
     } catch (e) {
       noteError("burn", e);
@@ -6039,6 +10141,11 @@
       decorateGaps();
     } catch (e) {
       noteError("gaps", e);
+    }
+    try {
+      syncFitSections(opts);
+    } catch (e) {
+      noteError("fit", e);
     }
   }
   every(60e3, () => {
@@ -6166,15 +10273,19 @@
   };
   let catalog = null;
   let catalogP = null;
+  let catalogLoadedOnce = false;
   const rowCard = { timer: 0, el: null, pending: null, btn: null, tip: null }; // the ✦ "Your fonts" row's About card (S3′); btn's tooltip while held back (11C)
   function loadCatalog() {
     if (catalog) return Promise.resolve(catalog);
     catalogP ??= fetch(`${BASE}font-catalog`, { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((c) => {
+        const upgraded = catalogLoadedOnce;
         catalog = normalizeCatalog(c);
+        catalogLoadedOnce = true;
         fontWorkspace?.hover?.end(); // a replaced catalog cancels the hover card's timers
         rowCardHide();
+        if (upgraded && !disposed) applyFonts();
         if (pop?.kind === "panel") fillPopover();
         syncFontWorkspace();
         return catalog;
@@ -6334,6 +10445,12 @@
 
   const roleFaces = Object.fromEntries(Object.keys(ROLE).map(k => [k, null])); // { key, face }
   const roleTokens = Object.fromEntries(Object.keys(ROLE).map(k => [k, 0]));
+  /** Removes an area's letter face from the document. */
+  function dropRoleFaces(role) {
+    const cur = roleFaces[role];
+    if (cur) D.fonts.delete(cur.face);
+    roleFaces[role] = null;
+  }
   /** An area set to one of T3's own fonts loads no face: its CSS falls back to this variable instead
    *  (written into the owned #t3x-dyn style as --t3x-base-<attr>). */
   const roleBases = {};
@@ -6380,7 +10497,11 @@
     try {
       await applyRoleNow(role, token);
     } catch {
-      if (!disposed && token === roleTokens[role]) { if (roleFaces[role]) D.fonts.delete(roleFaces[role].face); roleFaces[role] = null; D.documentElement.removeAttribute(ROLE[role].attr); if (role === "viz") publishVisualization(null); }
+      if (!disposed && token === roleTokens[role]) {
+        dropRoleFaces(role);
+        D.documentElement.removeAttribute(ROLE[role].attr);
+        if (role === "viz") publishVisualization(null);
+      }
     } finally {
       if (!disposed && typeof syncFontWorkspace === "function") syncFontWorkspace();
       // the ✦ panel's font names switch to their face once it loads
@@ -6397,8 +10518,7 @@
     const r = ROLE[role];
     const pick = activePick(role);
     const drop = () => {
-      if (roleFaces[role]) D.fonts.delete(roleFaces[role].face);
-      roleFaces[role] = null;
+      dropRoleFaces(role);
       setRoleBase(role, null);
       D.documentElement.removeAttribute(r.attr);
       if (role === "viz") publishVisualization(null);
@@ -6409,8 +10529,7 @@
     const f = cat?.find((x) => x.name === pick.family);
     if (!f || (f.source === "t3" && role === "viz")) return drop();
     if (f.source === "t3") {
-      if (roleFaces[role]) D.fonts.delete(roleFaces[role].face);
-      roleFaces[role] = null;
+      dropRoleFaces(role);
       setRoleBase(role, f.css);
       D.documentElement.setAttribute(r.attr, "");
       return;
@@ -6429,7 +10548,7 @@
     const face = new FontFace(r.alias, src, { unicodeRange: DIGITLESS, sizeAdjust: `${size}%`, weight: "1 1000" });
     await face.load();
     if (disposed || token !== roleTokens[role]) return;
-    if (roleFaces[role]) D.fonts.delete(roleFaces[role].face);
+    dropRoleFaces(role);
     D.fonts.add(face);
     roleFaces[role] = { key, face };
     D.documentElement.setAttribute(r.attr, "");
@@ -7407,6 +11526,93 @@
     if (sticky) body.style.scrollPaddingBottom = `${Math.ceil(ui.dockbar.getBoundingClientRect().height)}px`;
     else body.style.removeProperty("scroll-padding-bottom");
   }
+  function sectionOrderControl() {
+    const order = normalizeSectionOrder(settings.sectionOrder);
+    const isDef = sectionOrderIsDefault(order);
+    const moveRow = (id, idx, delta) => {
+      const next = moveSectionOrder(order, id, delta);
+      const nextIdx = next.indexOf(id);
+      const focusKey = delta < 0
+        ? (nextIdx === 0 ? `sec-down-${id}` : `sec-up-${id}`)
+        : (nextIdx === next.length - 1 ? `sec-up-${id}` : `sec-down-${id}`);
+      change({ sectionOrder: next }, { focusOverride: focusKey });
+    };
+    return h("div", { class: "t3x-set t3x-so-box" },
+      h("div", { class: "t3x-so-head" },
+        h("span", { class: "t3x-set-label", text: "Section order" }),
+        h("button", {
+          type: "button",
+          class: "t3x-so-reset",
+          "data-focus": "sec-order-reset",
+          disabled: isDef,
+          title: "Restore default section order",
+          onclick: () => change({ sectionOrder: [...SECTION_ORDER_DEFAULT] }, { focusOverride: "sw-resultGroups" }),
+        }, "Reset"),
+      ),
+      h("div", { class: "t3x-note t3x-so-note", text: "Drag rows or click ↑ ↓ to rearrange sections live. Pinned stays at the top; Other appears only if a thread has no status yet." }),
+      h("div", { class: "t3x-so-list", role: "list", "aria-label": "Sidebar section order" },
+        order.map((id, idx) => {
+          const meta = SECTION_META[id];
+          const row = h("div", {
+            class: "t3x-so-item",
+            role: "listitem",
+            draggable: "true",
+            "data-sec-id": id,
+            ondragstart: (e) => {
+              rgDragId = id;
+              row.classList.add("t3x-so-dragging");
+              try { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", id); } catch {}
+            },
+            ondragend: () => {
+              rgDragId = null;
+              row.classList.remove("t3x-so-dragging");
+              row.parentElement?.querySelectorAll(".t3x-so-over").forEach((n) => n.classList.remove("t3x-so-over"));
+            },
+            ondragover: (e) => {
+              if (!rgDragId || rgDragId === id) return;
+              e.preventDefault();
+              row.classList.add("t3x-so-over");
+            },
+            ondragleave: () => row.classList.remove("t3x-so-over"),
+            ondrop: (e) => {
+              e.preventDefault();
+              row.classList.remove("t3x-so-over");
+              const from = rgDragId || (e.dataTransfer?.getData?.("text/plain") || "");
+              rgDragId = null;
+              if (!from || from === id) return;
+              change({ sectionOrder: reorderSectionOrder(order, from, id) });
+            },
+          },
+            h("span", { class: "t3x-so-grip", "aria-hidden": "true", text: "⠿" }),
+            h("span", { class: "t3x-so-dot", "data-sec-dot": id, "aria-hidden": "true" }),
+            h("span", { class: "t3x-so-name", text: meta.label }),
+            meta.kind === "native" ? h("span", { class: "t3x-so-tag", text: "native" }) : null,
+            h("span", { class: "t3x-so-btns" },
+              h("button", {
+                type: "button",
+                class: "t3x-so-mv",
+                "data-focus": `sec-up-${id}`,
+                disabled: idx === 0,
+                "aria-label": `Move ${meta.label} up`,
+                title: `Move ${meta.label} up`,
+                onclick: (e) => { e.stopPropagation(); moveRow(id, idx, -1); },
+              }, "↑"),
+              h("button", {
+                type: "button",
+                class: "t3x-so-mv",
+                "data-focus": `sec-down-${id}`,
+                disabled: idx === order.length - 1,
+                "aria-label": `Move ${meta.label} down`,
+                title: `Move ${meta.label} down`,
+                onclick: (e) => { e.stopPropagation(); moveRow(id, idx, 1); },
+              }, "↓"),
+            ),
+          );
+          return row;
+        }),
+      ),
+    );
+  }
   function panelBody() {
     if (!catalog) loadCatalog();
     return [
@@ -7429,6 +11635,10 @@
         sw(addonSettingLabel("handoverButton"), "handoverButton", toolGates(lastState).handover ? "Adds a request to your message. You decide when to send it." : "needs the handover tool"),
         sw(addonSettingLabel("chainPill"), "chainPill", toolGates(lastState).handover ? "Shows a badge for threads with a handover record. It never starts a handover." : "needs the handover tool")),
       h("section", {}, h("h3", { text: "Sidebar" }),
+        sw(addonSettingLabel("needsYou"), "needsYou", "Shows a red Needs you pill on threads whose latest reply footer lists open items for you."),
+        sw("Thread settle states", "settleStates", "Shows Read first and Don't settle. Keep a reply open or mark it done."),
+        sw("Result status groups", "resultGroups", "Groups open threads by status. Turn off to use Active and Older instead."),
+        sectionOrderControl(),
         sw(addonSettingLabel("compactThreads"), "compactThreads", "Puts the project icon beside the title. Hover for the project and branch."),
         nativeTitles ? h("div", { class: "t3x-note t3x-note-flush", text: "Choose one or two title lines in T3 Settings → Appearance → Sidebar thread rows." })
           : sw(addonSettingLabel("oneRowTitles"), "oneRowTitles", "Long titles end in \u2026 but keep a trailing number like (2). Off: titles wrap only as needed, "
@@ -7451,6 +11661,10 @@
           sw("Project name in full", "projectFull", "Wraps instead of ending in \u2026; the status stays on the right."),
         ],
         sw("Stronger section headers", "workingHeader", "Working in blue with tinted threads, Snoozed in amber, Settled with a firm grey line."),
+        sw("Christmas hats on snoozed threads", "snoozedHat", "A crooked Santa hat with holly on each snoozed thread's icon; keeps the project icon visible."),
+        sw("Checkmarks on settled threads", "settledDone", "A green done section with solid checkmarks and a soft sage tint; hover reveals the project icon with a corner check."),
+        sw("Last message time on all threads", "showLastMessageTime", "Even in Settled, 2h means the last message was two hours ago. Without local data, T3 keeps its own time."),
+        sw("Auto-fit sections", "fitSections", "Dynamically fits every section header and at least its first thread in view without scrolling. Prioritizes Working; click “N more” to expand."),
         shelfLimitRow("snoozed", "Snoozed when open", "rows, or waking within"),
         shelfLimitRow("settled", "Settled when open", "rows, or settled within"),
         h("div", { class: "t3x-note t3x-note-flush", text: "Applies while a shelf is open (click its header to open or close). Time limits filter Snoozed by time until wake and Settled by when it was settled. Changing a setting opens that shelf once so you can see the result. Settled starts with T3\u2019s first 10 rows; Show 25 more loads older pages." }),
@@ -7534,11 +11748,27 @@
   }
   function change(patch, opts = {}) {
     const wasTeam = settings.footerTeam;
-    const prevSnoozed = settings.snoozedRule, prevSettled = settings.settledRule;
+    const prevSnoozed = settings.snoozedRule, prevSettled = settings.settledRule, prevFit = settings.fitSections, prevRg = settings.resultGroups;
     settings = patch === null ? readSettings("{}") : readSettings(JSON.stringify({ ...settings, ...patch }));
-    if (patch === null || !shelfRuleEqual(prevSnoozed, settings.snoozedRule)) shelfExpandedAll.snoozed = false;
+    if (patch === null || prevFit !== settings.fitSections || prevRg !== settings.resultGroups) {
+      resetFitExpandState();
+      clearFitHeightCache();
+      if (patch === null) {
+        rgWorkingOpen = true;
+        try { localStorage.removeItem(WORKING_FALLBACK_OPEN_KEY); } catch {}
+      }
+    } else if (patch && (patchTouchesFonts(patch) || ["compactThreads", "oneRowTitles", "titleLines", "tighter", "inlineIcon", "projectFull", "timeGaps", "workingHeader", "needsYou", "settleStates", "resultGroups", "sectionOrder", "resultGroupOpen", "snoozedHat", "settledDone", "showLastMessageTime"].some((k) => Object.prototype.hasOwnProperty.call(patch, k)))) {
+      clearFitHeightCache();
+    }
+    if (patch === null || !shelfRuleEqual(prevSnoozed, settings.snoozedRule)) {
+      shelfExpandedAll.snoozed = false;
+      fitExpanded.snoozed = false;
+      fitTookShelf.snoozed = false;
+    }
     if (patch === null || !shelfRuleEqual(prevSettled, settings.settledRule)) {
       shelfExpandedAll.settled = false;
+      fitExpanded.settled = false;
+      fitTookShelf.settled = false;
       shelfPendingNativeMoreFocus = false;
       clearShelfNativeMorePending();
     }
@@ -7557,6 +11787,12 @@
     if (patchTouchesFonts(patch)) applyFonts();
     if (settings.burnTells) fetchBurn();
     else burnData = null;
+    if (settings.needsYou) fetchNeeds();
+    else needsData = null;
+    if (settings.settleStates || settings.resultGroups) fetchSettle();
+    else settleData = null;
+    if (settings.showLastMessageTime) fetchThreadTimes();
+    else threadTimesData = null;
     render({ user: true });
     // Rebuilding the panel throws away an open font menu. The pill has already updated that row; the
     // menu's blur applies the rebuild once it has closed.
@@ -8550,11 +12786,21 @@
   listen(W, "storage", (e) => {
     if (e.key === SETTINGS_KEY) {
       checkCancel("options");
-      const prevSnoozed = settings.snoozedRule, prevSettled = settings.settledRule;
+      const prevSnoozed = settings.snoozedRule, prevSettled = settings.settledRule, prevFit = settings.fitSections, prevRg = settings.resultGroups;
       settings = readSettings(e.newValue);
-      if (!shelfRuleEqual(prevSnoozed, settings.snoozedRule)) shelfExpandedAll.snoozed = false;
+      if (prevFit !== settings.fitSections || prevRg !== settings.resultGroups) resetFitExpandState();
+      clearFitHeightCache();
+      if ((settings.settleStates || settings.resultGroups) && !settleData) fetchSettle();
+      if (settings.showLastMessageTime && !threadTimesData) fetchThreadTimes();
+      if (!shelfRuleEqual(prevSnoozed, settings.snoozedRule)) {
+        shelfExpandedAll.snoozed = false;
+        fitExpanded.snoozed = false;
+        fitTookShelf.snoozed = false;
+      }
       if (!shelfRuleEqual(prevSettled, settings.settledRule)) {
         shelfExpandedAll.settled = false;
+        fitExpanded.settled = false;
+        fitTookShelf.settled = false;
         shelfPendingNativeMoreFocus = false;
         clearShelfNativeMorePending();
       }
@@ -8883,21 +13129,61 @@
     checkUI();
   });
   const rowText = (n) => Boolean(n?.parentElement?.closest('[data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"]'));
+  const footerText = (n) => Boolean(
+    n?.parentElement?.matches?.(".chat-markdown, .chat-markdown > p:has(> sub)") ||
+    n?.parentElement?.closest?.("[data-markdown-details-summary], [data-markdown-details] > summary")
+  );
+  const footerNodeRelevant = (n) => n?.nodeType === 1 && !isOwned(n) && (
+    Boolean(n.matches?.(".chat-markdown, [data-markdown-details], sub, p")) ||
+    Boolean(n.querySelector?.(".chat-markdown, [data-markdown-details], sub"))
+  );
   observer = new MutationObserver((records) => {
-    if (scheduled || paused) return;
+    if (paused || disposed) return;
+    let footerDirty = false;
+    let shouldSchedule = false;
     for (const r of records) {
       if (isOwned(r.target)) continue;
-      if (r.type === "characterData" && !rowText(r.target)) continue; // only sidebar rows' text (titles, ages)
+      if (r.type === "attributes") {
+        if (r.target.nodeType === 1 && r.target.closest?.(".chat-markdown")) {
+          if (r.attributeName !== "class" || r.target.matches?.(".chat-markdown, .chat-markdown > div")) {
+            footerDirty = true;
+            shouldSchedule = true;
+          }
+        }
+        continue;
+      }
+      if (r.type === "characterData") {
+        const isFooter = footerText(r.target);
+        if (isFooter) footerDirty = true;
+        if (!rowText(r.target) && !isFooter) continue; // sidebar rows' text + footer mixed-sub / fold summaries
+        shouldSchedule = true;
+        continue;
+      }
       const nodes = [...r.addedNodes, ...r.removedNodes];
-      if (nodes.length && nodes.every(isOwned)) continue; // our own insert/remove
-      scheduled = true;
-      later(Math.max(0, 250 - (performance.now() - lastRun)), () => {
-        if (!disposed) rafId = requestAnimationFrame(run);
-      });
-      return;
+      // A native redraw can remove just ✦. Restore it through the usual throttled,
+      // bounded mount pass. Ignore our own moves when the button is still attached.
+      if (nodes.length && nodes.every(isOwned)) {
+        const panel = features.panel.node;
+        if (!panel || panel.isConnected || !nodes.includes(panel)) continue;
+      }
+      shouldSchedule = true;
+      if (!footerDirty) {
+        const targetEl = r.target.nodeType === 1 ? r.target : r.target.parentElement;
+        if (targetEl?.closest?.(".chat-markdown") || nodes.some(footerNodeRelevant)) footerDirty = true;
+      }
     }
+    // Classify footer folds and closing <sub> lines synchronously in the observer microtask before first paint,
+    // even if the debounced full pass is already scheduled.
+    if (footerDirty) {
+      try { markFooterMixedSubs(D); } catch (e) { noteError("footer", e); }
+    }
+    if (!shouldSchedule || scheduled) return;
+    scheduled = true;
+    later(Math.max(0, 250 - (performance.now() - lastRun)), () => {
+      if (!disposed) rafId = requestAnimationFrame(run);
+    });
   });
-  observer.observe(D.body, { childList: true, subtree: true, characterData: true });
+  observer.observe(D.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["itemprop", "class", "data-markdown-details", "data-markdown-details-summary"] });
   cleanups.push(() => observer.disconnect());
   // React writes data-markdown-details-open a tick after the click. Re-read then, so a stored
   // choice is confirmed and an in-flight click is not repeated.
@@ -8924,12 +13210,17 @@
     for (const r of records) {
       const t = r.target;
       if (!t || t.nodeType !== 1 || isOwned(t)) continue;
-      if (r.attributeName === "aria-expanded" && t.matches?.('[data-testid="sidebar-snoozed-shelf-toggle"], [data-testid="sidebar-settled-shelf-toggle"]')) {
+      if (r.attributeName === "aria-expanded" && t.matches?.('[data-testid="sidebar-working-shelf-toggle"], [data-testid="sidebar-snoozed-shelf-toggle"], [data-testid="sidebar-settled-shelf-toggle"]')) {
+        if (t.getAttribute("data-testid") === "sidebar-working-shelf-toggle") {
+          try { syncResultGroups(); } catch (e) { noteError("resultGroups", e); }
+        }
         scheduleShelfSync({ user: true });
+        scheduleFitSync({ user: true });
         return;
       }
       if (r.attributeName === "aria-current" && t.closest?.("li[data-thread-item]")) {
         scheduleShelfSync();
+        scheduleFitSync();
         return;
       }
     }
@@ -8945,7 +13236,7 @@
   let checkRouteHash = location.hash;
   const routeTick = () => {
     if (checkRouteHash !== location.hash) { checkRouteHash = location.hash; checkCancel("hash"); checkVersionReady.then(() => checkWake(true)); }
-    if (checkRoute()) render();
+    if (checkRoute()) { render(); later(800, () => { fetchSettle(); fetchThreadTimes(); }); }
   };
   every(1000, routeTick); // TanStack's pushState doesn't fire hashchange
   listen(W, "hashchange", routeTick);
@@ -8955,7 +13246,35 @@
   every(30e3, () => {
     if (D.visibilityState === "visible") fetchBurn();
   });
-  listen(W, "focus", () => { fetchBurn(); checkCancel("focus"); fetchState().then(() => {checkWake(); checkSeen();}); });
+  every(15e3, () => {
+    if (D.visibilityState === "visible") {
+      fetchNeeds();
+      fetchThreadTimes();
+    }
+  });
+  every(10e3, () => {
+    if (D.visibilityState === "visible") {
+      const current = isLocalThread() && settleData?.threads?.[route.threadId];
+      fetchSettle(Boolean(current && (current.state === "working" || current.holdKind === "awaiting-reply")));
+    } else if (Date.now() - lastViewReport >= 60e3) fetchSettle();
+  });
+  cleanups.push(closeReadingView);
+  listen(W, "pagehide", closeReadingView);
+  listen(W, "pageshow", () => {
+    if (viewClosed) { viewClosed = false; enteredAt = Date.now(); fetchSettle(true); }
+  });
+  // Only report transitions, not individual keystrokes. Allow T3 to flush its draft store.
+  listen(D, "input", e => {
+    const editor = e.target?.closest?.('[data-testid="composer-editor"]');
+    if (!editor || !isLocalThread()) return;
+    const hasText = Boolean(editor.textContent?.trim());
+    if (hasText === composerHasText) return;
+    composerHasText = hasText;
+    if (hasText) fetchSettle(true);
+    else later(750, () => fetchSettle(true));
+  }, true);
+  listen(W, "storage", e => { if (e.key === "t3code:composer-drafts:v1") fetchSettle(); });
+  listen(W, "focus", () => { enteredAt = Date.now(); fetchBurn(); fetchNeeds(); fetchSettle(); fetchThreadTimes(); checkCancel("focus"); fetchState().then(() => {checkWake(); checkSeen();}); });
   listen(W, "blur", () => checkCancel("focus"));
   listen(D, "visibilitychange", () => { checkCancel("focus"); if (D.visibilityState === "visible") checkWake(); });
   // A pair begun while fonts were loading can never be read; start again once they finish.
@@ -8965,6 +13284,9 @@
     if (D.visibilityState === "visible") {
       fetchState();
       fetchBurn();
+      fetchNeeds();
+      fetchSettle();
+      fetchThreadTimes();
     }
   });
 
@@ -8996,6 +13318,11 @@
     p.set("burnHot", String(bt.filter((e) => ["warm", "hot", "blazing"].includes(e.tier)).length));
     p.set("burnEmber", String(bt.filter((e) => e.tier === "burst").length));
     p.set("burnRows", String(burnCounts.rows));
+    p.set("needsN", String(Object.keys(needsData?.threads ?? {}).length));
+    p.set("needsRows", String(needsCounts.rows));
+    p.set("needsHdrs", String(needsCounts.hdrs));
+    p.set("needsErr", needsCounts.err);
+    p.set("needsBudget", String(needsCounts.budget));
     p.set("fh", String(D.documentElement.hasAttribute("data-t3x-fh")));
     p.set("fb", String(D.documentElement.hasAttribute("data-t3x-fb")));
     p.set("fm", String(D.documentElement.hasAttribute("data-t3x-fm")));
@@ -9081,22 +13408,44 @@
     endInspector();
     closeFontWorkspace(false);
     closeFontPreviews();
+    if (needsTipEl) { needsTipEl.remove(); needsTipEl = null; }
+    needsTipOwner = null;
+    if (settleTipEl) { settleTipEl.remove(); settleTipEl = null; }
+    settleTipOwner = null;
+    settleTipShowTimer = 0;
+    savingReadHolds.clear();
+    pendingErrTimer = 0;
+    if (readErrorToast) { readErrorToast.remove(); readErrorToast = null; }
+    if (typeof clearNeedsRow === "function") for (const [li, entry] of [...needsNodes.entries()]) clearNeedsRow(li, entry);
+    else needsNodes.clear();
+    if (typeof clearSettleRow === "function") for (const [li, entry] of [...settleNodes.entries()]) clearSettleRow(li, entry);
+    else settleNodes.clear();
+    if (typeof clearLastMsgRow === "function") for (const [li, entry] of [...lastMsgNodes.entries()]) clearLastMsgRow(li, entry);
+    else lastMsgNodes.clear();
+    if (typeof setHeaderPill === "function") for (const btn of D.querySelectorAll("[data-t3x-needs-hdr]")) setHeaderPill(btn, 0, new Set(), {});
     for (const f of Object.values(features)) f.node?.remove();
     D.querySelectorAll(`[${OWN}]`).forEach((n) => n.remove());
     for (const a of ROOT_ATTRS) D.documentElement.removeAttribute(a);
     for (const el of D.querySelectorAll("[data-t3x-usage-page]")) el.removeAttribute("data-t3x-usage-page");
     for (const el of D.querySelectorAll("[data-t3x-shelf-folded]")) el.removeAttribute("data-t3x-shelf-folded");
     for (const el of D.querySelectorAll("[data-t3x-settled-folded]")) el.removeAttribute("data-t3x-settled-folded");
+    for (const el of D.querySelectorAll("[data-t3x-fit-folded]")) el.removeAttribute("data-t3x-fit-folded");
+    for (const el of D.querySelectorAll("[data-t3x-fit-shelf]")) el.removeAttribute("data-t3x-fit-shelf");
+    for (const el of D.querySelectorAll("[data-t3x-fit-hide-settled-more]")) el.removeAttribute("data-t3x-fit-hide-settled-more");
+    clearResultGroupsDom();
     for (const el of D.querySelectorAll("[data-t3x-older]")) el.removeAttribute("data-t3x-older");
     for (const el of D.querySelectorAll("[data-t3x-tailnet]")) el.removeAttribute("data-t3x-tailnet");
     for (const el of D.querySelectorAll("[data-t3x-clock]")) el.removeAttribute("data-t3x-clock");
+    D.documentElement.removeAttribute("data-t3x-footer-managed");
+    for (const el of D.querySelectorAll("[data-t3x-footer-made-fold]")) el.removeAttribute("data-t3x-footer-made-fold");
+    for (const el of D.querySelectorAll("[data-t3x-footer-team-fold]")) el.removeAttribute("data-t3x-footer-team-fold");
+    for (const el of D.querySelectorAll("[data-t3x-footer-sub]")) el.removeAttribute("data-t3x-footer-sub");
     for (const el of D.querySelectorAll("table")) madeDayCache.delete(el);
     for (const el of D.querySelectorAll('[data-t3x-title="1"]')) { el.removeAttribute("title"); el.removeAttribute("data-t3x-title"); }
     for (const el of D.querySelectorAll(".t3x-made-hover")) el.classList.remove("t3x-made-hover");
     for (const role of Object.keys(ROLE)) {
       D.documentElement.removeAttribute(ROLE[role].attr);
-      if (roleFaces[role]) D.fonts.delete(roleFaces[role].face);
-      roleFaces[role] = null;
+      dropRoleFaces(role);
     }
     delete W.t3xTeardown;
   };
@@ -9117,4 +13466,7 @@
   ensure();
   fetchState();
   fetchBurn();
+  fetchNeeds();
+  fetchSettle();
+  fetchThreadTimes();
 })();

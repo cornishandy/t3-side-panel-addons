@@ -37,6 +37,23 @@ async function chrome(t,url,root) {
   return {ev,send,until,errors};
 }
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
+test('5465 thread titles use the chosen font in card, slim and folder rows', async t => {
+  const f = await fixture(t, page);
+  const {ev} = await chrome(t, f.base + '/', f.dir);
+  await ev(`document.querySelector('#rows').innerHTML = ['card', 'slim', 'folder'].map(kind =>
+    '<li data-thread-item="fixture-' + kind + '"><div data-sidebar-row="fixture-' + kind + '" data-testid="sidebar-row-' + kind + '">' +
+    '<span class="truncate font-normal text-secondary-label text-xs">Project</span>' +
+    '<span class="min-w-0 flex-1"></span><span class="text-start text-sm min-w-12 basis-0 grow-[100]">Thread</span>' +
+    '<span class="min-w-0 truncate text-xs tabular-nums">1m</span></div></li>').join(''); true`);
+  const read = () => ev('window.__T3X_CHECK_TEST__.read().threadtitles');
+  assert.deepEqual(await read(), {result: 'ok', seen: 3, matched: 3});
+  const fonts = await ev(`[...document.querySelectorAll('#rows [data-sidebar-row]')].map(row =>
+    [...row.children].map(el => getComputedStyle(el).fontFamily.split(',')[0].includes('T3X Thread titles')))`);
+  assert.deepEqual(fonts, Array.from({length: 3}, () => [false, false, true, false]));
+  await ev(`document.querySelector('#rows .text-start').remove(); true`);
+  assert.deepEqual(await read(), {result: 'broken', seen: 3, matched: 2});
+});
+
 test('break check on real 4736 rows, eligibility, agreement, recovery, warnings and private copy', {timeout:150000}, async t=>{
   const f=await fixture(t,page), c=await chrome(t,f.base+'/',f.dir),{ev,until,send}=c;
   const read=()=>ev('window.__T3X_CHECK_TEST__.read()');
@@ -479,12 +496,12 @@ test('break-check names: approved labels, visible pieces, anchors, copy and refr
     await seed({settings:{usageHeader:true,usageComposer:true,chainPill:true,burnTells:true,handoverButton:true},state:{...LOCAL,usage:USAGE},burn:HOT});
     const hidden=()=>ev(`Object.fromEntries(['header','composer'].flatMap(id=>[...window.__T3X_CHECK_TEST__.features[id].node.children].map(x=>[x.getAttribute('data-t3x'),x.hidden])))`);
     await until(`window.__T3X_CHECK_TEST__.features.header.node.querySelector('.t3x-burn-hdr').hidden===false`);
-    assert.deepEqual(await hidden(),{'burn-hdr':false,chain:false,'hdr-usage':false,handover:false,meters:false});
+    assert.deepEqual(await hidden(),{'burn-hdr':false,chain:false,'hdr-usage':false,'read-hdr':true,handover:false,meters:false});
     await ev(`location.hash='#/remote1/thread1';1`);
     await until(`window.__T3X_CHECK_TEST__.features.header.node.querySelector('.t3x-chain').hidden===true`);
-    assert.deepEqual(await hidden(),{'burn-hdr':true,chain:true,'hdr-usage':false,handover:false,meters:false});
+    assert.deepEqual(await hidden(),{'burn-hdr':true,chain:true,'hdr-usage':false,'read-hdr':true,handover:false,meters:false});
     await refresh({...LOCAL,tools:{handover:false}});
-    assert.deepEqual(await hidden(),{'burn-hdr':true,chain:true,'hdr-usage':false,handover:true,meters:true});
+    assert.deepEqual(await hidden(),{'burn-hdr':true,chain:true,'hdr-usage':false,'read-hdr':true,handover:true,meters:true});
     assert.equal(await ev(`window.__T3X_CHECK_TEST__.features.header.node.querySelector('.t3x-hdr-usage').textContent`),'Usage —');
   });
   await t.test('inserted-part false alarm removes all its displayed pieces and alert surfaces',async()=>{

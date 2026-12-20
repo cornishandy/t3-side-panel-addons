@@ -3,7 +3,9 @@
  * Maintainer tool for fonts.json (not run by install.sh or the service).
  *
  *   node tools/fonts.mjs pin [--commit <google/fonts sha>] [--only "Name,Name"]
- *       For each Google family: ask the Google Fonts CSS API for its latin woff2 (one weight, 400),
+ *       For each Google family: ask the Google Fonts CSS API for its latin woff2 (one weight: 400, or the
+ *       entry's `weight`; an entry with `googleFamily` or a "<Family> Bold" entry whose <Family> is listed
+ *       loads that Google family at the entry's weight and shares its licence file),
  *       download it, record its URL + sha256, and find its real licence (OFL, Apache 2.0 or UFL) in
  *       github.com/google/fonts at one pinned commit. Downloads go to a fresh folder under
  *       ~/Library/Caches/t3-extras-build-r2/ for `measure`. With --only, just those families are
@@ -69,6 +71,25 @@ async function get(url, binary = false) {
   return binary ? Buffer.from(await r.arrayBuffer()) : r.text();
 }
 
+/** Which Google Fonts family and weight an entry loads, and the file names pin gives it (pure; tested).
+ *  An entry with `googleFamily` asks the API for that family at `weight`; a "<Family> Bold" entry whose
+ *  <Family> is also in the list does the same and shares <Family>'s licence file. Every other entry asks
+ *  for its own name at its `weight`, 400 when it has none (the 71 families before list 4). */
+export function cutOf(fam, families) {
+  const base = fam.name.endsWith(" Bold") ? fam.name.slice(0, -" Bold".length) : null;
+  const family = typeof fam.googleFamily === "string" && fam.googleFamily.trim()
+    ? fam.googleFamily.trim()
+    : base && families.some((f) => f.name === base && f.source === "google") ? base : fam.name;
+  const weight = Number.isInteger(fam.weight) ? fam.weight : 400;
+  return {
+    family, weight,
+    css: `https://fonts.googleapis.com/css2?family=${encodeURIComponent(family).replace(/%20/g, "+")}${weight === 400 ? "" : `:wght@${weight}`}&display=swap`,
+    file: `${slug(family)}-latin-${weight}.woff2`,
+    licence: `LICENSE-${slug(family)}.txt`,
+    dir: family.toLowerCase().replace(/[^a-z0-9]/g, ""), // google/fonts keeps each family in <licence>/<name without spaces or punctuation>/
+  };
+}
+
 async function pin() {
   const data = JSON.parse(fs.readFileSync(FONTS_JSON, "utf8"));
   const only = arg("--only") ? new Set(arg("--only").split(",").map((n) => n.trim()).filter(Boolean)) : null;
@@ -80,41 +101,42 @@ async function pin() {
   const dl = fs.mkdtempSync(path.join(SCRATCH, "fonts-dl-"));
   const kept = new Map((data.files ?? []).map((x) => [x.file, x]));
   const files = [];
+  // A heavier cut shares its family's licence file: each file is listed once (install.sh fetches by file name).
+  const push = (...xs) => { for (const x of xs) if (!files.some((y) => y.file === x.file)) files.push(x); };
+  let pinned = 0;
   for (const fam of data.families) {
     if (fam.source !== "google") continue;
     if (only && !only.has(fam.name)) {
-      files.push(kept.get(fam.file), kept.get(fam.licence));
+      push(kept.get(fam.file), kept.get(fam.licence));
       continue;
     }
-    const css = await get(`https://fonts.googleapis.com/css2?family=${encodeURIComponent(fam.name).replace(/%20/g, "+")}&display=swap`);
+    const cut = cutOf(fam, data.families);
+    const css = await get(cut.css);
     const block = latinWoff2(css);
     if (!block) throw new Error(`no latin woff2 for ${fam.name}`);
     const font = await get(block.url, true);
-    const file = `${slug(fam.name)}-latin-400.woff2`;
-    fs.writeFileSync(path.join(dl, file), font);
-    // google/fonts keeps each family in <licence>/<name without spaces or punctuation>/.
-    const dir = fam.name.toLowerCase().replace(/[^a-z0-9]/g, "");
+    fs.writeFileSync(path.join(dl, cut.file), font);
     let lic = null;
     for (const [kind, name, type] of [["ofl", "OFL.txt", "OFL-1.1"], ["apache", "LICENSE.txt", "Apache-2.0"], ["ufl", "UFL.txt", "UFL-1.0"]]) {
-      const url = `https://raw.githubusercontent.com/google/fonts/${commit}/${kind}/${dir}/${name}`;
+      const url = `https://raw.githubusercontent.com/google/fonts/${commit}/${kind}/${cut.dir}/${name}`;
       try {
         lic = { url, type, body: await get(url, true) };
         break;
       } catch {}
     }
-    if (!lic) throw new Error(`no licence found for ${fam.name} (${dir})`);
-    const licFile = `LICENSE-${slug(fam.name)}.txt`;
-    fs.writeFileSync(path.join(dl, licFile), lic.body);
-    fam.file = file;
-    fam.licence = licFile;
+    if (!lic) throw new Error(`no licence found for ${fam.name} (${cut.dir})`);
+    fs.writeFileSync(path.join(dl, cut.licence), lic.body);
+    fam.file = cut.file;
+    fam.licence = cut.licence;
     fam.licenceType = lic.type;
-    files.push({ file, url: block.url, sha256: sha256(font) }, { file: licFile, url: lic.url, sha256: sha256(lic.body) });
+    push({ file: cut.file, url: block.url, sha256: sha256(font) }, { file: cut.licence, url: lic.url, sha256: sha256(lic.body) });
+    pinned++;
     console.log(`${fam.name}: ${lic.type}, ${font.length} bytes`);
   }
   data.googleFontsCommit = commit;
   data.files = files;
   fs.writeFileSync(FONTS_JSON, `${JSON.stringify(data, null, 1)}\n`);
-  console.log(`pinned ${only ? only.size : files.length / 2} families; downloads in ${dl}`);
+  console.log(`pinned ${pinned} families; downloads in ${dl}`);
 }
 
 const median = (xs) => xs.slice().sort((a, b) => a - b)[Math.floor(xs.length / 2)];
@@ -125,9 +147,9 @@ const median = (xs) => xs.slice().sort((a, b) => a - b)[Math.floor(xs.length / 2
 export function deriveTags(families, ui) {
   const uiXh = typeof ui === "number" ? ui : ui.xh, uiW = typeof ui === "number" ? null : ui.w;
   // narrow and tall compare with the Handwritten medians of the list as it was before families
-  // carried newIn, so adding fonts never re-tags the ones already there (13 Nov 2026: adding four
-  // Handwritten fonts would otherwise have made Nanum Pen Script and Patrick Hand "narrow").
-  const hand = families.filter((f) => f.group === "hand" && f.m && f.newIn == null);
+  // carried newIn (including Patrick Hand SC and Amatic SC, which moved from Handwritten to Small
+  // capitals in list 5), so adding or regrouping fonts never re-tags the ones already there.
+  const hand = families.filter((f) => (f.group === "hand" || f.group === "sc") && f.m && f.newIn == null);
   const wMed = median(hand.map((f) => f.m.w));
   const tMed = median(hand.map((f) => f.m.tall));
   for (const f of families) {

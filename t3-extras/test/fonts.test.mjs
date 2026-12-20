@@ -7,15 +7,20 @@ import { latinWoff2, deriveTags, slug } from "../tools/fonts.mjs";
 const data = JSON.parse(fs.readFileSync(new URL("../fonts.json", import.meta.url), "utf8"));
 const F = data.families;
 
-const ROUND = ["Gowun Dodum", "Kiwi Maru", "Zen Maru Gothic", "Tsukimi Rounded", "Chiron GoRound TC", "Mochiy Pop One", "Stick", "Darumadrop One"];
+// List 5 (6 Dec 2026): Small capitals group first after T3 Code settings, Mochiy Pop One back in Rounded print, Bold retired.
+const SC = ["Amatic SC", "Patrick Hand SC", "Walter Turncoat", "Amatic SC Bold", "Alumni Sans SC Medium", "Alegreya Sans SC Medium", "Overlock SC"];
+const ROUND = ["Gowun Dodum", "Kiwi Maru", "Zen Maru Gothic", "Tsukimi Rounded", "Chiron GoRound TC", "Mochiy Pop One", "Stick", "Darumadrop One", "Dosis Semibold"];
 
-test("71 families: 66 from Google Fonts, 5 built into macOS, names unique", () => {
-  assert.equal(F.length, 71);
-  assert.equal(F.filter((f) => f.source === "google").length, 66);
+test("83 families: 78 from Google Fonts, 5 built into macOS, names unique", () => {
+  assert.equal(F.length, 83);
+  assert.equal(F.filter((f) => f.source === "google").length, 78);
   assert.deepEqual(F.filter((f) => f.source === "mac").map((f) => f.name), ["Noteworthy", "Marker Felt", "Chalkboard SE", "Bradley Hand", "SignPainter"]);
-  assert.equal(new Set(F.map((f) => f.name)).size, 71);
-  assert.equal(F.filter((f) => f.group === "cond").length, 7);
+  assert.equal(new Set(F.map((f) => f.name)).size, 83);
+  assert.deepEqual(F.filter((f) => f.group === "sc").map((f) => f.name), SC);
+  assert.equal(F.filter((f) => f.group === "hand").length, 58);
   assert.deepEqual(F.filter((f) => f.group === "round").map((f) => f.name), ROUND);
+  assert.equal(F.filter((f) => f.group === "cond").length, 9);
+  assert.deepEqual([...new Set(F.map((f) => f.group))].sort(), ["cond", "hand", "round", "sc"]);
 });
 
 test("Argon's style verdicts as data: 2 joined, 13 partly joined, the rest print; 8 stars, 7 hard to read", () => {
@@ -27,6 +32,8 @@ test("Argon's style verdicts as data: 2 joined, 13 partly joined, the rest print
   assert.equal(F.filter((f) => f.star).length, 8);
   assert.deepEqual(F.filter((f) => f.hard).map((f) => f.name).sort(), ["Amatic SC", "Give You Glory", "Just Another Hand", "Loved by the King", "Over the Rainbow", "Permanent Marker", "Rock Salt"]);
   assert.ok(F.filter((f) => f.group === "cond").every((f) => f.style === "print"));
+  assert.ok(F.filter((f) => f.newIn === 5).every((f) => f.style === "print" && !f.star && !f.hard), "List 5: all print, unstarred, not hard");
+  assert.equal(F.find((f) => f.name === "Kalam").style, "partly", "regular Kalam stays semi-cursive");
 });
 
 test("every Google family is pinned: a gstatic woff2 and its real licence, each with a sha256", () => {
@@ -40,9 +47,17 @@ test("every Google family is pinned: a gstatic woff2 and its real licence, each 
     assert.ok(lic.url.startsWith(`https://raw.githubusercontent.com/google/fonts/${data.googleFontsCommit}/`), f.name);
     assert.match(f.licenceType, /^(OFL-1\.1|Apache-2\.0|UFL-1\.0)$/);
     for (const x of [font, lic]) assert.match(x.sha256, /^[0-9a-f]{64}$/);
-    assert.match(f.file, /^[a-z0-9-]+-latin-400\.woff2$/);
+    // The cut's weight is in the name: 400 for every family before list 5, the entry's weight for non-400 cuts.
+    assert.match(f.file, new RegExp(`^[a-z0-9-]+-latin-${f.weight ?? 400}\\.woff2$`), f.name);
+  }
+  // 66 pre-list-5 Google families x (font + licence) + 12 new fonts + 10 new licences: Amatic SC Bold & Comic Relief Bold share their family's licence.
+  assert.equal(data.files.length, 154);
+  assert.equal(new Set(data.files.map((x) => x.file)).size, data.files.length, "no file twice");
+  for (const name of ["Amatic SC", "Comic Relief"]) {
+    assert.equal(F.find((f) => f.name === `${name} Bold`).licence, F.find((f) => f.name === name).licence, name);
   }
   assert.equal(F.find((f) => f.name === "Permanent Marker").licenceType, "Apache-2.0");
+  assert.equal(F.find((f) => f.name === "Walter Turncoat").licenceType, "Apache-2.0");
   for (const x of data.files) assert.match(x.file, /^[A-Za-z0-9._-]+$/, "install.sh's file-name rule");
 });
 

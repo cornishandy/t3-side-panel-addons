@@ -1,0 +1,292 @@
+{
+ "note": "d4da159 font-about.json (list 3): sha256 of JSON.stringify of each of the 71 records, and of the note.",
+ "commit": "d4da159",
+ "listVersion": 3,
+ "noteSha": "79b054a4464f2ee3a47d79f906a894b4fbe6aba84c4758035f6079b7fc27a7aa",
+ "records": [
+  [
+   "Amatic SC",
+   "a6b6e4b0db177e0aa897e66d4d638951598e5c9bccc3a9b217c201cb0e08eaea"
+  ],
+  [
+   "Just Another Hand",
+   "ec51a835611a952d951f12a0b78a2f79791f52b808347f7eb95ab52310369d6d"
+  ],
+  [
+   "Sue Ellen Francisco",
+   "152d7fdc709141e680f4853be8e6276a33baafe151ef2bcad6f0971f828d93d1"
+  ],
+  [
+   "Covered By Your Grace",
+   "2db61dedf20684c826fa3ed0db99f3b8581a3b785dd6cd895498e7ebd387d6de"
+  ],
+  [
+   "Nanum Pen Script",
+   "d85f6102bf1903287eb8757f5868e3f067472918dc3f5c34cc3150c1fa2642f9"
+  ],
+  [
+   "Reenie Beanie",
+   "5f365d28ae71f640e14af8320cafa312c7cfb93b49011ca0c1e0e00c6796120c"
+  ],
+  [
+   "Shadows Into Light",
+   "5b2a3062f39189870742bcb445c044e83499ac3074e9bfe890e62c946a186553"
+  ],
+  [
+   "Shadows Into Light Two",
+   "e01c46156931a6db48a088f4e048540b0b45e914811b03a0dbee0e4627818ddd"
+  ],
+  [
+   "Loved by the King",
+   "e9678fd563527c040aee87e6228aa89158b785f99e5dd07192dc59544111ed8f"
+  ],
+  [
+   "Annie Use Your Telescope",
+   "f1f584e14c6d1b298504bc951bb82330db1bf8fe1c19738c1487798269117954"
+  ],
+  [
+   "Just Me Again Down Here",
+   "2a0a517c4ce2f0b421da0b7ef130af19c8c608c0f4e527a5dabb686915644dc3"
+  ],
+  [
+   "The Girl Next Door",
+   "8965bac15e2cc3f1353240702e929162000aa51083c571cb4043744fa1e8f38f"
+  ],
+  [
+   "Waiting for the Sunrise",
+   "366ce5f97acc9f2da4c31163b126d738b2c4f477adad449d0aec8f0c387e6b75"
+  ],
+  [
+   "Sedgwick Ave",
+   "2ddf0006fe18a0d97109e9a7549a8e16a26ef589a0e986b2564b98e092a6c3f6"
+  ],
+  [
+   "Neucha",
+   "f2b3ec54dd63d13d92e688244dd98a53575239ce72d764f9655243b7ed3ac335"
+  ],
+  [
+   "Dekko",
+   "9c8340b8ba32e8a20b25de56669e243363f90847ba6eb320638b343500cd8685"
+  ],
+  [
+   "Kalam",
+   "988d5803d0f5def1cf19fffbb5503c0f575927c36b5865391ca9ca754cc98ba6"
+  ],
+  [
+   "Gaegu",
+   "53df113aa825f9ace763ec8e6338477850afb21ee0ddd58ce373c98844a1a1f7"
+  ],
+  [
+   "Gamja Flower",
+   "16e4e7a2b29ed8c9af78f0dec3bfae3f330f785eaac6a7c58313f50108a4a3b9"
+  ],
+  [
+   "Hi Melody",
+   "3ca7098d5aad55bc6cca79b74374d28a8fe8f9d2da6bbb25f4ffaa98b7ed0142"
+  ],
+  [
+   "Caveat",
+   "d616f7267fb46f7b873c740ad60a988843dd756c102adb02c9f42fa266eef553"
+  ],
+  [
+   "Caveat Brush",
+   "570f7685d8de00386e4ca28d081cea1088c566d57edfcff9193f8b9219443128"
+  ],
+  [
+   "Patrick Hand",
+   "e45d930869d38bb24cb2dd3aa54556a834819873303dc39d868335bbbce932f7"
+  ],
+  [
+   "Patrick Hand SC",
+   "63e382a570b7eaa1579639b541c25db438da3da618466d326f1723ab6948c82a"
+  ],
+  [
+   "Handlee",
+   "bdca50e5d22b04e215df266baf331b515283c2c9e0ca6788726b1b159c8589a1"
+  ],
+  [
+   "Indie Flower",
+   "cbc4d20801dbc3c0133052ceec11d2248ae749ea9524bc7165e85041404dc3a8"
+  ],
+  [
+   "Architects Daughter",
+   "b1aac6364213e03ad2d0281cd0a1ff881c2262eceef8bcabe002a3f1d6590ed7"
+  ],
+  [
+   "Gloria Hallelujah",
+   "c52e13fc735eedef613faf5b173f32225a45e5baca08e8ce10dce4156a6e3e23"
+  ],
+  [
+   "Coming Soon",
+   "925937c18400a8e530e7dfeb7326f973454eec8a3c41ccbe0a6bc63f950e4bf1"
+  ],
+  [
+   "Schoolbell",
+   "a78a46ac991cfba9b1fcf6b41e076e9279ccf2b0d7a0e62a11f96389fa9bedf6"
+  ],
+  [
+   "Mynerve",
+   "4af0cd3727d11979d47a2931f500e727c0f3ffec5ea7735ae48f68258cca6708"
+  ],
+  [
+   "Playpen Sans",
+   "9e2104582fa8b5ecc7c6bb7b84c07368c35ab26859ad65d7f14b594b438cfeae"
+  ],
+  [
+   "Shantell Sans",
+   "b781cef355650d52aabe3c61c68156306141fe9526cdf0c7c207db359979b1e1"
+  ],
+  [
+   "Klee One",
+   "7038830ce2121f330ebf15d9cb8e3d9ab20da5ab7c27e5ef12165f16bd270ae2"
+  ],
+  [
+   "Zen Kurenaido",
+   "e421f84a27fa198b4d083653cce98c28735f7a7103595839157dccff226ca722"
+  ],
+  [
+   "Permanent Marker",
+   "4ac76b57c1eaa4e7950b97d4e29d9f78d54dbb70565f77f74bda3a8a7665187c"
+  ],
+  [
+   "Rock Salt",
+   "a6b1155fb690a12802c1b8429ff9ec5ac0725e184a18478a03e0ccc3452467d8"
+  ],
+  [
+   "Over the Rainbow",
+   "e834f5ab7adc62b49deea91b0e68fd7d21fa552d2a0f70520c1ce7803bfbda7c"
+  ],
+  [
+   "Give You Glory",
+   "9ebd7d8ba46c14d3d4615e8961e6751a4330409e0e62fe69e377dcf71f560cd7"
+  ],
+  [
+   "Yanone Kaffeesatz",
+   "cdbb48983e3b9972241b005eeb7bcfd0c53f4df4cac2dfd5f4cd4b9773de9591"
+  ],
+  [
+   "Oswald",
+   "319c9f2a3a290e981f33e90a079fd0f4c8b6737d62fde5f88b4ded509bbf5bb9"
+  ],
+  [
+   "Pathway Gothic One",
+   "4eae0a4bb2b4bb3be743766ae09d7382ed53b1cddc1bf85b2717dc5fec0f19de"
+  ],
+  [
+   "Sofia Sans Extra Condensed",
+   "0e3103ad8f654764b739740df0d1cec1147b685d880c65636551202b2cd8abf3"
+  ],
+  [
+   "Barlow Condensed",
+   "d8edc05a9329318a8853328610852094866a404de52b8c79cf306a47f0fc8c26"
+  ],
+  [
+   "Roboto Condensed",
+   "4ac616e17437725182340c933a95c9c9f71b220180b294d9a405744fa7e6f32d"
+  ],
+  [
+   "Fira Sans Condensed",
+   "a9c7fd01251fd06b553875ddbd60f11633ecd445d41d45ddf26b6b71f5c7e6e0"
+  ],
+  [
+   "Yomogi",
+   "04802994090c526a68686fa651f4c96fa3ac1ebcd39f7e5c81dc4e42ae0cc869"
+  ],
+  [
+   "Iansui",
+   "acb1700dcc91bda22a2d8e07e1890d9215a5ba9daff04d385a0ebdc5f149347c"
+  ],
+  [
+   "Yusei Magic",
+   "bce9d9159cc1b149363579aee01df5400ef8abec6081a1f48c5f1a2deaac016e"
+  ],
+  [
+   "LXGW Marker Gothic",
+   "ea4e36fb34e58f3cf048b8f5f4e268bc952fb996a178150ece4e238ec003424f"
+  ],
+  [
+   "Gowun Dodum",
+   "fb83f43a417be4e6f0bdb4b2905a5ed1ff64c745af07a5a7fb742b2589989d29"
+  ],
+  [
+   "Kiwi Maru",
+   "b2d6ae18fb8062f6d7342d7f13c6f8b002f2483abddb29767cd77e6634d3c7aa"
+  ],
+  [
+   "Zen Maru Gothic",
+   "1733770567338d20ae97fb59395bbe049927e18a9b6b466c3d650cb24f43afbb"
+  ],
+  [
+   "Tsukimi Rounded",
+   "4fa0672ff9c03ed52d1eca897f1876fc61b517ab40ed791e83d99da2e9e18d94"
+  ],
+  [
+   "Noteworthy",
+   "a3090fcc4672a50965eca8313605c7e3a600932e7d6ff4abc13df98f2aeaf233"
+  ],
+  [
+   "Marker Felt",
+   "07c0e5259037883909f2d5553daadc5cebdf9d0cc44935ebbca089cb571e31e5"
+  ],
+  [
+   "Chalkboard SE",
+   "2bf7df66e94e70656986739d5342635b7f65ae1e69bc44c07bfe248bf58c7383"
+  ],
+  [
+   "Bradley Hand",
+   "1ca896ebe6e4e740622373112b06ea8f8022c2ae3648fefdcfe1bbde9f17bfa0"
+  ],
+  [
+   "SignPainter",
+   "a46b74018b4666366dc5e9d7716293d6ef9c468c3745daeca53e69b3f4b0962e"
+  ],
+  [
+   "Chiron GoRound TC",
+   "07514e6479eedf61892b05b1e61724f4e372a8cacdd2e6c4acbe941caea8b6a4"
+  ],
+  [
+   "Mochiy Pop One",
+   "b7c30d354419baffaa464a73ce58b7d447119768aa9ab98c77f55c2984bb44b4"
+  ],
+  [
+   "Stick",
+   "4719f6b71b6d8a13ac1e43c06c8efb6efc92c4c81f62170b3907b1cc88382919"
+  ],
+  [
+   "Darumadrop One",
+   "b103bfdf85b504457b89cad75d8f5290958760ab7fd6a0749df3fd75c3a3d325"
+  ],
+  [
+   "Short Stack",
+   "e6c249a85de447dfa0488606975e1154f08da4124ed39aa9cc0e9b8750382a60"
+  ],
+  [
+   "Itim",
+   "eff22f230290c510dae090b0b993b5be0115854fd5da1bcec8b233235827ecee"
+  ],
+  [
+   "Mali",
+   "840ba3433c39e77622323d5f1bced53e147c677b7ea0bf8043a347a7288f790c"
+  ],
+  [
+   "Comic Relief",
+   "220b9364239304e6639a934df2f1eb0af42c0a3cc574ba4a5872096c22221fd0"
+  ],
+  [
+   "Crafty Girls",
+   "f6e74f7f91ea00588ee89bd3f9d6517b92f94f963ad6452ea3ee91cf5833cc44"
+  ],
+  [
+   "Swanky and Moo Moo",
+   "667eb7b93210a6779e385f342de2157a5a11bdf003bef0d2a0819baf6a6b837f"
+  ],
+  [
+   "Fuzzy Bubbles",
+   "1ebb64840c3c262f9274b1fb10b0e2b21915d2e0644820f1a3162e7737f8e0ea"
+  ],
+  [
+   "Delius",
+   "c2cc0fe8a9cbbfb5f738fc82f0ab37600f4a431a7eb54ba72d11701f7f9cf768"
+  ]
+ ]
+}

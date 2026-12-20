@@ -110,6 +110,46 @@ const THEMES = {
       '--ring': 'oklch(0.671712 0.169136 293.929)',
     },
   },
+  orangeDusk: {
+    dark: true,
+    vars: {
+      '--sidebar': '#DCA66F',
+      '--sidebar-foreground': '#1F1308',
+      '--sidebar-muted-foreground': '#3B220B',
+      '--sidebar-border': '#BA8450',
+      '--sidebar-row-hover': '#E6B37D',
+      '--sidebar-row-active': '#EEBE8C',
+      '--sidebar-row-selected': '#F2C697',
+      '--info': '#042F5E',
+      '--info-foreground': '#EFF8FF',
+      '--warning': '#521700',
+      '--warning-foreground': '#FFF4E6',
+      '--success': '#043A1C',
+      '--success-foreground': '#F0FFF6',
+      '--primary': '#7D2C00',
+      '--ring': '#8A3300',
+    },
+  },
+  yellowDusk: {
+    dark: true,
+    vars: {
+      '--sidebar': '#CAB76B',
+      '--sidebar-foreground': '#1C1708',
+      '--sidebar-muted-foreground': '#31270A',
+      '--sidebar-border': '#AC994E',
+      '--sidebar-row-hover': '#D5C377',
+      '--sidebar-row-active': '#DFCE85',
+      '--sidebar-row-selected': '#E3D48D',
+      '--info': '#063566',
+      '--info-foreground': '#EFF8FF',
+      '--warning': '#662000',
+      '--warning-foreground': '#FFF6E6',
+      '--success': '#06401F',
+      '--success-foreground': '#F0FFF6',
+      '--primary': '#6D4700',
+      '--ring': '#784F00',
+    },
+  },
 };
 
 function cardRow(id, { parent = '', active = false, selected = false, extraClass = '' } = {}) {
@@ -130,7 +170,9 @@ function cardRow(id, { parent = '', active = false, selected = false, extraClass
 }
 
 function slimRow(id, parent) {
-  return `<li data-thread-item="env:${id}"><div id="${id}" data-testid="sidebar-row-slim" data-sidebar-parent="${parent}" role="button"><span class="min-w-0 flex-1 text-start text-sm truncate">${id}</span></div></li>`;
+  const wake = parent === 'shelf:snoozed' ? '<span class="ml-auto text-xs text-info-foreground" data-test-wake>4h</span>' : '';
+  const titleCls = parent === 'shelf:snoozed' ? 'min-w-0 flex-1 text-start text-sm truncate text-secondary-label/70' : 'min-w-0 flex-1 text-start text-sm truncate';
+  return `<li data-thread-item="env:${id}"><div id="${id}" data-testid="sidebar-row-slim" data-sidebar-parent="${parent}" class="flex items-center gap-2" role="button"><span class="${titleCls}">${id}</span>${wake}</div></li>`;
 }
 
 function shelfHeader(name, label, count, { mtAuto = false } = {}) {
@@ -155,6 +197,8 @@ const PAGE = `<!doctype html><html class="dark"><head><meta charset="utf-8"><sty
   .bg-sidebar-row-active { background-color: var(--sidebar-row-active); }
   .bg-sidebar-row-selected { background-color: var(--sidebar-row-selected); }
   .text-sidebar-muted-foreground { color: var(--sidebar-muted-foreground); }
+  .text-secondary-label\\/70 { color: color-mix(in oklab, var(--sidebar-muted-foreground) 70%, transparent); }
+  .text-info-foreground { color: var(--info-foreground); }
   .text-primary { color: var(--primary); }
   .shadow-lg { box-shadow: 0 10px 15px rgba(0,0,0,.4); }
   .ring-primary\\/70 { box-shadow: inset 0 0 0 1px var(--primary); }
@@ -179,7 +223,7 @@ const PAGE = `<!doctype html><html class="dark"><head><meta charset="utf-8"><sty
   ${slimRow('settle-row', 'shelf:settled')}
 </ul></div>
 <button id="anchor">Panel</button>
-<script>localStorage.setItem('t3x:settings:v1', JSON.stringify({ compactThreads: true, oneRowTitles: false, foldOlder: false, workingHeader: true, pinnedLabel: true, marker: 'bar' })); window.__T3X_PICK_TEST__ = {};</script>
+<script>localStorage.setItem('t3x:settings:v1', JSON.stringify({ compactThreads: true, oneRowTitles: false, foldOlder: false, workingHeader: true, settledDone: false, pinnedLabel: true, marker: 'bar' })); window.__T3X_PICK_TEST__ = {};</script>
 <script src="/extras.js"></script></body></html>`;
 
 test('sidebar sections Option A\': visible 2px rules, Working wash, overlays, mt-auto, drag guard and AA contrast', { timeout: 60_000 }, async t => {
@@ -452,7 +496,7 @@ test('sidebar sections Option A\': visible 2px rules, Working wash, overlays, mt
       await frames();
     });
 
-    await t.test('WCAG AA contrast >= 4.5:1 (unrounded) for Working, Snoozed and Settled labels across all 5 themes (rest and :hover)', async () => {
+    await t.test('WCAG AA contrast >= 4.5:1 (unrounded) for Working, Snoozed and Settled labels and Snoozed row text across all 7 themes (rest and :hover)', async () => {
       const readContrast = () => ev(`(() => {
         const canvas = document.createElement('canvas');
         canvas.width = 1; canvas.height = 1;
@@ -472,13 +516,19 @@ test('sidebar sections Option A\': visible 2px rules, Working wash, overlays, mt
         };
         const cr = (c1, c2) => { const l1 = lum(c1), l2 = lum(c2); return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); };
         const sideBg = toRgba(getComputedStyle(document.getElementById('side')).backgroundColor);
-        return Object.fromEntries(['working', 'snoozed', 'settled'].map(n => {
+        const out = Object.fromEntries(['working', 'snoozed', 'settled'].map(n => {
           const btn = document.querySelector('[data-testid="sidebar-' + n + '-shelf-toggle"]');
           const cs = getComputedStyle(btn);
           const surface = toRgba(cs.backgroundColor, sideBg);
           const fg = toRgba(cs.color, surface);
           return [n, cr(fg, surface)];
         }));
+        const snRow = document.getElementById('snooze-row');
+        const snTitle = snRow.querySelector('span.text-start.text-sm');
+        const snWake = snRow.querySelector('[data-test-wake]');
+        out.snoozedRowTitle = cr(toRgba(getComputedStyle(snTitle).color, sideBg), sideBg);
+        out.snoozedRowWake = cr(toRgba(getComputedStyle(snWake).color, sideBg), sideBg);
+        return out;
       })()`);
 
       for (const themeKey of Object.keys(THEMES)) {

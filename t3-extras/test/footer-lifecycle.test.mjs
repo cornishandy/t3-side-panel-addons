@@ -26,6 +26,7 @@ export function probeFooterLifecycle(sourcePath = new URL('../public/extras.js',
       const D = { querySelectorAll: () => [], documentElement: { removeAttribute() {} }, fonts: { delete() {} } };
       const teardownVisualization = () => {}, closePopover = () => {}, endInspector = () => {};
       const closeFontWorkspace = () => {}, closeFontPreviews = () => {};
+      const clearResultGroupsDom = () => {};
       ${teardown}
     })();
     return;`);
@@ -106,6 +107,7 @@ function loadWithTeardown(sourcePath = new URL('../public/extras.js', import.met
       const D = { querySelectorAll: () => [], documentElement: { removeAttribute() {} }, fonts: { delete() {} } };
       const teardownVisualization = () => {}, closePopover = () => {}, endInspector = () => {};
       const closeFontWorkspace = () => {}, closeFontPreviews = () => {};
+      const clearResultGroupsDom = () => {};
       ${teardown}
     })();
     return;`);

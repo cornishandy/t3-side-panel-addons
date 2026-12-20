@@ -88,3 +88,13 @@ test('actual auto/apply/restore command saves preserve compat and main asset onl
   f.write('state.json',{build,mainJs:'main-A.js'});f.context.launched=true;f.context.apply=()=>{throw Error('fixture failure');};f.run('cmdAuto()');assert.equal(f.read('state.json').mainJs,null);
   assert.equal(fs.readFileSync(path.join(f.home,'compat.json'),'utf8'),original);
 });
+
+test('retired Heavier digits for Bold fonts is removed from ADDON_NAMES and rejected by outcome commands',t=>{
+  const f=fixture(t);
+  const decl=ast.body.find(n=>n.type==='VariableDeclaration'&&n.declarations.some(d=>d.id.name==='ADDON_NAMES'));
+  f.context.ADDON_NAMES=vm.runInContext(`(${source.slice(decl.declarations[0].init.start,decl.declarations[0].init.end)})`,f.context);
+  assert.equal(f.context.ADDON_NAMES.includes('Heavier digits for Bold fonts'),false);
+  f.run('initCompat()'); f.write('state.json',{build});
+  f.context.process.argv=['node','keeper','--false-alarm','Heavier digits for Bold fonts','--build',build];
+  assert.throws(()=>f.run(`cmdOutcome('false-alarm')`),/invalid outcome arguments/);
+});

@@ -1,12 +1,12 @@
 {
  "note": "Fonts for the Heading and Body pickers: one place for the list, each family's style verdict and its measurements. Google families are fetched once by install.sh from the pinned fonts.gstatic.com URLs below (latin subset, one weight) with their licence from github.com/google/fonts at a pinned commit; each file must match its sha256. macOS families need nothing. Rebuild with tools/fonts.mjs. listVersion counts changes to this list: families added in a change carry newIn = that version and show \"new\" in the menus until the next change, which bumps listVersion. xRatio (lower case as a whole % of capital height), widthVsSystem (the sample sentence at the default size against T3’s built-in system font at 100%, signed whole %), sizeClamped and xRatioMedian come from tools/fonts.mjs measure; narrow and tall compare with the Handwritten medians of the families without newIn.",
- "listVersion": 3,
- "styleSource": "Gemini 4 Argon by eye, 19 Oct 2026 (coordinator: Noteworthy is print). star = Argon's top 8 for Andy's taste; hard = hard to read at 14-16 px. The eight families with newIn 2 (13 Nov 2026): Claude Opus 5.5, the builder, by eye at 14, 15 and 16 px in T3’s chrome-headless-shell 157 (a sentence, a pangram, 1Il|O0, curly quotes and dashes): all print, none hard to read small, none starred. oneWeight: the family has one weight (Google’s METADATA at the pinned commit: one weight and no weight axis; the Mac families’ files). smallCaps: the lower case is drawn as small capitals. dashesTouch: in T3 (its web UI, Chromium 152 and 157, 13 Nov 2026) the em dash runs into the next word (its ink reaches about twice its advance), so the record says so. hard re-judged 14 Nov 2026 by the consensus team at true size.",
+ "listVersion": 5,
+ "styleSource": "Gemini 4 Argon by eye, 19 Oct 2026 (coordinator: Noteworthy is print). star = Argon's top 8 for Andy's taste; hard = hard to read at 14-16 px. The eight families with newIn 2 (13 Nov 2026): Claude Opus 5.5, the builder, by eye at 14, 15 and 16 px in T3’s chrome-headless-shell 157 (a sentence, a pangram, 1Il|O0, curly quotes and dashes): all print, none hard to read small, none starred. oneWeight: the family has one weight (Google’s METADATA at the pinned commit: one weight and no weight axis; the Mac families’ files). smallCaps: the lower case is drawn as small capitals. dashesTouch: in T3 (its web UI, Chromium 152 and 157, 13 Nov 2026) the em dash runs into the next word (its ink reaches about twice its advance), so the record says so. hard re-judged 14 Nov 2026 by the consensus team at true size. The twelve families with newIn 5 (6 Dec 2026), the thread-title redo Andy confirmed on the board (replacing the eleven 4 Dec Bold faces, returning Mochiy Pop One to Rounded print, moving Patrick Hand SC and Amatic SC into a new Small capitals group first after T3 Code settings, and retiring Bold + Heavier digits): all print, none starred, none hard to read (measured in T3's chrome-headless-shell 158.0.8127.88, tags against the frozen medians width 798.4 / tallness 1.66); non-400 cuts carry weight and googleFamily (Amatic SC Bold and Comic Relief Bold share their base family's licence).",
  "families": [
   {
    "name": "Amatic SC",
    "source": "google",
-   "group": "hand",
+   "group": "sc",
    "style": "print",
    "star": false,
    "hard": true,
@@ -578,7 +578,7 @@
   {
    "name": "Patrick Hand SC",
    "source": "google",
-   "group": "hand",
+   "group": "sc",
    "style": "print",
    "star": true,
    "hard": false,
@@ -1774,6 +1774,267 @@
     "letters": 1.055,
     "reading": 1.052
    }
+  },
+  {
+   "name": "Walter Turncoat",
+   "source": "google",
+   "group": "sc",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 5,
+   "file": "walter-turncoat-latin-400.woff2",
+   "licence": "LICENSE-walter-turncoat.txt",
+   "licenceType": "Apache-2.0",
+   "width": 962.2,
+   "tallness": 1.44,
+   "narrow": false,
+   "tall": false,
+   "size": 95,
+   "sizeClamped": false,
+   "xRatio": 75,
+   "widthVsSystem": 9,
+   "oneWeight": true,
+   "smallCaps": true
+  },
+  {
+   "name": "Amatic SC Bold",
+   "source": "google",
+   "group": "sc",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 5,
+   "file": "amatic-sc-latin-700.woff2",
+   "licence": "LICENSE-amatic-sc.txt",
+   "licenceType": "OFL-1.1",
+   "googleFamily": "Amatic SC",
+   "weight": 700,
+   "width": 583.4,
+   "tallness": 2.49,
+   "narrow": true,
+   "tall": true,
+   "size": 80,
+   "sizeClamped": true,
+   "xRatio": 88,
+   "widthVsSystem": -45,
+   "smallCaps": true
+  },
+  {
+   "name": "Alumni Sans SC Medium",
+   "source": "google",
+   "group": "sc",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 5,
+   "file": "alumni-sans-sc-latin-500.woff2",
+   "licence": "LICENSE-alumni-sans-sc.txt",
+   "licenceType": "OFL-1.1",
+   "googleFamily": "Alumni Sans SC",
+   "weight": 500,
+   "width": 648.9,
+   "tallness": 1.75,
+   "narrow": true,
+   "tall": false,
+   "size": 105,
+   "sizeClamped": false,
+   "xRatio": 84,
+   "widthVsSystem": -19,
+   "smallCaps": true
+  },
+  {
+   "name": "Alegreya Sans SC Medium",
+   "source": "google",
+   "group": "sc",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 5,
+   "file": "alegreya-sans-sc-latin-500.woff2",
+   "licence": "LICENSE-alegreya-sans-sc.txt",
+   "licenceType": "OFL-1.1",
+   "googleFamily": "Alegreya Sans SC",
+   "weight": 500,
+   "width": 857.3,
+   "tallness": 1.44,
+   "narrow": false,
+   "tall": false,
+   "size": 100,
+   "sizeClamped": false,
+   "xRatio": 78,
+   "widthVsSystem": 2,
+   "smallCaps": true
+  },
+  {
+   "name": "Overlock SC",
+   "source": "google",
+   "group": "sc",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 5,
+   "file": "overlock-sc-latin-400.woff2",
+   "licence": "LICENSE-overlock-sc.txt",
+   "licenceType": "OFL-1.1",
+   "width": 886.1,
+   "tallness": 1.44,
+   "narrow": false,
+   "tall": false,
+   "size": 95,
+   "sizeClamped": false,
+   "xRatio": 79,
+   "widthVsSystem": 0,
+   "oneWeight": true,
+   "smallCaps": true
+  },
+  {
+   "name": "Comic Relief Bold",
+   "source": "google",
+   "group": "hand",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 5,
+   "file": "comic-relief-latin-700.woff2",
+   "licence": "LICENSE-comic-relief.txt",
+   "licenceType": "OFL-1.1",
+   "googleFamily": "Comic Relief",
+   "weight": 700,
+   "width": 981.1,
+   "tallness": 1.45,
+   "narrow": false,
+   "tall": false,
+   "size": 95,
+   "sizeClamped": false,
+   "xRatio": 71,
+   "widthVsSystem": 11
+  },
+  {
+   "name": "Balsamiq Sans",
+   "source": "google",
+   "group": "hand",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 5,
+   "file": "balsamiq-sans-latin-400.woff2",
+   "licence": "LICENSE-balsamiq-sans.txt",
+   "licenceType": "OFL-1.1",
+   "width": 890.8,
+   "tallness": 1.54,
+   "narrow": false,
+   "tall": false,
+   "size": 95,
+   "sizeClamped": false,
+   "xRatio": 75,
+   "widthVsSystem": 1
+  },
+  {
+   "name": "Pangolin",
+   "source": "google",
+   "group": "hand",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 5,
+   "file": "pangolin-latin-400.woff2",
+   "licence": "LICENSE-pangolin.txt",
+   "licenceType": "OFL-1.1",
+   "width": 814.4,
+   "tallness": 1.7,
+   "narrow": false,
+   "tall": false,
+   "size": 95,
+   "sizeClamped": false,
+   "xRatio": 76,
+   "widthVsSystem": -8,
+   "oneWeight": true
+  },
+  {
+   "name": "Delicious Handrawn",
+   "source": "google",
+   "group": "hand",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 5,
+   "file": "delicious-handrawn-latin-400.woff2",
+   "licence": "LICENSE-delicious-handrawn.txt",
+   "licenceType": "OFL-1.1",
+   "width": 658.2,
+   "tallness": 2.21,
+   "narrow": true,
+   "tall": true,
+   "size": 115,
+   "sizeClamped": false,
+   "xRatio": 57,
+   "widthVsSystem": -10,
+   "oneWeight": true
+  },
+  {
+   "name": "Dosis Semibold",
+   "source": "google",
+   "group": "round",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 5,
+   "file": "dosis-latin-600.woff2",
+   "licence": "LICENSE-dosis.txt",
+   "licenceType": "OFL-1.1",
+   "googleFamily": "Dosis",
+   "weight": 600,
+   "width": 784.2,
+   "tallness": 1.79,
+   "narrow": false,
+   "tall": false,
+   "size": 105,
+   "sizeClamped": false,
+   "xRatio": 66,
+   "widthVsSystem": -2
+  },
+  {
+   "name": "PT Sans Narrow",
+   "source": "google",
+   "group": "cond",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 5,
+   "file": "pt-sans-narrow-latin-400.woff2",
+   "licence": "LICENSE-pt-sans-narrow.txt",
+   "licenceType": "OFL-1.1",
+   "width": 687.2,
+   "tallness": 1.96,
+   "narrow": true,
+   "tall": true,
+   "size": 100,
+   "sizeClamped": false,
+   "xRatio": 71,
+   "widthVsSystem": -18
+  },
+  {
+   "name": "Economica Bold",
+   "source": "google",
+   "group": "cond",
+   "style": "print",
+   "star": false,
+   "hard": false,
+   "newIn": 5,
+   "file": "economica-latin-700.woff2",
+   "licence": "LICENSE-economica.txt",
+   "licenceType": "OFL-1.1",
+   "googleFamily": "Economica",
+   "weight": 700,
+   "width": 656,
+   "tallness": 2.11,
+   "narrow": true,
+   "tall": true,
+   "size": 95,
+   "sizeClamped": false,
+   "xRatio": 75,
+   "widthVsSystem": -26
   }
  ],
  "files": [
@@ -2436,6 +2697,116 @@
    "file": "LICENSE-delius.txt",
    "url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/delius/OFL.txt",
    "sha256": "d8eb8611f8c98d20cbf18a28425652d6022dc2a5cca15026b920f1f2bc92a612"
+  },
+  {
+   "file": "walter-turncoat-latin-400.woff2",
+   "url": "https://fonts.gstatic.com/s/walterturncoat/v24/snfys0Gs98ln43n0d-14ULoToe6LZxecYZVfqA.woff2",
+   "sha256": "94649c9d1d37d82f79be0248a5f40e03f40f84cfc0a8777cd40a8f2764f68f93"
+  },
+  {
+   "file": "LICENSE-walter-turncoat.txt",
+   "url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/apache/walterturncoat/LICENSE.txt",
+   "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  {
+   "file": "amatic-sc-latin-700.woff2",
+   "url": "https://fonts.gstatic.com/s/amaticsc/v28/TUZ3zwprpvBS1izr_vOMscGKfrUC_2fi-Q.woff2",
+   "sha256": "1f4f9795f331a22adbb5e31a4526f01728e7ee6839440141e2d124bb1e7e02a2"
+  },
+  {
+   "file": "alumni-sans-sc-latin-500.woff2",
+   "url": "https://fonts.gstatic.com/s/alumnisanssc/v3/Y4GfYaxzVjArrOeNFYbCvkZ8C28IyGwp26UHdIteWr1mh8ieThxbNBpQ.woff2",
+   "sha256": "888afb988c224d230eedfa41a009542061f4fb45589f29c600d9aa0386e19f6c"
+  },
+  {
+   "file": "LICENSE-alumni-sans-sc.txt",
+   "url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/alumnisanssc/OFL.txt",
+   "sha256": "08e1c6fa00b198f9cf90fd8c7f540ce400892063234d5a3b38dcae9f659c977f"
+  },
+  {
+   "file": "alegreya-sans-sc-latin-500.woff2",
+   "url": "https://fonts.gstatic.com/s/alegreyasanssc/v26/mtGm4-RGJqfMvt7P8FUr0Q1j-Hf1DrpG4iNhMKB8O-8.woff2",
+   "sha256": "6ac35066b0d95472a2fd1eaf08b7b51f4900e725f5e6611c6608e6f1730800ce"
+  },
+  {
+   "file": "LICENSE-alegreya-sans-sc.txt",
+   "url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/alegreyasanssc/OFL.txt",
+   "sha256": "0677891e6a143f297350d260ad766ad33bfc18ed5fa4f213acf648d6b597ec1a"
+  },
+  {
+   "file": "overlock-sc-latin-400.woff2",
+   "url": "https://fonts.gstatic.com/s/overlocksc/v25/1cX3aUHKGZrstGAY8nwVzEGHocWG1-oG.woff2",
+   "sha256": "4d40be22e55f3179907ed1388285c455e16fbe76e69c5f44c3165a4ca9222e6e"
+  },
+  {
+   "file": "LICENSE-overlock-sc.txt",
+   "url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/overlocksc/OFL.txt",
+   "sha256": "62fab0ba1d5593782cbf048da193f4b1edc16b817577a99d707827513ad80e9a"
+  },
+  {
+   "file": "comic-relief-latin-700.woff2",
+   "url": "https://fonts.gstatic.com/s/comicrelief/v2/BCaxqZkHrvL55SZ8uaEhHMYO4D11ASojAV-t2g.woff2",
+   "sha256": "bfa15bda39dce2d43bac5f681eb78cd4916cab9ae67510ef989b4160b0ee9e75"
+  },
+  {
+   "file": "balsamiq-sans-latin-400.woff2",
+   "url": "https://fonts.gstatic.com/s/balsamiqsans/v15/P5sEzZiAbNrN8SB3lQQX7Pncwd4XIKVODzo.woff2",
+   "sha256": "b56e29d52f7eedc8652a3f4169f73200dd5a5bc57d096a5e9e14b202a4db6a49"
+  },
+  {
+   "file": "LICENSE-balsamiq-sans.txt",
+   "url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/balsamiqsans/OFL.txt",
+   "sha256": "0e82859672e549fd39554e2bfa97b5511e81f4f89394f2e696666d36b5d52144"
+  },
+  {
+   "file": "pangolin-latin-400.woff2",
+   "url": "https://fonts.gstatic.com/s/pangolin/v12/cY9GfjGcW0FPpi-tWMfN79z4i6BH.woff2",
+   "sha256": "d46813126f01478ffce3c1eae2d2af07610eb5b16c14d234e032cf0dfb5cdcd7"
+  },
+  {
+   "file": "LICENSE-pangolin.txt",
+   "url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/pangolin/OFL.txt",
+   "sha256": "b4fc1d55ce610f255c5712f8169543f9610536d002deb99bbc99bfbba9f8a560"
+  },
+  {
+   "file": "delicious-handrawn-latin-400.woff2",
+   "url": "https://fonts.gstatic.com/s/delicioushandrawn/v10/wlpsgx_NAUNkpmKQifcxkQchDFo3fJ1F25BCVainAA.woff2",
+   "sha256": "d405567e1c1e4cdc1d4135b8af83942fb3f0e1b6efcb5c616ea7a07f6566625f"
+  },
+  {
+   "file": "LICENSE-delicious-handrawn.txt",
+   "url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/delicioushandrawn/OFL.txt",
+   "sha256": "3fa395232efa6d42e5af84de2503875c895b24a9299bb84aa54633c74bf8a0d2"
+  },
+  {
+   "file": "dosis-latin-600.woff2",
+   "url": "https://fonts.gstatic.com/s/dosis/v34/HhyJU5sn9vOmLxNkIwRSjTVNWLEJ6bQl2xMEbKsUPqjm.woff2",
+   "sha256": "c34d2de779143949badd71a2bd28c43e987662759fc723e15ab4b59d1ebd5c23"
+  },
+  {
+   "file": "LICENSE-dosis.txt",
+   "url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/dosis/OFL.txt",
+   "sha256": "6dfa3951f0c829518b284608fcc1acb196cba1536b1ae1713a49deccde1ccc53"
+  },
+  {
+   "file": "pt-sans-narrow-latin-400.woff2",
+   "url": "https://fonts.gstatic.com/s/ptsansnarrow/v19/BngRUXNadjH0qYEzV7ab-oWlsbCGwR2oefDo.woff2",
+   "sha256": "c786baa4448f77f0f2a5941eb02d3b6ca936ae00d289986feafe3e56b492bb0f"
+  },
+  {
+   "file": "LICENSE-pt-sans-narrow.txt",
+   "url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/ptsansnarrow/OFL.txt",
+   "sha256": "2758cf7a872827f39661cf8cc24188113c030447aefb5ca7145993650076ca8c"
+  },
+  {
+   "file": "economica-latin-700.woff2",
+   "url": "https://fonts.gstatic.com/s/economica/v17/Qw3aZQZaHCLgIWa29ZBTjecUDXx4Vn8sig.woff2",
+   "sha256": "7ccebe99a24766eb53a38a5fe58ec628c78a07f919003e8bfc37553113ade4ac"
+  },
+  {
+   "file": "LICENSE-economica.txt",
+   "url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/economica/OFL.txt",
+   "sha256": "1b3b78123c94dcbc9fd4ec174317336c8c93423da62dc946b8852553cb13ddee"
   }
  ],
  "googleFontsCommit": "47d54ca1ebb14fd864695f1d39dc734f39017c33",

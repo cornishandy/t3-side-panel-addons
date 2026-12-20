@@ -5,12 +5,14 @@ import http from 'node:http';
 import {fileURLToPath} from 'node:url';
 export const SRC=fileURLToPath(new URL('..',import.meta.url));
 export const BUILD='0.1.10-nightly.20261115.4736';
-export async function fixture(t, page) {
+// families: extra catalogue entries for one test (they share the fixture font file).
+export async function fixture(t, page, {families=[]}={}) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'t3x-break-'));
   fs.mkdirSync(path.join(dir,'public')); fs.mkdirSync(path.join(dir,'home'));
   for(const name of ['fonts.json','font-about.json']) fs.copyFileSync(path.join(SRC,name),path.join(dir,name));
   const fonts=JSON.parse(fs.readFileSync(path.join(dir,'fonts.json'),'utf8'));
   fonts.families.push({name:'Downloaded fixture',source:'google',group:'sans',style:'print',file:'fixture.ttf',size:100});
+  fonts.families.push(...families);
   fonts.files.push({file:'fixture.ttf'});writeFixtureFont();
   function writeFixtureFont() {fs.mkdirSync(path.join(dir,'fonts'));fs.writeFileSync(path.join(dir,'fonts/fixture.ttf'),fixtureFont());}
   fs.writeFileSync(path.join(dir,'fonts.json'),JSON.stringify(fonts));

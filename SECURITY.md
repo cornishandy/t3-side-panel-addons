@@ -37,7 +37,7 @@ On this Mac, read only:
 - T3's state database `~/.t3/userdata/statev2.sqlite` and the environment id `~/.t3/userdata/environment-id`.
 - T3's usage rates, settings and scan cache: `~/.t3/userdata/usage-model-rates.json`, `settings.json` and `usage-scan-cache-v5.json`. The scan cache is read, not deleted.
 - Transcripts for burn tells: `~/.claude/projects`, `~/.codex/sessions`, `~/.codex-t3-api/sessions` (the author-only Codex API tree) and `~/.grok/sessions`. A whole record is read into memory. Only usage fields are kept. Nothing from those files is sent off the Mac by this service.
-- Optional tools, only when the file is executable: `~/.claude/bin/lab-usage` (`T3X_LAB_USAGE`) and `~/.claude/bin/handover` (`T3X_HANDOVER_BIN`). Handover state is `~/.local/share/handover/state.json`. A missing tool is not spawned and is not reported as a failure.
+- Optional tools, only when the file is executable: `~/.claude/bin/lab-usage` (`T3X_LAB_USAGE`), `~/.claude/bin/antigravity-usage` (`T3X_ANTIGRAVITY_USAGE`), `~/.claude/bin/grok-usage` (`T3X_GROK_USAGE`), and `~/.claude/bin/handover` (`T3X_HANDOVER_BIN`). Handover state is `~/.local/share/handover/state.json`. A missing tool is not spawned and is not reported as a failure.
 - Inside T3's window, T3's own saved quota readings (IndexedDB `t3code:connection-runtime`), read only, and only if that database already exists.
 
 A missing transcript directory is no data, not an error.
@@ -52,7 +52,7 @@ Inside T3, the add-ons store `t3x:settings:v1`, `t3x:diag` and `t3x:reported-ver
 
 ## Network
 
-The installer downloads font files once, over https, and checks each sha256. The hosts are `fonts.gstatic.com` and `raw.githubusercontent.com` (the licence texts at one pinned Google Fonts commit). There is no telemetry. `lab-usage` and `handover`, if you have them, do whatever they do on their own. This service does not call them for the network.
+The installer downloads font files once, over https, and checks each sha256. The hosts are `fonts.gstatic.com` and `raw.githubusercontent.com` (the licence texts at one pinned Google Fonts commit). There is no telemetry. `lab-usage`, `antigravity-usage`, `grok-usage`, and `handover`, if you have them, do whatever they do on their own. This service does not call them for the network.
 
 ## Patching T3
 
