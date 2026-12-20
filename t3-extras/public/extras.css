@@ -1394,6 +1394,150 @@ html[data-t3x-settled-done] .t3x-so-dot[data-sec-dot="settled"] { background: va
   .t3x-fit-more-btn, .t3x-fit-pill, .t3x-fit-chev, .t3x-rg-btn, .t3x-rg-chev { transition: none; }
 }
 
+/* Closed native thread groups. The existing toggle and its menu keep the top
+   band, while Auto-fit measures the entire tinted list item as a single unit. */
+li:has(> [data-t3x="group-preview"]) {
+  height: auto !important;
+  flex-direction: column;
+  align-items: stretch;
+}
+li:has(> [data-t3x="group-preview"]) > button[data-sidebar-row^="group:"] {
+  flex: none;
+  width: 100%;
+  height: 2rem;
+}
+li:has(> [data-t3x="group-preview"]) > .absolute:has([data-sidebar-action-for]) {
+  bottom: auto;
+  height: 2rem;
+}
+/* Keep the separate pull-request count and the native touch/hover action. */
+button:has(> [data-t3x="group-total"]) > :is(.tabular-nums.min-w-3, .cnt) { display: none; }
+[data-t3x="group-total"] {
+  font-size: .8125rem;
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+  opacity: .86;
+}
+@media (hover: hover) {
+  li:has(> button:hover, [data-sidebar-action-for]:is(:hover,:focus-visible,[aria-expanded="true"])) [data-t3x="group-total"] { opacity: 0; }
+  li:has(> [data-t3x="group-preview"]:hover) > .absolute:has([data-sidebar-action-for]):not(:focus-within) { opacity: 0; pointer-events: none; }
+}
+[data-t3x="group-preview"] {
+  container: t3x-preview / inline-size;
+  --gp-ink: var(--sidebar-foreground, var(--foreground));
+  --gp-soft: color-mix(in srgb, var(--gp-ink) 76%, var(--sidebar));
+  --gp-line: color-mix(in srgb, var(--gp-ink) 23%, transparent);
+  --gp-indent: 1.75rem;
+  --gp-guide: .8125rem;
+  color: var(--gp-ink);
+  min-width: 0;
+  width: 100%;
+  -webkit-app-region: no-drag;
+}
+[data-t3x="group-preview"]:has(.t3x-gp-row) { padding-bottom: .25rem; }
+[data-t3x="group-preview"] > button:not([hidden]) {
+  position: relative;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  gap: .375rem;
+  width: 100%;
+  min-width: 0;
+  min-height: 2rem;
+  padding: .25rem .625rem .25rem var(--gp-indent);
+  border: 0;
+  border-radius: var(--radius-md, .375rem);
+  background: transparent;
+  color: inherit;
+  font: 500 .78125rem/1.4 var(--font-sans, system-ui);
+  font-variant-numeric: tabular-nums;
+  text-align: start;
+  white-space: normal;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+[data-t3x="group-preview"] > button[hidden] { display: none; }
+[data-t3x="group-preview"] > button.t3x-gp-counts {
+  min-height: 1.625rem;
+  flex-wrap: wrap;
+  gap: .0625rem .75rem;
+  padding-block: .125rem .375rem;
+  color: var(--gp-soft);
+}
+.t3x-gp-counts > span { white-space: nowrap; }
+.t3x-gp-row::before, .t3x-gp-more::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: var(--gp-guide);
+  top: 0;
+  width: .4375rem;
+  height: 50%;
+  border-inline-start: 1px solid var(--gp-line);
+  border-bottom: 1px solid var(--gp-line);
+  border-end-start-radius: .25rem;
+}
+.t3x-gp-row:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: var(--gp-guide);
+  top: calc(50% - 2px);
+  bottom: 0;
+  border-inline-start: 1px solid var(--gp-line);
+}
+.t3x-gp-name {
+  flex: 1;
+  min-width: 0;
+  font-size: .875rem;
+  font-weight: 450;
+  overflow-wrap: anywhere;
+}
+.t3x-gp-status { display: inline-flex; align-items: center; gap: .3125rem; flex: none; }
+.t3x-gp-status svg { width: .875rem; height: .875rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.t3x-gp-short { display: none; }
+[data-t3x="group-preview"] [data-kind] { color: color-mix(in srgb, var(--gp-color, var(--gp-soft)) 73%, var(--gp-ink)); }
+.t3x-gp-status { --gp-color: var(--info-foreground, var(--info)); }
+[data-t3x="group-preview"] :is([data-kind="approval"],[data-kind="limited"]) { --gp-color: var(--warning-foreground, var(--warning)); }
+[data-t3x="group-preview"] [data-kind="failed"] { --gp-color: var(--destructive-foreground, var(--destructive)); }
+.t3x-gp-counts [data-kind="working"] { --gp-color: var(--info-foreground, var(--info)); }
+.t3x-gp-counts [data-kind="unread"] { --gp-color: var(--success-foreground, var(--success)); }
+[data-t3x="group-preview"] .t3x-gp-more { flex-wrap: wrap; row-gap: 0; }
+.t3x-gp-more > span:last-child { color: var(--gp-soft); font-weight: 450; margin-inline-start: auto; overflow-wrap: anywhere; }
+@media (hover: hover) {
+  [data-t3x="group-preview"] > button:not([hidden]):hover { background: var(--sidebar-row-hover, color-mix(in srgb, currentColor 7%, transparent)); }
+}
+[data-t3x="group-preview"] > button:is([aria-current="page"],:active):not([hidden]) {
+  background: color-mix(in srgb, var(--ring, currentColor) 15%, transparent);
+}
+.t3x-gp-row[aria-current="page"] .t3x-gp-name { font-weight: 600; }
+.t3x-gp-row[aria-current="page"] .t3x-gp-name::before {
+  content: "";
+  position: absolute;
+  inset: .375rem auto .375rem .1875rem;
+  width: .1875rem;
+  border-radius: .125rem;
+  background: var(--ring, currentColor);
+}
+[data-t3x="group-preview"] > button:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: -2px; }
+@container t3x-preview (max-width: 275px) {
+  .t3x-gp-short { display: inline; }
+  .t3x-gp-long { display: none; }
+  .t3x-gp-more > span:last-child { flex-basis: 100%; }
+  [data-t3x="group-preview"] > button:not([hidden]) { --gp-indent: 1.4375rem; --gp-guide: .625rem; padding-inline-end: .375rem; }
+}
+@container t3x-preview (max-width: 190px) {
+  [data-t3x="group-preview"] > button.t3x-gp-row { flex-direction: column; align-items: flex-start; gap: 1px; }
+  .t3x-gp-name { max-width: 100%; }
+  .t3x-gp-status { font-size: .75rem; }
+  .t3x-gp-row::before { height: .9375rem; }
+  .t3x-gp-row:not(:last-child)::after { top: .8125rem; }
+}
+@media (pointer: coarse) {
+  [data-t3x="group-preview"] > button:not([hidden]) { min-height: 44px; }
+}
+@media (forced-colors: active) {
+  .t3x-gp-row[aria-current="page"] { outline: 1px solid Highlight; outline-offset: -3px; }
+}
+
 /* ---------- gaps by time ----------
  * No lines between rows; extras.js marks a row last active 25+ min after the one above it, and
  * it gets a small gap. Row heights and T3's nodes are unchanged; only a top margin. */

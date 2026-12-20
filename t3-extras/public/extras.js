@@ -59,6 +59,7 @@
     burnTells: true,
     needsYou: true,
     settleStates: true, // shows Read first / Don't settle in the unified bottom lane with Keep / Done actions
+    groupPreviews: true, // show individual requests and failures in closed thread groups
     resultGroups: true, // splits open threads into collapsible Needs input / Don't settle / Read first groups
     sectionOrder: Object.freeze(["needs-input", "dont-settle", "working", "read-first", "other", "snoozed", "settled"]),
     resultGroupOpen: Object.freeze({ "needs-input": true, "dont-settle": true, "read-first": true, other: true }),
@@ -132,7 +133,7 @@
     chatWidthLimit: "full", // preserve the original auto-size behavior until a limit is chosen
     fontTargets: Object.freeze({ composer: true, quotes: true, projects: true, pills: true, headings: true, replies: true, mine: true, ...Object.fromEntries(INTERFACE_TARGETS.map(([key]) => [key, false])) }),
   });
-  const BOOL_KEYS = ["usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "needsYou", "settleStates", "resultGroups", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "fitSections", "snoozedHat", "settledDone", "showLastMessageTime", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "fitTitles", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "footerMadePreviewAll", "footerMadeMoreOpen", "detailsFloat", "detailsCenter", "chatAutoSize"];
+  const BOOL_KEYS = ["groupPreviews", "usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "needsYou", "settleStates", "resultGroups", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "fitSections", "snoozedHat", "settledDone", "showLastMessageTime", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "fitTitles", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "footerMadePreviewAll", "footerMadeMoreOpen", "detailsFloat", "detailsCenter", "chatAutoSize"];
   const RESULT_GROUPS = Object.freeze([
     Object.freeze({ id: "needs-input", label: "Needs input", short: "Needs input" }),
     Object.freeze({ id: "dont-settle", label: "Don't settle", short: "Don't settle" }),
@@ -4047,7 +4048,79 @@
       !tier && vd.stops?.length ? `stops: ${vd.stops.join(", ")}` : ""].filter(Boolean);
   }
 
+  // A native outline already contains the members of this section, including
+  // remote environments. Never merge membership inferred from another shelf.
+  const previewIssues = ["approval", "input", "action", "request", "failed"];
+  const previewCounts = ["working", "waiting", "unread", "limited", "offline", "unknown", "read"];
+  const previewLabels = { approval: "Needs approval", input: "Needs input", action: "Needs you", request: "Request", failed: "Failed" };
+
+  function groupMemberStatus(t, localNeed, visited) {
+    if (t.hasPendingApprovals || t.pendingSubagentRequest === "approval") return "approval";
+    if (t.hasPendingUserInput || t.pendingSubagentRequest === "user_input") {
+      const question = t.pendingSubagentRequest === "user_input" || t.source?.pendingRuntimeRequest?.kind === "user_input";
+      return !question && t.pendingBackgroundTasks?.some(task => task.needsUserAction) ? "action" : "input";
+    }
+    if (t.pendingGuestMessageCount > 0) return "request";
+    const runtime = t.runtime?.status, run = t.latestRun;
+    const busy = ["preparing", "queued", "starting", "running", "waiting"].includes(runtime);
+    const idleWait = runtime === "idle" && t.pendingBackgroundTasks?.some(task =>
+      task.awaited || task.kind === "subagent" || task.kind === "background_task");
+    if (busy || idleWait) {
+      if (["offline", "error", "unsupported", "available"].includes(t.connectionPhase)) return "offline";
+      if (["connecting", "reconnecting"].includes(t.connectionPhase)) return "unknown";
+    }
+    if (runtime === "running" && t.blockedOnThreadWait) return "waiting";
+    if (busy || t.remoteWorking) return "working";
+    if (runtime === "failed" && t.runtime.lastErrorClass === "usage_limit") return "limited";
+    // A visit can clear the native unread error badge without fixing the run.
+    if (runtime === "failed" || run?.status === "failed") return "failed";
+    // Completed threads can also have idle runtimes without a pending task.
+    if (idleWait) return "waiting";
+    if (localNeed?.n > 0 && localNeed.countsOnHidden && localNeed.shelf === "main"
+        && !(Date.parse(localNeed.completedAt) < Date.parse(run?.completedAt))) return "action";
+    if (t.runtime === undefined && run === undefined) return "unknown";
+    if (!run?.completedAt || run.status === "interrupted" || run.status === "cancelled" || t.source?.latestRunQuiet) return "read";
+    const seen = t.lastVisitedAt === undefined ? visited : t.lastVisitedAt;
+    const end = Date.parse(run.completedAt), visit = Date.parse(seen);
+    return Number.isFinite(visit) && visit < end ? "unread" : "read";
+  }
+
+  function groupPreviewPlan(outline, groupKey, { previous = [], held, current, localEnv, needs, visits } = {}) {
+    if (!outline?.collapsed || outline.partial || outline.id !== groupKey || !outline.group?.id || !Array.isArray(outline.members) || !outline.members.length ||
+        !["active", "pinned"].includes(outline.section) || groupKey !== "group:" + outline.section + ":" + outline.group?.id) return null;
+    const seen = new Set(), issues = [], counts = new Map();
+    for (const t of outline.members) {
+      if (!t || typeof t.id !== "string" || !t.id || typeof t.environmentId !== "string" || !t.environmentId ||
+          t.archivedAt || t.group?.id !== outline.group.id || typeof t.title !== "string") return null;
+      const key = t.environmentId + ":" + t.id;
+      if (seen.has(key)) return null;
+      seen.add(key);
+      const need = needs && normId(t.environmentId) === normId(localEnv) && Object.hasOwn(needs, t.id) ? needs[t.id] : null;
+      const state = groupMemberStatus(t, need, visits?.[key]);
+      if (previewIssues.includes(state)) {
+        issues.push({ key, state, name: t.title.trim() || "Untitled thread", environmentId: t.environmentId, threadId: t.id });
+      } else counts.set(state, (counts.get(state) || 0) + 1);
+    }
+    // Rank within a kind. An existing target wins a tie with an arriving
+    // issue, but cannot use the slot reserved for the other kind.
+    const rank = item => item.key === held ? -2 : item.key === current ? -1 : previewIssues.indexOf(item.state);
+    const sorted = issues.slice().sort((a, b) => rank(a) - rank(b));
+    const first = sorted[0];
+    const second = sorted.find(row => (row.state === "failed") !== (first.state === "failed")) || sorted[1];
+    const show = [first, second].filter(Boolean);
+    if (second && (previous[1] === first.key || previous[0] === second.key ||
+        (!previous.length && first.state === "failed" && second.state !== "failed"))) show.reverse();
+    const extra = issues.filter(row => !show.includes(row));
+    const failures = extra.filter(row => row.state === "failed").length;
+    const requests = extra.length - failures;
+    const detail = [requests && requests + (requests === 1 ? " request" : " requests"), failures && failures + " failed"].filter(Boolean).join(" · ");
+    if (counts.get("read") === seen.size) counts.clear();
+    const summary = previewCounts.filter(status => counts.has(status)).map(status => [status, counts.get(status)]);
+    return { total: seen.size, show, extra, detail, summary };
+  }
+
   const core = {
+    groupMemberStatus, groupPreviewPlan,
     claudeVerdictParts,
     rowAgeHours, olderCutoff, olderRows, olderTitle, OLDER_AFTER, TITLE_LINES, titleSuffix, gapsBefore,
     SHELF_UNITS, SHELF_UNIT_MS, SHELF_LIMITS, defaultShelfRule, normalizeShelfRule, shelfRuleEqual, isShelfTimeRule, shelfRuleSummary, parseShelfInput, parseSettledBadgeInterval, shelfSnapshotOrderValid, evaluateShelfRowTime, shelfFoldPlan, shelfScopeChanged, FIT_SECTIONS, fitSectionsPlan,
@@ -6011,6 +6084,7 @@
     if (badge.textContent !== text) badge.textContent = text;
   }
   function setWorkFailHeaderPill(btn, failedCount) {
+    if (groupPreviews.has(btn)) failedCount = 0;
     if (!btn) return;
     let pill = btn.querySelector(':scope > [data-t3x="work-fail-hdr"]');
     if (!(failedCount > 0)) {
@@ -6330,7 +6404,7 @@
             }
           }
           const rawGroupId = /^group:[^:]+:(.+)$/.exec(entry.groupKey || "")?.[1] || null;
-          if (rawGroupId && settleThreads) {
+          if (rawGroupId && settleThreads && !outline?.members) {
             for (const [tid, info] of Object.entries(settleThreads)) {
               if (info?.groupId === rawGroupId && !seenMemberIds.has(tid)) hiddenIds.add(tid);
             }
@@ -8178,13 +8252,330 @@
     return null;
   }
 
+  // A chat update can flip React's root while the sidebar keeps the same
+  // children. Follow committed child links, since return pointers alone can
+  // then lead through an obsolete outline. A detached path has no targets.
+  function mountedPath(node) {
+    const path = [];
+    for (let f = reactFiber(node); f; f = f.return) path.push(f);
+    const root = path.at(-1);
+    let current = root?.stateNode?.current;
+    if (!current) return root?.alternate || root?.stateNode ? [] : path;
+    path[path.length - 1] = current;
+    for (let i = path.length - 2; i >= 0; i--) {
+      const hint = path[i];
+      current = current.child;
+      while (current && current !== hint && current !== hint.alternate) current = current.sibling;
+      if (!current) return [];
+      path[i] = current;
+    }
+    return path;
+  }
+
+  function outlineFiber(node) {
+    return mountedPath(node).find((f, i) => i < 12 && Array.isArray(f.memoizedProps?.outline?.members));
+  }
+
   function groupOutlineFromFiber(node) {
-    let f = reactFiber(node);
-    for (let i = 0; f && i < 12; i++, f = f.return) {
-      const o = f.memoizedProps?.outline;
-      if (o && Array.isArray(o.members)) return o;
+    return outlineFiber(node)?.memoizedProps.outline || null;
+  }
+
+  // On older threads without a server visit time, the collapsed group
+  // subscribes to the native visit map. Read only the keys in this outline.
+  function previewVisits(fiber, members) {
+    const missing = members.filter(t => t && t.lastVisitedAt === undefined).map(t => t.environmentId + ":" + t.id);
+    if (!missing.length) return null;
+    let hook = fiber.memoizedState;
+    for (let i = 0; hook && i < 40; i++, hook = hook.next) {
+      const map = hook.memoizedState;
+      if (map && typeof map === "object" && missing.some(key => Object.hasOwn(map, key) && typeof map[key] === "string" && Number.isFinite(Date.parse(map[key])))) return map;
     }
     return null;
+  }
+
+  const previewSelector = 'button[data-sidebar-row^="group:active:"],button[data-sidebar-row^="group:pinned:"]';
+  const groupPreviews = new Map(); // native toggle -> owned controls
+  const previewTargets = new WeakMap(); // never put route data in HTML or an event string
+  let previewPress = null, previewRepeat = null, previewAim = null;
+  const previewIcons = {
+    approval: "M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5Z M8 12l3 3 5-6",
+    input: "M21 11a9 9 0 1 0-16 6L3 22l6-2a9 9 0 0 0 12-9Z M9 9a3 3 0 1 1 5 2c-1 .7-2 1-2 2 M12 16h.01",
+    request: "M3 4h18v13H9l-6 4Z M7 9h10 M7 13h6",
+    action: "M12 3 2 21h20Z M12 10v4 M12 17h.01",
+    failed: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 7v6 M12 17h.01",
+  };
+
+  function previewNavigate(header, ref) {
+    const list = header.closest("ul");
+    // Reuse the ordinary sidebar action, including selection and drawer handling.
+    for (const row of list.querySelectorAll("li[data-thread-item] [data-sidebar-row]")) {
+      for (const f of mountedPath(row).slice(0, 16)) {
+        const p = f.memoizedProps;
+        if (p?.thread && typeof p.onThreadActivate === "function" &&
+            p.thread.environmentId + ":" + p.thread.id === row.getAttribute("data-sidebar-row")) {
+          return p.onThreadActivate(ref);
+        }
+      }
+    }
+    // Every group can be closed at once. Use the same scoped TanStack route.
+    for (const f of mountedPath(header)) {
+      const router = f.memoizedProps?.value;
+      if (typeof router?.navigate === "function" && typeof router.buildLocation === "function") {
+        return router.navigate({ to: "/$environmentId/$threadId", params: ref });
+      }
+    }
+    previewReveal(header, ref.environmentId + ":" + ref.threadId);
+  }
+
+  function previewReveal(header, key) {
+    const list = header.closest("ul"), group = header.dataset.sidebarRow;
+    header.focus({ preventScroll: true });
+    if (header.getAttribute("aria-expanded") === "false") header.click();
+    // Expansion is asynchronous. Never steal focus after the user has moved on.
+    let remaining = 12;
+    function reveal() {
+      if (disposed || !header.isConnected || D.activeElement !== header || header.dataset.sidebarRow !== group) return;
+      const row = Array.from(list.querySelectorAll("li[data-thread-item] [data-sidebar-parent]"))
+        .find(node => node.dataset.sidebarParent === group && node.dataset.sidebarRow === key);
+      if (row) row.focus();
+      else if (--remaining) later(32, reveal);
+    }
+    later(0, reveal);
+  }
+
+  function previewClick(e, state) {
+    e.stopPropagation();
+    const button = e.target.closest("button");
+    const { header, box } = state;
+    if (!button || !box.contains(button) || disposed || paused || !settings.groupPreviews) return;
+    const info = previewTargets.get(button);
+    if (!info || (previewPress && previewPress.button !== button)) return;
+    if (previewRepeat && previewRepeat.removed && performance.now() < previewRepeat.until &&
+        Math.hypot(e.clientX - previewRepeat.x, e.clientY - previewRepeat.y) <= previewRepeat.radius) return;
+    const outline = groupOutlineFromFiber(header);
+    if (!outline?.collapsed || outline.id !== state.group || outline.partial || !outline.group?.id || header.getAttribute("aria-expanded") !== "false" ||
+        header.dataset.sidebarRow !== state.group) return;
+    if (button === state.summary) {
+      header.focus({ preventScroll: true });
+      header.click();
+      return;
+    }
+    const t = outline.members.find(m => m?.id === info.threadId && m.environmentId === info.environmentId);
+    if (!t || t.archivedAt || t.group?.id !== outline.group.id ||
+        outline.members.some(m => m !== t && m?.id === info.threadId && m.environmentId === info.environmentId)) {
+      syncGroupPreviews();
+      return;
+    }
+    if (button === state.more) return previewReveal(header, info.key);
+    if (e.detail) previewRepeat = { button, x: e.clientX, y: e.clientY, radius: e.pointerType === "touch" ? 16 : 8, until: performance.now() + 520 };
+    const ref = { environmentId: t.environmentId, threadId: t.id };
+    const recover = () => {
+      if (!disposed && header.isConnected && header.dataset.sidebarRow === state.group && D.activeElement === button) previewReveal(header, info.key);
+    };
+    try { Promise.resolve(previewNavigate(header, ref)).catch(recover); }
+    catch { recover(); }
+  }
+
+  function previewKey(e, state) {
+    if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const { header, box } = state;
+    const controls = [header, ...box.querySelectorAll("button:not([hidden])")];
+    const pos = controls.indexOf(e.target);
+    if (pos < 0) return;
+    if (e.key === "Enter" || e.key === " ") {
+      if (pos === 0) return;
+      e.stopPropagation();
+      if (e.repeat) e.preventDefault();
+      else previewPress = { button: e.target, code: e.code || e.key };
+      return;
+    }
+    let next;
+    if (e.key === "ArrowDown") next = controls[pos + 1];
+    if (e.key === "ArrowUp") next = controls[pos - 1];
+    if (pos && (e.key === "ArrowLeft" || e.key === "Escape")) next = header;
+    // T3 handles arrows only on native rows. Leave a preview through the
+    // next available row in this same list, including a shelf or group.
+    if (pos && ((!next && e.key === "ArrowDown") || e.key === "Home" || e.key === "End")) {
+      const rows = Array.from(header.closest("ul").querySelectorAll("[data-sidebar-row]"))
+        .filter(row => !row.matches(":disabled") && !row.closest('[hidden],[inert],[aria-hidden="true"]') && row.getClientRects().length);
+      const index = rows.indexOf(header);
+      if (index >= 0) next = e.key === "Home" ? rows[0] : e.key === "End" ? rows.at(-1) : rows[index + 1];
+    }
+    if (next) {
+      e.preventDefault();
+      e.stopPropagation();
+      next.scrollIntoView({ block: "nearest" });
+      next.focus({ preventScroll: true });
+    }
+  }
+
+  function beginPreview(header) {
+    const summary = h("button", { type: "button", class: "t3x-gp-counts" });
+    const more = h("button", { type: "button", class: "t3x-gp-more" });
+    const total = h("span", { [OWN]: "group-total" });
+    const box = h("div", { [OWN]: "group-preview" }, summary);
+    const state = { header, box, total, summary, more, group: header.dataset.sidebarRow, previous: [] };
+    previewTargets.set(summary, {});
+    box.addEventListener("pointerdown", guarded("groupPreview", e => {
+      e.stopPropagation();
+      const button = e.target.closest("button");
+      if (button && e.isPrimary && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey)
+        previewPress = { button, pointer: e.pointerId };
+    }));
+    box.addEventListener("pointermove", e => {
+      if (e.pointerType === "touch") return;
+      const button = e.target.closest("button");
+      previewAim = button ? { button, x: e.clientX, y: e.clientY } : null;
+    });
+    box.addEventListener("pointerleave", () => { previewAim = null; });
+    box.addEventListener("click", guarded("groupPreview", e => previewClick(e, state)));
+    box.addEventListener("dblclick", e => e.stopPropagation());
+    groupPreviews.set(header, state);
+    return state;
+  }
+
+  function endPreviewPress() {
+    if (!previewPress) return;
+    previewPress = null;
+    if (!paused && !disposed) render();
+  }
+  function finishPreviewPress() {
+    const press = previewPress;
+    if (press) later(0, () => { if (press === previewPress) endPreviewPress(); });
+  }
+  listen(D, "pointerup", e => { if (previewPress?.pointer === e.pointerId) finishPreviewPress(); }, true);
+  listen(D, "keyup", e => { if (previewPress && (previewPress.code === (e.code || e.key) || e.key === "Meta")) finishPreviewPress(); }, true);
+  listen(D, "pointercancel", endPreviewPress, true);
+  listen(D, "contextmenu", endPreviewPress, true);
+  listen(W, "blur", endPreviewPress);
+  listen(D, "visibilitychange", () => { if (D.hidden) endPreviewPress(); });
+  listen(D, "keydown", e => {
+    previewAim = previewRepeat = null;
+    if (paused || disposed || !groupPreviews.size) return;
+    const header = e.target.matches?.(previewSelector) ? e.target : e.target.closest?.('[data-t3x="group-preview"]')?.parentElement.querySelector(previewSelector);
+    const state = header && groupPreviews.get(header);
+    if (state) previewKey(e, state);
+  }, true);
+
+  function previewRemove(node, header) {
+    if (node.contains(D.activeElement)) header.focus({ preventScroll: true });
+    if (previewRepeat && node.contains(previewRepeat.button)) previewRepeat.removed = true;
+    if (previewAim && node.contains(previewAim.button)) {
+      const until = previewRepeat?.button === previewAim.button ? previewRepeat.until : 0;
+      previewRepeat = { ...previewAim, removed: true, until: Math.max(until, performance.now() + 350), radius: 8 };
+      previewAim = null;
+    }
+    node.remove();
+  }
+
+  function syncPreviewRows(state, plan, current) {
+    const { header, box, total, summary, more } = state;
+    if (total.parentElement !== header) header.append(total);
+    if (box.parentElement !== header.parentElement) header.parentElement.append(box);
+    const selected = plan.show.find(row => row.key === current)?.key;
+    const signature = JSON.stringify([plan.total, plan.show, plan.extra[0], plan.detail, plan.summary, selected]);
+    if (state.signature === signature) return;
+    scheduleFitSync();
+    total.textContent = String(plan.total);
+    if (!plan.summary.length && D.activeElement === summary) header.focus({ preventScroll: true });
+    summary.hidden = !plan.summary.length;
+    summary.replaceChildren(...plan.summary.map(([status, count]) => h("span", { "data-kind": status, text: count + " " + status })));
+    summary.setAttribute("aria-label", "Expand " + plan.summary.map(([kind, n]) => n + " " + kind).join(", "));
+    const old = new Map(Array.from(box.querySelectorAll(".t3x-gp-row"), node => [previewTargets.get(node).key, node]));
+    let cursor = summary;
+    for (const row of plan.show) {
+      const button = old.get(row.key) || h("button", { type: "button", class: "t3x-gp-row" });
+      old.delete(row.key);
+      const prev = previewTargets.get(button);
+      previewTargets.set(button, row);
+      if (prev?.state !== row.state || prev?.name !== row.name) {
+        const label = previewLabels[row.state];
+        const short = row.state === "approval" || row.state === "input" ? label.slice(6) : null;
+        const icon = s("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, s("path", { d: previewIcons[row.state] }));
+        const tag = h("span", { class: "t3x-gp-status", "data-kind": row.state }, icon,
+          h("span", { class: short ? "t3x-gp-long" : "", text: label }),
+          short && h("span", { class: "t3x-gp-short", text: short[0].toUpperCase() + short.slice(1) }));
+        button.replaceChildren(h("span", { class: "t3x-gp-name", text: row.name, dir: "auto" }), tag);
+        button.title = row.name + " · " + label;
+        button.setAttribute("aria-label", row.name + ", " + label);
+      }
+      if (row.key === current) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+      if (button !== cursor.nextElementSibling) {
+        if (box.moveBefore && button.parentNode === box) box.moveBefore(button, cursor.nextSibling);
+        else cursor.after(button);
+      }
+      cursor = button;
+    }
+    for (const orphan of old.values()) previewRemove(orphan, header);
+    if (plan.extra.length) {
+      const n = "+" + plan.extra.length + " more";
+      more.replaceChildren(h("span", { text: n }), h("span", { text: plan.detail }));
+      more.setAttribute("aria-label", n + ", " + plan.detail + ". Expand and focus " + plan.extra[0].name);
+      previewTargets.set(more, plan.extra[0]);
+      if (!more.parentElement) box.append(more);
+    } else if (more.parentElement) previewRemove(more, header);
+    state.previous = plan.show.map(row => row.key);
+    state.signature = signature;
+  }
+
+  // A changed Nightly data shape should leave the sidebar usable. Stop
+  // this feature for the current load without interrupting other add-ons.
+  let previewUnavailable = false;
+  function syncGroupPreviews() {
+    if (previewUnavailable) return;
+    try {
+      updateGroupPreviews();
+    } catch (e) {
+      previewUnavailable = true;
+      previewPress = previewRepeat = previewAim = null;
+      for (const state of groupPreviews.values()) {
+        state.box.remove();
+        state.total.remove();
+      }
+      groupPreviews.clear();
+      noteError("groupPreviews", e);
+    }
+  }
+
+  function updateGroupPreviews() {
+    const list = settings.groupPreviews && findFitList();
+    if (list && shelfDragging(list)) return;
+    const keep = new Set();
+    const current = route?.kind === "thread" ? route.environmentId + ":" + route.threadId : null;
+    const needs = settings.needsYou && needsData && Date.now() - needsData.at <= NEEDS_STALE_HOLD_MS ? needsData.threads : null;
+    if (list) for (const header of list.querySelectorAll(previewSelector)) {
+      if (header.parentElement?.parentElement !== list || header.getAttribute("aria-expanded") !== "false") continue;
+      const fiber = outlineFiber(header);
+      if (!fiber) continue;
+      const outline = fiber.memoizedProps.outline;
+      let state = groupPreviews.get(header);
+      if (state && state.group !== header.dataset.sidebarRow) {
+        previewRemove(state.box, header);
+        state.total.remove();
+        groupPreviews.delete(header);
+        state = null;
+      }
+      if (state && previewPress && state.box.contains(previewPress.button)) { keep.add(header); continue; }
+      // The overflow button points to a hidden member. Treating that member
+      // as a hovered row would swap it into the preview on every refresh.
+      const target = previewAim?.button || D.activeElement;
+      const held = state?.box.contains(target) && target.matches(".t3x-gp-row") ? previewTargets.get(target)?.key : null;
+      const plan = groupPreviewPlan(outline, header.dataset.sidebarRow, {
+        current, previous: state?.previous, localEnv: lastState?.localEnvironmentId, needs,
+        held,
+        visits: previewVisits(fiber, outline.members),
+      });
+      if (!plan) continue;
+      keep.add(header);
+      syncPreviewRows(state || beginPreview(header), plan, current);
+    }
+    for (const [header, state] of groupPreviews) {
+      if (keep.has(header)) continue;
+      previewRemove(state.box, header);
+      state.total.remove();
+      groupPreviews.delete(header);
+    }
   }
 
   function rowSection(li, row = null) {
@@ -9019,7 +9410,7 @@
           continue;
         }
         // 7. Collapsed T3 Nightly thread groups (`group:<section>:<id>`)
-        if (srow.startsWith("group:") && btn.getAttribute("aria-expanded") === "false") {
+        if (srow.startsWith("group:") && btn.getAttribute("aria-expanded") === "false" && !groupPreviews.has(btn)) {
           const ids = new Set();
           const outline = groupOutlineFromFiber(btn) || groupOutlineFromFiber(btn.parentElement);
           if (outline?.members) {
@@ -10183,6 +10574,7 @@
     } catch (e) {
       noteError("shelves", e);
     }
+    syncGroupPreviews();
     try {
       syncResultGroups();
     } catch (e) {
@@ -11713,6 +12105,7 @@
       h("section", {}, h("h3", { text: "Sidebar" }),
         sw(addonSettingLabel("needsYou"), "needsYou", "Shows a red Needs you pill on threads whose latest reply footer lists open items for you."),
         sw("Thread settle states", "settleStates", "Shows Read first and Don't settle. Keep a reply open or mark it done."),
+        sw("Closed group previews", "groupPreviews", "Show up to two threads that need attention, plus status counts. Click a name to open it."),
         sw("Result status groups", "resultGroups", "Groups open threads by status. Turn off to use Active and Older instead."),
         sectionOrderControl(),
         sw(addonSettingLabel("compactThreads"), "compactThreads", "Puts the project icon beside the title. Hover for the project and branch."),
@@ -11833,7 +12226,7 @@
         rgWorkingOpen = true;
         try { localStorage.removeItem(WORKING_FALLBACK_OPEN_KEY); } catch {}
       }
-    } else if (patch && (patchTouchesFonts(patch) || ["compactThreads", "oneRowTitles", "titleLines", "tighter", "inlineIcon", "projectFull", "timeGaps", "workingHeader", "needsYou", "settleStates", "resultGroups", "sectionOrder", "resultGroupOpen", "snoozedHat", "settledDone", "showLastMessageTime"].some((k) => Object.prototype.hasOwnProperty.call(patch, k)))) {
+    } else if (patch && (patchTouchesFonts(patch) || ["groupPreviews", "compactThreads", "oneRowTitles", "titleLines", "tighter", "inlineIcon", "projectFull", "timeGaps", "workingHeader", "needsYou", "settleStates", "resultGroups", "sectionOrder", "resultGroupOpen", "snoozedHat", "settledDone", "showLastMessageTime"].some((k) => Object.prototype.hasOwnProperty.call(patch, k)))) {
       clearFitHeightCache();
     }
     if (patch === null || !shelfRuleEqual(prevSnoozed, settings.snoozedRule)) {
@@ -13286,6 +13679,11 @@
     for (const r of records) {
       const t = r.target;
       if (!t || t.nodeType !== 1 || isOwned(t)) continue;
+      if ((r.attributeName === "aria-expanded" && t.matches?.(previewSelector)) ||
+          (r.attributeName === "data-sidebar-row" && (groupPreviews.has(t) || t.matches?.(previewSelector)))) {
+        render();
+        return;
+      }
       if (r.attributeName === "aria-expanded" && t.matches?.('[data-testid="sidebar-working-shelf-toggle"], [data-testid="sidebar-snoozed-shelf-toggle"], [data-testid="sidebar-settled-shelf-toggle"]')) {
         if (t.getAttribute("data-testid") === "sidebar-working-shelf-toggle") {
           try { syncResultGroups(); } catch (e) { noteError("resultGroups", e); }
@@ -13301,7 +13699,7 @@
       }
     }
   });
-  shelfAttrObserver.observe(D.body, { subtree: true, attributes: true, attributeFilter: ["aria-expanded", "aria-current"] });
+  shelfAttrObserver.observe(D.body, { subtree: true, attributes: true, attributeFilter: ["aria-expanded", "aria-current", "data-sidebar-row"] });
   cleanups.push(() => shelfAttrObserver.disconnect());
 
   // Theme changes: recompute the marker colour (attributes on <html> only, cheap).
@@ -13311,6 +13709,8 @@
 
   let checkRouteHash = location.hash;
   const routeTick = () => {
+    // A member can change without changing the header's winning icon.
+    if (!D.hidden && groupPreviews.size && !paused && !disposed) syncGroupPreviews();
     if (checkRouteHash !== location.hash) { checkRouteHash = location.hash; checkCancel("hash"); checkVersionReady.then(() => checkWake(true)); }
     if (checkRoute()) { render(); later(800, () => { fetchSettle(); fetchThreadTimes(); }); }
   };
