@@ -23,7 +23,7 @@ function cleanShort(s, max = 76) {
 
 export function isNoneValue(raw) {
   const s = stripInlineMarkup(raw).toLowerCase().replace(/[.!]+$/, "").trim();
-  return !s || /^(?:(?:none|nothing|n\/a|na|nil|no(?:\s+(?:open\s+)?(?:items?|asks?|action\s+needed))?|zero|0)(?:\s+(?:yet|for\s+now|right\s+now|so\s+far|currently|at\s+(?:this\s+point|the\s+moment)|pending|needed|required|open))?|not\s+yet|-+|—+|–+)(?:$|\s*[—–\-:(,.!])/.test(s);
+  return !s || /^(?:(?:none|nothing|n\/a|na|nil|no(?:\s+(?:open\s+)?(?:items?|asks?|action\s+needed))?|zero|0)(?:\s+(?:yet|for\s+now|right\s+now|so\s+far|currently|at\s+(?:this\s+point|the\s+moment)|pending|needed|required|open))?|not\s+yet|-+|—+|–+)(?:\s+\(.*\))?$/.test(s);
 }
 
 function parseFenceOpen(line) {
@@ -141,7 +141,7 @@ export function findLastTopLevelHr(lines) {
 
 // Free-form text after a legacy label can reverse its meaning. Only known
 // completion notes are affirmative. Other wording still retains any asks.
-const COMPLETION_NOTE = /^(?:done|completed?|wrapped(?: up)?|deployed|shipped|fixed|resolved|(?:all )?(?:checks|tests) passed|no (?:open |pending )?(?:items|issues|asks|changes|blockers)|all set|all done|nothing pending|no action needed)[.!]?$/i;
+const COMPLETION_NOTE = /^(?:done|finished|completed?|wrapped(?: up)?|deployed|shipped|fixed|resolved|(?:all )?(?:checks|tests) passed|no (?:open |pending )?(?:items|issues|asks|changes|blockers)|all set|all done|nothing pending|no action needed)[.!]?$/i;
 
 function classifyStatusText(raw) {
   const s = String(raw ?? "");
@@ -261,13 +261,12 @@ export function tableStatus(header) {
   if (hold) return hold;
   for (const cell of cells) {
     const note = stripInlineMarkup(cell).replace(/^[—–:\s-]+/, "");
-    if (!note || COMPLETION_NOTE.test(note)) continue;
-    if (/^no\b|^not\b|\b(?:blocked|failed|pending|waiting|incomplete|unresolved|unfinished|on hold)\b/i.test(note)) {
-      return { verdict: "red", reason: cleanShort(note) };
-    }
-    if (/\b(?:if|after|once|until|unless|when|only|maybe)\b|\?/i.test(note)) {
-      return { verdict: null, reason: null };
-    }
+    // Summary cells may contain the rest of the verdict. Only a complete
+    // positive, an empty ask, or conventional table metadata is unambiguous.
+    if (!note || COMPLETION_NOTE.test(note) || /^(?:summary|info|meta|steps|status)$/i.test(note)) continue;
+    if (/^needs you\s*:/i.test(note) && isNoneValue(note.slice(note.indexOf(":") + 1))) continue;
+    if (/^(\d+)\s*(?:of|\/)\s*\1(?: done| complete)?$/i.test(note)) continue;
+    return { verdict: null, reason: null };
   }
   return status;
 }

@@ -85,6 +85,21 @@ test("historical verdicts use the same departure, exact reply and hold checks as
   assert.equal(parseReplyFooter('| <span itemprop="settle-yes">🟢 Safe to settle</span> | | |').verdict, "green");
 });
 
+test("table qualifications fail closed and request labels must be complete", () => {
+  for (const qualifier of ["Subject to approval", "Provided tests pass", "2 of 3", "No, still blocked"]) {
+    const body = "---\n| Safe to settle | " + qualifier + " | |\n|---|---|---|";
+    assert.notEqual(parseReplyFooter(body).verdict, "green", body);
+    assert.equal(parseNeedsFooter(body).kind, "none", body);
+  }
+  for (const title of ["Done", "Do not settle yet — waiting", "Wrapped up"]) {
+    for (const ask of ["No-cost plan approval", "No, approve the other option", "0.5% fee approval"]) {
+      const body = "---\n| " + title + " | | |\n|---|---|---|\n| Needs you | " + ask + " | |";
+      assert.deepEqual(parseNeedsFooter(body).topics, [ask]);
+      assert.deepEqual(parseReplyFooter(body).needsItems, [ask]);
+    }
+  }
+});
+
 test("an uncertain header cannot clear a previous request", () => {
   for (const title of ["Safe to settle once approved", "Safe to settle?", "Wrapped up — if confirmed"]) {
     assert.equal(parseNeedsFooter("---\nStatus: " + title).kind, "none", title);
