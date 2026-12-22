@@ -19,6 +19,7 @@ import {
 import { scanDatabase } from "../needs-sql-worker.mjs";
 import { createNeeds } from "../needs.mjs";
 import { build10hBuckets, audit10h, run49MutationControls } from "./needs-10h.mjs";
+import { withToken, writeToken } from "./helpers/token.mjs";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 
@@ -369,7 +370,7 @@ test("End-to-end SQLite worker + createNeeds persistence survives event pruning 
     svc2.dispose();
     svc2 = null;
 
-    // Also test GET /needs via server.mjs (refuses without Origin, answers cleanly with T3 Origin)
+    // Also test GET /needs via server.mjs (refuses without the token, answers cleanly with it)
     const dir = path.join(tmp, "srv");
     fs.mkdirSync(path.join(dir, "public"), { recursive: true });
     for (const f of ["server.mjs", "lib.mjs", "history.mjs", "burn.mjs", "burn-core.mjs", "burn-sql-worker.mjs", "needs.mjs", "needs-core.mjs", "needs-sql-worker.mjs", "settle.mjs", "settle-core.mjs", "settle-sql-worker.mjs", "fonts.json", "payload.mjs", "private-file.mjs"]) {
@@ -377,6 +378,7 @@ test("End-to-end SQLite worker + createNeeds persistence survives event pruning 
     }
     fs.writeFileSync(path.join(dir, "public/extras.js"), "void 0;");
     fs.writeFileSync(path.join(dir, "public/extras.css"), "html{}");
+    writeToken(dir);
     const port = 19000 + Math.floor(Math.random() * 1500);
     const child = spawn(process.execPath, [path.join(dir, "server.mjs")], {
       env: { ...process.env, T3X_PORT: String(port), T3X_STATEV2: dbPath, T3X_NEEDS_STATE: persistFile, T3X_HOME: tmp },
@@ -387,8 +389,8 @@ test("End-to-end SQLite worker + createNeeds persistence survives event pruning 
         child.stdout.on("data", (d) => String(d).includes("listening") && resolve());
         child.on("exit", (c) => reject(new Error(`server exited ${c}`)));
       });
-      const req = (hdrs = {}) => new Promise((resolve, reject) => {
-        const r = http.request({ host: "127.0.0.1", port, path: "/needs", headers: { Host: `127.0.0.1:${port}`, ...hdrs } }, (res) => {
+      const req = (route) => new Promise((resolve, reject) => {
+        const r = http.request({ host: "127.0.0.1", port, path: route, headers: { Host: `127.0.0.1:${port}`, Origin: "t3code://app" } }, (res) => {
           let body = "";
           res.on("data", (d) => (body += d));
           res.on("end", () => resolve({ status: res.statusCode, body }));
@@ -396,9 +398,8 @@ test("End-to-end SQLite worker + createNeeds persistence survives event pruning 
         r.on("error", reject);
         r.end();
       });
-      const noOrigin = await req({});
-      assert.equal(noOrigin.status, 403);
-      const okRes = await req({ Origin: "t3code://app" });
+      assert.equal((await req("/needs")).status, 403);
+      const okRes = await req(withToken("/needs"));
       assert.equal(okRes.status, 200);
       const j = JSON.parse(okRes.body);
       assert.equal(j.ok, true);

@@ -44,6 +44,24 @@ test("a private key with no loader-key.json gets its public key derived", () => 
   assert.equal(mode(path.join(dir, "loader-key.json")), 0o600);
 });
 
+test("the token is 128-bit, stays the same on later installs, and is added to a loader-key.json from before it", () => {
+  const dir = pairDir("token");
+  const file = path.join(dir, "loader-key.json");
+  const saved = () => JSON.parse(fs.readFileSync(file, "utf8"));
+  const { token, spki } = ensureKey(dir);
+  assert.match(token, /^[0-9a-f]{32}$/);
+  assert.deepEqual(saved(), { spki, token });
+  assert.equal(ensureKey(dir).token, token);
+  for (const old of [{ spki }, { spki, token: "short" }, { spki, token: 7 }]) {
+    fs.writeFileSync(file, JSON.stringify(old), { mode: 0o600 });
+    const next = ensureKey(dir).token;
+    assert.match(next, /^[0-9a-f]{32}$/);
+    assert.notEqual(next, token);
+    assert.deepEqual(saved(), { spki, token: next });
+    assert.equal(mode(file), 0o600);
+  }
+});
+
 test("a public key without its private key is refused and not replaced", () => {
   const dir = pairDir("public-only");
   const { spki } = ensureKey(dir);

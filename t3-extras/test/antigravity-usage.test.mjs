@@ -8,6 +8,7 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { antigravityView, antigravityLabsFromView } from "../lib.mjs";
+import { withToken, writeToken } from "./helpers/token.mjs";
 
 const SRC = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const extrasSource = fs.readFileSync(path.join(SRC, "public/extras.js"), "utf8");
@@ -127,7 +128,7 @@ process.on("exit", () => fs.rmSync(tmp, { recursive: true, force: true }));
 
 function get(p, headers = {}) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: "127.0.0.1", port, path: p, method: "GET", headers: { Host: `127.0.0.1:${port}`, ...headers } }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port, path: withToken(p), method: "GET", headers: { Host: `127.0.0.1:${port}`, ...headers } }, (res) => {
       let body = "";
       res.on("data", (d) => (body += d));
       res.on("end", () => resolve({ status: res.statusCode, body }));
@@ -146,6 +147,7 @@ before(async () => {
   }
   fs.writeFileSync(path.join(dir, "public/extras.js"), "void 0;");
   fs.writeFileSync(path.join(dir, "public/extras.css"), "html{}");
+  writeToken(dir);
   fs.mkdirSync(path.join(tmp, "home"));
   const fakeAg = path.join(tmp, "antigravity-usage");
   const counter = path.join(tmp, "ag-runs");

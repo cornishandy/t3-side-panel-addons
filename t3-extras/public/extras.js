@@ -18,6 +18,10 @@
   "use strict";
   const W = window;
   const BASE = "http://127.0.0.1:8793/";
+  // This install's token, left by the keeper's loader for this script alone. The service answers nothing without it.
+  const KEY = W.t3xKey;
+  delete W.t3xKey;
+  const api = (path) => BASE + path + (KEY ? `${path.includes("?") ? "&" : "?"}k=${KEY}` : "");
   const MIN = 60e3;
   const HOUR = 3600e3;
   const DAY = 86400e3;
@@ -4548,7 +4552,7 @@
     requests.add(ctrl);
     const kill = setTimeout(() => ctrl.abort(), fresh ? 20e3 : 10e3);
     const current = () => !disposed && token === routeToken;
-    const p = fetch(`${BASE}state?thread=${encodeURIComponent(thread)}&env=${encodeURIComponent(env)}${fresh ? "&fresh=1" : ""}`, { cache: "no-store", signal: ctrl.signal })
+    const p = fetch(api(`state?thread=${encodeURIComponent(thread)}&env=${encodeURIComponent(env)}${fresh ? "&fresh=1" : ""}`), { cache: "no-store", signal: ctrl.signal })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`state ${r.status}`))))
       .then((st) => {
         if (!current()) return; // a response for the previous thread, or for a torn-down copy
@@ -4919,7 +4923,7 @@
     const since = Date.now() - HIST.keepMs;
     const ctrl = new AbortController();
     requests.add(ctrl);
-    const srv = fetch(`${BASE}history?since=${since}`, { cache: "no-store", signal: ctrl.signal })
+    const srv = fetch(api(`history?since=${since}`), { cache: "no-store", signal: ctrl.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => (Array.isArray(j?.samples) ? j.samples.slice(-HIST.maxPerSeries * 8) : []))
       .catch(() => [])
@@ -7632,7 +7636,7 @@
     const ctrl = new AbortController();
     requests.add(ctrl);
     const kill = setTimeout(() => ctrl.abort(), 15e3);
-    const req = fetch(`${BASE}grouping`, { cache: "no-store", signal: ctrl.signal })
+    const req = fetch(api("grouping"), { cache: "no-store", signal: ctrl.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then(guarded("gaps", (j) => {
         if (disposed) return;
@@ -7930,7 +7934,7 @@
     const ctrl = new AbortController();
     requests.add(ctrl);
     const kill = setTimeout(() => ctrl.abort(), 10e3);
-    burnInflight = fetch(`${BASE}burn`, { cache: "no-store", signal: ctrl.signal })
+    burnInflight = fetch(api("burn"), { cache: "no-store", signal: ctrl.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then(guarded("burn", (j) => {
         if (disposed) return;
@@ -8048,7 +8052,7 @@
     const ctrl = new AbortController();
     requests.add(ctrl);
     const kill = setTimeout(() => ctrl.abort(), 10e3);
-    needsInflight = fetch(`${BASE}needs`, { cache: "no-store", signal: ctrl.signal })
+    needsInflight = fetch(api("needs"), { cache: "no-store", signal: ctrl.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then(guarded("needs", (j) => {
         if (disposed) return;
@@ -8895,7 +8899,7 @@
     requests.add(ctrl);
     const kill = setTimeout(() => ctrl.abort(), 10e3);
     const qs = fresh ? "?fresh=1" : "";
-    threadTimesInflight = fetch(`${BASE}thread-times${qs}`, { cache: "no-store", signal: ctrl.signal })
+    threadTimesInflight = fetch(api(`thread-times${qs}`), { cache: "no-store", signal: ctrl.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then(guarded("thread-times", (j) => {
         if (disposed) return;
@@ -9393,7 +9397,7 @@
     if (viewClosed || !lastViewReport) return;
     viewClosed = true;
     const q = new URLSearchParams({tab:readingTab, closed:"1"});
-    fetch(`${BASE}settle?${q}`, {cache:"no-store",keepalive:true}).catch(() => {});
+    fetch(api(`settle?${q}`), {cache:"no-store",keepalive:true}).catch(() => {});
   }
 
   function fetchSettle(fresh = false) {
@@ -9414,7 +9418,7 @@
     const ctrl = new AbortController();
     requests.add(ctrl);
     const kill = setTimeout(() => ctrl.abort(), 10e3);
-    settleInflight = fetch(`${BASE}settle?${q}`, { cache: "no-store", signal: ctrl.signal })
+    settleInflight = fetch(api(`settle?${q}`), { cache: "no-store", signal: ctrl.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then(guarded("settle", (j) => {
         if (disposed || revision !== readingRevision) return;
@@ -9831,7 +9835,7 @@
       qs.set("action",action);
       if (replyId) qs.set("reply", replyId);
       if (action === "done") qs.set("expectedAt", String(prev?.holdAt || 0));
-      request.post = fetch(`${BASE}read-hold?${qs}`, { cache: "no-store", keepalive: true });
+      request.post = fetch(api(`read-hold?${qs}`), { cache: "no-store", keepalive: true });
       const r = await request.post;
       const body = await r.json();
       result = r.ok ? body : { error: body?.error };
@@ -10825,7 +10829,7 @@
   const rowCard = { timer: 0, el: null, pending: null, btn: null, tip: null }; // the ✦ "Your fonts" row's About card (S3′); btn's tooltip while held back (11C)
   function loadCatalog() {
     if (catalog) return Promise.resolve(catalog);
-    catalogP ??= fetch(`${BASE}font-catalog`, { cache: "no-store" })
+    catalogP ??= fetch(api("font-catalog"), { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((c) => {
         const upgraded = catalogLoadedOnce;
@@ -10853,7 +10857,7 @@
     if (!aboutP && performance.now() - aboutFailedAt < 60_000) return Promise.resolve(null);
     if (!aboutP) aboutStatus = "loading";
     aboutP ??= loadCatalog()
-      .then((cat) => (cat ? fetch(`${BASE}font-about`, { cache: "no-store" }) : Promise.reject(new Error("no catalog"))))
+      .then((cat) => (cat ? fetch(api("font-about"), { cache: "no-store" }) : Promise.reject(new Error("no catalog"))))
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((a) => {
         const v = Number.isInteger(a?.listVersion) ? a.listVersion : null;
@@ -10900,7 +10904,7 @@
   async function fontSource(f) {
     if (f.source === "google" && f.file) {
       if (!fontBuffers.has(f.file)) {
-        fontBuffers.set(f.file, fetch(`${BASE}fonts/${encodeURIComponent(f.file)}`, { cache: "force-cache" })
+        fontBuffers.set(f.file, fetch(api(`fonts/${encodeURIComponent(f.file)}`), { cache: "force-cache" })
           .then((x) => x.ok ? x.arrayBuffer() : Promise.reject(new Error(String(x.status))))
           .catch((e) => { fontBuffers.delete(f.file); throw e; }));
       }
@@ -13946,13 +13950,13 @@
     p.set("owned", String(D.querySelectorAll(`[${OWN}]`).length));
     p.set("errors", String(errors.length));
     p.set("paused", String(paused));
-    fetch(`${BASE}diag?${p}`, { cache: "no-store" }).catch(() => {});
+    fetch(api(`diag?${p}`), { cache: "no-store" }).catch(() => {});
   };
   if (safeGet("t3x:diag") === "1") {
     later(8000, report);
     every(5 * 60e3, report);
   } else {
-    fetch(`${BASE}version`, { cache: "no-store" })
+    fetch(api("version"), { cache: "no-store" })
       .then((r) => (r.ok ? r.text() : null))
       .then((v) => {
         if (disposed || !v || safeGet("t3x:reported-version") === v) return;

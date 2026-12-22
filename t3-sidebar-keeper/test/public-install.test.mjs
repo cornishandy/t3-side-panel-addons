@@ -1,7 +1,6 @@
-// Fresh defaults, interrupted retries, and node-path. The real home and launchd are not used.
+// First installs, updates and node-path. The real home and launchd are not used.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,22 +11,7 @@ const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-keeper-public-"));
 process.on("exit", () => fs.rmSync(scratch, { recursive: true, force: true }));
 
-function prebuilt(root) {
-  const app = path.join(root, "prebuilt.app");
-  fs.mkdirSync(path.join(app, "Contents/MacOS"), { recursive: true });
-  fs.mkdirSync(path.join(app, "Contents/Resources"), { recursive: true });
-  fs.copyFileSync(path.join(src, "reminders-helper/Info.plist"), path.join(app, "Contents/Info.plist"));
-  const token = crypto.createHash("sha256")
-    .update(fs.readFileSync(path.join(src, "reminders-helper/main.swift")))
-    .update(fs.readFileSync(path.join(src, "reminders.mjs")))
-    .digest("hex");
-  fs.writeFileSync(path.join(app, "Contents/Resources/native-generation"), `${token}\n`);
-  fs.writeFileSync(path.join(app, "Contents/MacOS/T3 Restart Reminders"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  return app;
-}
-
 function install(root, nodePath, extraEnv = {}) {
-  const app = prebuilt(root);
   return spawnSync("/bin/bash", [path.join(src, "install.sh")], {
     encoding: "utf8",
     timeout: 60000,
@@ -36,8 +20,6 @@ function install(root, nodePath, extraEnv = {}) {
       HOME: root,
       T3_KEEPER_INSTALL_ROOT: root,
       T3_KEEPER_STAGE_PARENT: root,
-      T3_REMINDERS_SKIP_BUILD: "1",
-      T3_REMINDERS_PREBUILT_APP: app,
       T3X_NODE: nodePath,
       ...extraEnv,
     },
@@ -48,7 +30,7 @@ const homeOf = (root) => path.join(root, ".local/share/t3-sidebar-keeper");
 const read = (file) => fs.readFileSync(file, "utf8");
 const mode = (file) => fs.lstatSync(file).mode & 0o777;
 
-test("a fresh install writes the personal defaults, then drops the marker", () => {
+test("a fresh install records its node and switches nothing off", () => {
   const root = fs.mkdtempSync(path.join(scratch, "fresh-"));
   const nodePath = path.join(root, ".nvm", "node");
   fs.mkdirSync(path.dirname(nodePath), { recursive: true });
@@ -59,9 +41,7 @@ test("a fresh install writes the personal defaults, then drops the marker", () =
   assert.match(result.stdout, new RegExp(nodePath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   const home = homeOf(root);
   assert.equal(mode(home), 0o700);
-  assert.equal(read(path.join(home, "disabled.json")), "{\"disabled\":[\"rule\",\"fit\",\"titleGuide\"]}\n");
-  assert.equal(read(path.join(home, "restart-reminders-disabled.json")), "{\"disabled\":true}\n");
-  assert.equal(fs.existsSync(path.join(home, "defaults-pending")), false);
+  assert.deepEqual(fs.readdirSync(home).sort(), ["code.flock", "install-rollback", "install.flock", "keeper.log", "keeper.mjs", "node-path", "vendor"]);
   assert.equal(read(path.join(home, "node-path")), `${nodePath}\n`);
   assert.equal(mode(path.join(home, "node-path")), 0o600);
   assert.notEqual(nodePath, fs.realpathSync(nodePath));
@@ -87,46 +67,6 @@ test("an upgrade keeps this job's check interval and both watch paths", () => {
   assert.equal(upgrade.status, 0, upgrade.stderr);
   assert.match(upgrade.stdout, /checks every 300 s/);
   assert.equal(read(file), before.replace("<integer>30</integer>", "<integer>300</integer>"));
-});
-
-test("an interrupted fresh install finishes defaults and does not replace a disabled.json", () => {
-  const root = fs.mkdtempSync(path.join(scratch, "retry-"));
-  const home = homeOf(root);
-  fs.mkdirSync(home, { recursive: true });
-  fs.writeFileSync(path.join(home, "defaults-pending"), "pending\n", { mode: 0o600 });
-  fs.writeFileSync(path.join(home, "disabled.json"), "{\"disabled\":[\"extras\"]}\n", { mode: 0o600 });
-  const result = install(root, process.execPath);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(read(path.join(home, "disabled.json")), "{\"disabled\":[\"extras\"]}\n");
-  assert.equal(read(path.join(home, "restart-reminders-disabled.json")), "{\"disabled\":true}\n");
-  assert.equal(fs.existsSync(path.join(home, "defaults-pending")), false);
-});
-
-test("a marker with both default files already written removes only the marker", () => {
-  const root = fs.mkdtempSync(path.join(scratch, "both-"));
-  const home = homeOf(root);
-  fs.mkdirSync(home, { recursive: true });
-  fs.writeFileSync(path.join(home, "defaults-pending"), "pending\n");
-  fs.writeFileSync(path.join(home, "disabled.json"), "custom-disabled\n");
-  fs.writeFileSync(path.join(home, "restart-reminders-disabled.json"), "custom-reminders\n");
-  const result = install(root, process.execPath);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(read(path.join(home, "disabled.json")), "custom-disabled\n");
-  assert.equal(read(path.join(home, "restart-reminders-disabled.json")), "custom-reminders\n");
-  assert.equal(fs.existsSync(path.join(home, "defaults-pending")), false);
-});
-
-test("an existing keeper with no disabled.json gets no fresh defaults", () => {
-  const root = fs.mkdtempSync(path.join(scratch, "owner-"));
-  const home = homeOf(root);
-  fs.mkdirSync(home, { recursive: true });
-  fs.writeFileSync(path.join(home, "keeper.mjs"), "existing keeper\n");
-  const result = install(root, process.execPath);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(fs.existsSync(path.join(home, "disabled.json")), false);
-  assert.equal(fs.existsSync(path.join(home, "restart-reminders-disabled.json")), false);
-  assert.equal(fs.existsSync(path.join(home, "defaults-pending")), false);
-  assert.equal(read(path.join(home, "node-path")), `${process.execPath}\n`);
 });
 
 // A second node, first on PATH, standing for an agent shell or a version manager.
@@ -185,18 +125,6 @@ test("a first install without T3X_NODE still takes the node first on PATH", () =
   assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(result.stderr, /Keeping the Node binary|missing or no longer suitable/);
   assert.equal(read(path.join(homeOf(root), "node-path")), `${other.node}\n`);
-});
-
-test("a marker alone still writes both default files", () => {
-  const root = fs.mkdtempSync(path.join(scratch, "marker-"));
-  const home = homeOf(root);
-  fs.mkdirSync(home, { recursive: true });
-  fs.writeFileSync(path.join(home, "defaults-pending"), "pending\n");
-  const result = install(root, process.execPath);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(read(path.join(home, "disabled.json")), "{\"disabled\":[\"rule\",\"fit\",\"titleGuide\"]}\n");
-  assert.equal(read(path.join(home, "restart-reminders-disabled.json")), "{\"disabled\":true}\n");
-  assert.equal(fs.existsSync(path.join(home, "defaults-pending")), false);
 });
 
 for (const stage of ["replace", "bootstrap"]) {

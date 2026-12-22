@@ -95,8 +95,6 @@ test('customizable title rows follow native wrapping across redraws and preferen
         #rows .text-start {font:14px/20px Arial; width:125px; max-width:125px}
         #rows .line {display:flex; min-width:0}
       }
-      /* The keeper in an already-open window can still have the old wrap rule. */
-      [data-thread-item] span.min-w-0.flex-1.text-start {white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
       </style>\`);
     window.paintRows = (wrap, position) => {
       const lines = [0,1,2].map(i => '<div class="line">' + (position === i ? 'TITLE' : 'Info') + '</div>').join('');

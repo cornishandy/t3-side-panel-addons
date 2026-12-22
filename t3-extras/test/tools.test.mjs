@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
+import { withToken, writeToken } from "./helpers/token.mjs";
 
 const SRC = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-tools-"));
@@ -27,6 +28,7 @@ function copyServer(dir) {
   }
   fs.writeFileSync(path.join(dir, "public/extras.js"), "void 0;\n");
   fs.writeFileSync(path.join(dir, "public/extras.css"), "html{}\n");
+  writeToken(dir);
 }
 
 function start(dir, port, env) {
@@ -55,7 +57,7 @@ function start(dir, port, env) {
 
 function get(port, pathname) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: "127.0.0.1", port, path: pathname, headers: { Host: `127.0.0.1:${port}`, Origin: "t3code://app" } }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port, path: withToken(pathname), headers: { Host: `127.0.0.1:${port}`, Origin: "t3code://app" } }, (res) => {
       const chunks = [];
       res.on("data", (chunk) => chunks.push(chunk));
       res.on("end", () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") }));

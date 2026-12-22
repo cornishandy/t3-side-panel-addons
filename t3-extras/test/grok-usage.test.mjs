@@ -8,6 +8,7 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { grokView, grokLabsFromView, antigravityView, antigravityLabsFromView } from "../lib.mjs";
+import { withToken, writeToken } from "./helpers/token.mjs";
 
 const SRC = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const extrasSource = fs.readFileSync(path.join(SRC, "public/extras.js"), "utf8");
@@ -293,6 +294,7 @@ exit "$(cat ${JSON.stringify(exitFile)})"
   if (hasGrok) mkHelper(files.grokBin, files.grokJson, files.grokExit, files.grokRuns);
 
   fs.writeFileSync(path.join(dir, "env-id"), `${ENV_ID}\n`);
+  writeToken(dir);
   const port = 18000 + Math.floor(Math.random() * 2000);
   const child = spawn(process.execPath, [path.join(dir, "server.mjs")], {
     env: {
@@ -311,7 +313,7 @@ exit "$(cat ${JSON.stringify(exitFile)})"
   });
 
   const get = (p, headers = {}) => new Promise((resolve, reject) => {
-    const req = http.request({ host: "127.0.0.1", port, path: p, method: "GET", headers: { Host: `127.0.0.1:${port}`, ...headers } }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port, path: withToken(p), method: "GET", headers: { Host: `127.0.0.1:${port}`, ...headers } }, (res) => {
       let body = "";
       res.on("data", (d) => (body += d));
       res.on("end", () => resolve({ status: res.statusCode, body }));

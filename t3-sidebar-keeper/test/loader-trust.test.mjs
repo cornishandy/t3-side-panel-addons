@@ -12,7 +12,8 @@ import { signedBytes } from "../../t3-extras/payload.mjs";
 const pair = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
 const spki = pair.publicKey.export({ type: "spki", format: "der" }).toString("base64");
 const other = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
-const boot = K.extrasBoot(spki);
+const TOKEN = "ab".repeat(16);
+const boot = K.extrasBoot({ spki, token: TOKEN });
 const inner = boot.slice(boot.indexOf(">") + 1, -"</script>".length);
 const FIXTURE = "globalThis.fixturePayloadExecuted=true";
 const CSS = "html{}";
@@ -33,7 +34,8 @@ async function listen(handler) {
 
 async function runLoader(files) {
   const { server, port } = await listen((req, res) => {
-    const body = files[req.url];
+    const body = files[req.url.replace(`?k=${TOKEN}`, "")];
+    if (!req.url.endsWith(`?k=${TOKEN}`)) throw new Error("a request without the token");
     if (body === undefined) {
       res.writeHead(404);
       res.end("missing");

@@ -1,7 +1,9 @@
 /**
- * Create the add-ons signing key (installer only) and sign the bytes the loader checks.
+ * Create the add-ons signing key and the page token (installer only), and sign the bytes the loader checks.
  * The private key never goes to the running service. A bad or borrowed key is refused;
  * this script does not delete one and make another.
+ * loader-key.json holds what the keeper puts in T3's page: the public key, and the token the service
+ * asks for on every request.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -54,21 +56,27 @@ function writeAtomic(dest, data) {
 function readPublic(file) {
   const st = lstat(file);
   if (!st || st.isSymbolicLink() || !st.isFile()) fail(`${path.basename(file)} is missing or not a regular file`);
-  const raw = fs.readFileSync(file, "utf8");
-  let spki;
+  let saved;
   try {
-    spki = JSON.parse(raw).spki;
+    saved = JSON.parse(fs.readFileSync(file, "utf8"));
   } catch {
     fail("loader-key.json is not the public key");
   }
-  if (typeof spki !== "string" || !/^[A-Za-z0-9+/]+=*$/.test(spki)) fail("loader-key.json is not SPKI base64");
-  return spki;
+  if (typeof saved?.spki !== "string" || !/^[A-Za-z0-9+/]+=*$/.test(saved.spki)) fail("loader-key.json is not SPKI base64");
+  return saved;
+}
+
+/** Write loader-key.json with this public key and a fresh 128-bit token. */
+function writePublic(file, spki) {
+  const token = crypto.randomBytes(16).toString("hex");
+  writeAtomic(file, `${JSON.stringify({ spki, token })}\n`);
+  return token;
 }
 
 /**
- * Return { spki, privateKey } for `dir`, creating the pair only when both files are absent.
- * A private key with no loader-key.json gets its public key derived. Anything else inconsistent
- * is refused.
+ * Return { spki, token, privateKey } for `dir`, creating the pair only when both files are absent.
+ * A private key with no loader-key.json gets its public key derived, and a loader-key.json from before
+ * the token gets one. Anything else inconsistent is refused.
  */
 export function ensureKey(dir) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -88,8 +96,7 @@ export function ensureKey(dir) {
     const pem = privateKey.export({ type: "pkcs8", format: "pem" });
     const spki = publicKey.export({ type: "spki", format: "der" }).toString("base64");
     writeAtomic(keyPath, pem);
-    writeAtomic(pubPath, `${JSON.stringify({ spki })}\n`);
-    return { spki, privateKey };
+    return { spki, token: writePublic(pubPath, spki), privateKey };
   }
 
   const pem = fs.readFileSync(keyPath, "utf8");
@@ -100,13 +107,10 @@ export function ensureKey(dir) {
     fail("signing key could not be read; refusing to replace it");
   }
   const derived = crypto.createPublicKey(privateKey).export({ type: "spki", format: "der" }).toString("base64");
-  if (!pubStat) {
-    writeAtomic(pubPath, `${JSON.stringify({ spki: derived })}\n`);
-    return { spki: derived, privateKey };
-  }
-  const spki = readPublic(pubPath);
+  if (!pubStat) return { spki: derived, token: writePublic(pubPath, derived), privateKey };
+  const { spki, token } = readPublic(pubPath);
   if (spki !== derived) fail("signing key and loader-key.json do not match; refusing to replace either");
-  return { spki, privateKey };
+  return { spki, token: /^[0-9a-f]{32}$/.test(token) ? token : writePublic(pubPath, spki), privateKey };
 }
 
 export function signPayload(privateKey, version, css, js) {

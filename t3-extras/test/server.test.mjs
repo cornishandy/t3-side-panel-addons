@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import {
   guard, usageView, labsFromView, chainView, normId, diagEntry, sanitizeHubRoster, claudeInstancesFromSettings,
 } from "../lib.mjs";
+import { TOKEN, withToken, writeToken } from "./helpers/token.mjs";
 
 const SRC = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-test-"));
@@ -23,20 +24,28 @@ process.on("exit", () => fs.rmSync(tmp, { recursive: true, force: true }));
 
 // ---------- pure helpers ----------
 
+const ask = (headers, ...keys) => guard({ host: "127.0.0.1:8793", ...headers }, ...(keys.length ? keys : [TOKEN, TOKEN]));
+
 test("host guard accepts loopback names on the service port only", () => {
-  assert.equal(guard({ host: "127.0.0.1:8793" }).hostOk, true);
-  assert.equal(guard({ host: "localhost:8793" }).hostOk, true);
+  assert.equal(ask({}).hostOk, true);
+  assert.equal(ask({ host: "localhost:8793" }).hostOk, true);
   for (const host of ["evil.example:8793", "127.0.0.1", "127.0.0.1:80", "my-mac.your-tailnet.ts.net:8793", "", undefined]) {
-    assert.equal(guard({ host }).hostOk, false, String(host));
+    assert.equal(ask({ host }).hostOk, false, String(host));
   }
 });
 
-test("CORS echoes only T3's own origins, nothing broader", () => {
-  assert.equal(guard({ host: "127.0.0.1:8793", origin: "t3code://app" }).allowOrigin, "t3code://app");
-  assert.equal(guard({ host: "127.0.0.1:8793", origin: "t3code-dev://app" }).allowOrigin, "t3code-dev://app");
-  for (const origin of ["null", "http://127.0.0.1:3773", "https://evil.example", "t3code://app.evil", "t3code://APP"]) {
-    assert.equal(guard({ host: "127.0.0.1:8793", origin }).allowOrigin, null, origin);
+test("the token is required, and no other page's Origin is accepted even with it", () => {
+  assert.equal(ask({}).allowOrigin, "t3code://app", "T3's desktop app strips its own Origin");
+  assert.equal(ask({ origin: "t3code://app" }).allowOrigin, "t3code://app");
+  assert.equal(ask({ origin: "t3code-dev://app" }).allowOrigin, "t3code-dev://app");
+  for (const origin of ["", "null", "http://127.0.0.1:3773", "https://evil.example", "t3code://app.evil", "t3code://APP"]) {
+    assert.equal(ask({ origin }).allowOrigin, null, origin);
   }
+  for (const key of [null, undefined, "", TOKEN.slice(1), TOKEN.toUpperCase(), `${TOKEN}0`, `${TOKEN.slice(0, 31)}g`, `${TOKEN.slice(0, 31)}é`]) {
+    assert.equal(ask({ origin: "t3code://app" }, key, TOKEN).allowOrigin, null, String(key));
+  }
+  // A service without a token answers nobody, whatever they send.
+  for (const token of [null, undefined, "", "null", "short"]) for (const key of [null, "", "null", "undefined", "short"]) assert.equal(ask({}, key, token).allowOrigin, null);
 });
 
 test("thread ids match with or without the mcp: prefix (read side only)", () => {
@@ -296,6 +305,8 @@ let listenAddress;
 let nextPort = 18000 + Math.floor(Math.random() * 2000);
 before(async () => {
   const dir = install;
+  fs.mkdirSync(dir, { recursive: true });
+  writeToken(dir);
   fs.mkdirSync(path.join(dir, "public"), { recursive: true });
   fs.mkdirSync(path.join(dir, "fonts"));
   for (const f of ["server.mjs", "lib.mjs", "history.mjs", "burn.mjs", "burn-core.mjs", "burn-sql-worker.mjs", "fonts.json", "payload.mjs", "private-file.mjs"]) fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
@@ -353,7 +364,8 @@ async function startServer(env = {}) {
   return { child, port, listenAddress };
 }
 
-function get(p, headers = {}, method = "GET", requestPort = port) {
+const get = (p, ...rest) => bare(withToken(p), ...rest);
+function bare(p, headers = {}, method = "GET", requestPort = port) {
   return new Promise((resolve, reject) => {
     const req = http.request({ host: "127.0.0.1", port: requestPort, path: p, method, headers: { Host: `127.0.0.1:${requestPort}`, ...headers } }, (res) => {
       let body = "";
@@ -370,15 +382,25 @@ test("the service listens on 127.0.0.1 only", async () => {
   assert.equal((await get("/version", { Origin: "t3code://app" })).status, 200);
 });
 
-test("every endpoint refuses a request without T3's Origin", async () => {
-  for (const p of ["/state?thread=c0ffee00-0000-4000-8000-000000000002", "/extras.js", "/extras.css", "/extras.sig", "/version", "/fonts/kalam-latin-400.woff2", "/diag?cards=1"]) {
-    const r = await get(p, { "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate" });
-    assert.equal(r.status, 403, p);
-    assert.doesNotMatch(r.body, /Wrap side-panel|HANDOFF/, p);
+test("every endpoint refuses a request without the token, with or without T3's Origin", async () => {
+  for (const p of ["/state?thread=c0ffee00-0000-4000-8000-000000000002", "/extras.js", "/extras.css", "/extras.sig", "/version", "/fonts/kalam-latin-400.woff2", "/diag?cards=1", "/font-catalog", "/font-about", "/read-hold?action=done"]) {
+    for (const headers of [{}, { Origin: "t3code://app" }, { "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate" }]) {
+      const r = await bare(p, headers);
+      assert.equal(r.status, 403, p);
+      assert.equal(r.headers["access-control-allow-origin"], undefined);
+      assert.doesNotMatch(r.body, /Wrap side-panel|HANDOFF/, p);
+    }
   }
+  assert.equal((await bare(`/version?k=${"f".repeat(32)}`)).status, 403);
 });
 
-test("wrong Host is refused (DNS rebinding), and so is a foreign Origin", async () => {
+test("T3's desktop app sends no Origin: the token alone is enough, and the answer names T3's page", async () => {
+  const r = await get("/version");
+  assert.equal(r.status, 200);
+  assert.equal(r.headers["access-control-allow-origin"], "t3code://app");
+});
+
+test("wrong Host is refused (DNS rebinding), and so is a foreign Origin with the right token", async () => {
   // The test server runs on a spare port, so the allowed Host is that port; the real one is 8793.
   assert.equal((await get("/version", { Host: `evil.example:${port}` })).status, 421);
   assert.equal((await get("/extras.js", { Origin: "https://evil.example" })).status, 403);
@@ -423,12 +445,12 @@ test("lab-usage runs single-flight with a 30 s floor, and only with --json --rea
   await Promise.all([1, 2, 3, 4].map(() => get("/state?fresh=1", { Origin: "t3code://app" })));
   assert.equal(runs(), before, "a fresh read within 30 s must reuse the snapshot");
   // A request without T3's origin is refused before it can ask for a fresh read.
-  assert.equal((await get("/state?fresh=1")).status, 403);
+  assert.equal((await bare("/state?fresh=1", { Origin: "t3code://app" })).status, 403);
   assert.equal(runs(), before);
 });
 
 test("/state logs fresh readings to the history; /history is bounded and only for T3", async () => {
-  assert.equal((await get("/history")).status, 403);
+  assert.equal((await bare("/history", { Origin: "t3code://app" })).status, 403);
   assert.equal((await get("/history", { Origin: "https://evil.example" })).status, 403);
   const h = JSON.parse((await get("/history", { Origin: "t3code://app" })).body);
   assert.ok(Array.isArray(h.samples));
@@ -441,7 +463,7 @@ test("/state logs fresh readings to the history; /history is bounded and only fo
 });
 
 test("/burn is only for T3's page, and answers with tiers and thresholds only", async () => {
-  assert.equal((await get("/burn")).status, 403);
+  assert.equal((await bare("/burn", { Origin: "t3code://app" })).status, 403);
   assert.equal((await get("/burn", { Origin: "https://evil.example" })).status, 403);
   assert.equal((await get("/burn", { Origin: "t3code://app" }, "POST")).status, 405);
   const r = await get("/burn", { Origin: "t3code://app" });
@@ -757,7 +779,6 @@ test("/state names the build T3 runs from the keeper's record, and nothing else 
 });
 
 test("/font-catalog lists the families without URLs or hashes", async () => {
-  assert.equal((await get("/font-catalog")).status, 403);
   const r = await get("/font-catalog", { Origin: "t3code://app" });
   const cat = JSON.parse(r.body);
   assert.equal(cat.families.length, 83);
@@ -766,7 +787,6 @@ test("/font-catalog lists the families without URLs or hashes", async () => {
 });
 
 test("/font-about sends the records' public fields at the list's version, never sources", async () => {
-  assert.equal((await get("/font-about")).status, 403);
   const r = await get("/font-about", { Origin: "t3code://app" });
   const about = JSON.parse(r.body);
   assert.equal(about.listVersion, 5);
@@ -778,11 +798,11 @@ test("/font-about sends the records' public fields at the list's version, never 
 });
 
 test("diag is refused unless it comes from T3, and stores no free text", async () => {
-  assert.equal((await get("/diag?cards=1")).status, 403);
   assert.equal((await get("/diag?cards=2&title=" + encodeURIComponent("SecretThreadTitle"), { Origin: "t3code://app" })).status, 204);
   const log = fs.readFileSync(path.join(tmp, "install", "diag.log"), "utf8");
   assert.match(log, /"cards":"2"/);
   assert.doesNotMatch(log, /Secret/);
+  assert.ok(!log.includes(TOKEN), "the token is never written down");
 });
 
 test("a failed refresh is unavailable, only a different reply is changed", async () => {
@@ -794,6 +814,7 @@ test("a failed refresh is unavailable, only a different reply is changed", async
   fs.cpSync(path.join(install,"public"), path.join(fixture,"public"), {recursive:true});
   for (const f of ["settle.mjs","settle-core.mjs","settle-sql-worker.mjs","fonts.json","font-about.json"])
     fs.copyFileSync(path.join(SRC,f), path.join(fixture,f));
+  writeToken(fixture);
   fs.writeFileSync(path.join(fixture,"needs.mjs"),"export const createNeeds = () => ({tick:async()=>({ok:false,error:'timeout'})});"); // Done never waits for it
   const local = await startServer({T3X_DIR:fixture,T3X_STATEV2:data});
   const request=async (reply,extra="") => {

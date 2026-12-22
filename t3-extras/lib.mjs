@@ -1,6 +1,7 @@
 /**
  * Pure helpers for the t3-extras service (no I/O), so the tests can run them directly.
  */
+import { timingSafeEqual } from "node:crypto";
 
 export const PORT = 8793;
 const hostsFor = (port) => new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
@@ -12,14 +13,18 @@ export const normId = (id) => String(id ?? "").trim().replace(/^mcp:/, "");
 
 export const shortId = (id) => normId(id).slice(0, 8);
 
-/** Request guard: loopback Host only (DNS-rebinding), and the CORS origin to echo, if any. */
-export function guard(headers, port = PORT) {
-  const host = String(headers.host ?? "").toLowerCase();
-  const origin = headers.origin;
+/**
+ * Request guard. Loopback Host only (DNS rebinding), this install's token, and no other page's Origin.
+ * T3's desktop app strips its own Origin (from Nightly 5138), so a request without one is fine; the
+ * token shows it came from the loader. allowOrigin is the CORS origin to answer with, or null to refuse.
+ */
+export function guard(headers, key, token, port = PORT) {
+  const origin = headers.origin ?? "t3code://app";
+  const [sent, ours] = [key, token].map((x) => Buffer.from(String(x ?? "")));
+  const known = /^[0-9a-f]{32}$/.test(ours) && sent.length === ours.length && timingSafeEqual(sent, ours);
   return {
-    hostOk: hostsFor(port).has(host),
-    allowOrigin: typeof origin === "string" && ALLOWED_ORIGINS.has(origin) ? origin : null,
-    hasOrigin: typeof origin === "string",
+    hostOk: hostsFor(port).has(String(headers.host ?? "").toLowerCase()),
+    allowOrigin: known && ALLOWED_ORIGINS.has(origin) ? origin : null,
   };
 }
 

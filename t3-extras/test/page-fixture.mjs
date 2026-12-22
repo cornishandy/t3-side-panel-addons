@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import {fileURLToPath} from 'node:url';
+import {withToken,writeToken} from './helpers/token.mjs';
 export const SRC=fileURLToPath(new URL('..',import.meta.url));
 export const BUILD='0.1.10-nightly.20261115.4736';
 // families: extra catalogue entries for one test (they share the fixture font file).
@@ -20,12 +21,12 @@ export async function fixture(t, page, {families=[]}={}) {
   const css=fs.readFileSync(path.join(SRC,'public/extras.css'),'utf8');
   fs.writeFileSync(path.join(dir,'public/extras.js'),js); fs.writeFileSync(path.join(dir,'public/extras.css'),css);
   const keeper=path.join(dir,'keeper.json');
-  fs.writeFileSync(keeper,JSON.stringify({build:BUILD}));
+  fs.writeFileSync(keeper,JSON.stringify({build:BUILD}));writeToken(dir);
   let handler;
   const server=http.createServer((req,res)=>{
     if(req.url==='/') {res.setHeader('Content-Type','text/html');return res.end(page?.({js,css})??'');}
-    // The fixture stands in for the t3code://app page's Origin header only.
-    req.headers.origin='t3code://app';
+    // The fixture stands in for T3's page: its Origin and its token.
+    req.headers.origin='t3code://app';req.url=withToken(req.url);
     handler(req,res);
   });
   await new Promise(r=>server.listen(0,'127.0.0.1',r));

@@ -3,6 +3,7 @@
  * t3-extras: a small read-only service for T3 Code (Nightly) add-ons.
  * Listens on 127.0.0.1:8793 only (never the tailnet). The keeper's inline loader in T3's
  * index.html fetches /extras.js and /extras.css from here.
+ * Every request carries this install's token (?k=), which only that page has.
  *
  *   GET /extras.js, /extras.css, /extras.sig
  *                                   the add-ons and the signature the loader checks
@@ -60,6 +61,10 @@ const FONT_ABOUT = (() => {
   let about = null;
   try { about = JSON.parse(fs.readFileSync(path.join(DIR, "font-about.json"), "utf8")); } catch {}
   return JSON.stringify(fontAboutProjection(about, FONTS));
+})();
+// This install's page token (sign.mjs makes it, the keeper puts it in T3's page). Without one, nothing is answered.
+const TOKEN = (() => {
+  try { return JSON.parse(fs.readFileSync(path.join(DIR, "loader-key.json"), "utf8")).token; } catch { return null; }
 })();
 const HISTORY_FILE = process.env.T3X_HISTORY || path.join(DIR, "usage-history.jsonl");
 const history = createHistory(HISTORY_FILE, { log });
@@ -758,13 +763,13 @@ function writeDiag(entry) {
 
 // ---------- http ----------
 
-// Each distinct Origin is logged once (the value only), so the allowlist can be checked.
+// Each distinct Origin is logged once per outcome (the value only, never the token), so the gate can be checked.
 const seenOrigins = new Set();
 function noteOrigin(origin, allowed) {
-  const key = typeof origin === "string" ? origin.slice(0, 80) : "(none)";
-  if (seenOrigins.has(key) || seenOrigins.size > 50) return;
-  seenOrigins.add(key);
-  log(`origin ${JSON.stringify(key)} ${allowed ? "allowed" : typeof origin === "string" ? "refused" : "no CORS header sent"}`);
+  const line = `origin ${JSON.stringify(typeof origin === "string" ? origin.slice(0, 80) : "(none)")} ${allowed ? "allowed" : "refused"}`;
+  if (seenOrigins.has(line) || seenOrigins.size > 50) return;
+  seenOrigins.add(line);
+  log(line);
 }
 
 function send(res, status, body, headers = {}) {
@@ -773,20 +778,19 @@ function send(res, status, body, headers = {}) {
 }
 
 export function handler(req, res) {
-  const g = guard(req.headers, LISTEN_PORT);
+  const url = new URL(req.url, `http://127.0.0.1:${LISTEN_PORT}`);
+  const g = guard(req.headers, url.searchParams.get("k"), TOKEN, LISTEN_PORT);
+  url.searchParams.delete("k"); // no route below sees it
   if (!g.hostOk) return send(res, 421, "wrong host");
-  const cors = g.allowOrigin
-    ? { "Access-Control-Allow-Origin": g.allowOrigin, "Access-Control-Allow-Private-Network": "true", Vary: "Origin" }
-    : { Vary: "Origin" };
   noteOrigin(req.headers.origin, g.allowOrigin);
-  // Every request must come from T3's own page (its loader's fetch() always sends Origin), so
-  // nothing here, /state above all, answers an Origin-less navigation or another app's page.
-  if (!g.allowOrigin) return send(res, 403, g.hasOrigin ? "origin not allowed" : "only for T3", cors);
+  // Every request must come from T3's own page, so nothing here, /state and /read-hold above all,
+  // answers another app's page or a plain navigation.
+  if (!g.allowOrigin) return send(res, 403, "only for T3", { Vary: "Origin" });
+  const cors = { "Access-Control-Allow-Origin": g.allowOrigin, "Access-Control-Allow-Private-Network": "true", Vary: "Origin" };
   if (req.method === "OPTIONS") {
     return send(res, 204, "", { ...cors, "Access-Control-Allow-Methods": "GET", "Access-Control-Max-Age": "600" });
   }
   if (req.method !== "GET") return send(res, 405, "read only", cors);
-  const url = new URL(req.url, `http://127.0.0.1:${LISTEN_PORT}`);
   const p = url.pathname;
   if (p === "/extras.js") return send(res, 200, currentFiles().js, { ...cors, "Content-Type": "text/javascript; charset=utf-8" });
   if (p === "/extras.css") return send(res, 200, currentFiles().css, { ...cors, "Content-Type": "text/css; charset=utf-8" });

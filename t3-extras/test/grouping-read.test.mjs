@@ -12,6 +12,7 @@ import vm from "node:vm";
 import { Worker } from "node:worker_threads";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createGrouping } from "../grouping.mjs";
+import { withToken, writeToken } from "./helpers/token.mjs";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 const NOW = Date.parse("2026-10-21T23:00:00.000Z");
@@ -402,7 +403,8 @@ function spawnServer(dir, port, extraEnv) {
   });
   return { child, ready, output };
 }
-function get(port, pathname, headers = {}, method = "GET") {
+const get = (port, pathname, ...rest) => bare(port, withToken(pathname), ...rest);
+function bare(port, pathname, headers = {}, method = "GET") {
   return new Promise((resolve, reject) => {
     const req = http.request({ host: "127.0.0.1", port, path: pathname, method, headers: { Host: `127.0.0.1:${port}`, ...headers } }, (res) => {
       const chunks = [];
@@ -419,6 +421,7 @@ function copyServer(dir, { grouping }) {
   for (const file of ["server.mjs", "lib.mjs", "history.mjs", "burn.mjs", "burn-core.mjs", "burn-sql-worker.mjs", "fonts.json", "payload.mjs", "private-file.mjs"]) {
     fs.copyFileSync(path.join(SRC, file), path.join(dir, file));
   }
+  writeToken(dir);
   if (grouping) {
     for (const file of ["grouping.mjs", "grouping-core.mjs", "grouping-sql-worker.mjs"]) fs.copyFileSync(path.join(SRC, file), path.join(dir, file));
     fs.copyFileSync(path.join(SRC, "public/grouping.js"), path.join(dir, "public/grouping.js"));
@@ -438,7 +441,7 @@ test("the service guards origin and serves the index without a caller-chosen fil
   const started = spawnServer(dir, port, {});
   await started.ready;
   try {
-    assert.equal((await get(port, "/grouping")).status, 403);
+    assert.equal((await bare(port, "/grouping", { Origin: "t3code://app" })).status, 403);
     assert.equal((await get(port, "/grouping", { Origin: "https://evil.example" })).status, 403);
     assert.equal((await get(port, "/grouping", { Host: `evil.example:${port}`, Origin: "t3code://app" })).status, 421);
     assert.equal((await get(port, "/grouping", { Origin: "t3code://app" }, "POST")).status, 405);

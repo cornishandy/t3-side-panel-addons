@@ -4,8 +4,9 @@
 #   (the service keeps its usage history there too: usage-history.jsonl, bounded)
 #   ~/Library/LaunchAgents/com.cornishandy.t3-extras.plist  (always on, 127.0.0.1:8793 only)
 # Fonts (78 Google fonts + 76 licences: two Bold cuts share their family's) are downloaded once from the pinned URLs in
-# fonts.json and must match their sha256. The installer also creates an ECDSA P-256 key
-# (signing-key.pem, loader-key.json) and signs public/extras.sig. The private key stays here.
+# fonts.json and must match their sha256. The installer also creates an ECDSA P-256 key and the page token
+# (signing-key.pem, loader-key.json) and signs public/extras.sig. The private key stays here; the keeper
+# puts the public key and the token in T3's page.
 # The loader inside T3 comes from the sidebar keeper (unit "extras"); install this first.
 # Usage: install.sh            install or update
 #        install.sh --uninstall
@@ -89,10 +90,6 @@ if ! "$NODE" "$SRC/node-probe.mjs"; then
   exit 1
 fi
 warn_version_manager "$NODE"
-if ! xcrun --find swiftc >/dev/null 2>&1 || ! xcrun --find clang >/dev/null 2>&1; then
-  echo "need Xcode Command Line Tools (swiftc and clang). Install them with: xcode-select --install" >&2
-  exit 1
-fi
 if [[ "$(uname -m)" != "arm64" ]]; then
   echo "Apple silicon (arm64) only" >&2
   exit 1
@@ -238,7 +235,11 @@ if /usr/sbin/lsof -nP -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1; then
 fi
 launchctl bootstrap "$DOMAIN" "$PLIST"
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  if curl -fsS --max-time 2 -H "Origin: t3code://app" "http://127.0.0.1:$PORT/version" >/dev/null 2>&1; then
+  # node reads the token itself, so it never appears on a command line
+  if "$NODE" -e '
+    const { token } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+    fetch(`http://127.0.0.1:${process.argv[2]}/version?k=${token}`, { signal: AbortSignal.timeout(2000) }).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1));
+  ' "$HOME_DIR/loader-key.json" "$PORT" 2>/dev/null; then
     echo "Loaded $LABEL on 127.0.0.1:$PORT (loopback only)."
     echo "App Management: grant it to this exact node binary (System Settings > Privacy & Security > App Management):"
     echo "  $NODE"
