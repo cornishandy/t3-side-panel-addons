@@ -15,18 +15,21 @@ What they can read or fake:
 - Burn tiers from `/burn`.
 - Handover chain data, including the handoff file path, when `~/.claude/bin/handover` exists and its state file is present.
 - Thread titles and project labels from `/grouping` (`title`, `projectId`, `projectLabel`). The page uses that route for sidebar gap times. The installer does not copy `grouping.js` into T3, but the route still answers.
+- Which threads need you, are being read or are held, from `/needs` and `/settle`, and the times of their last messages from `/thread-times`.
 
 A fake listener can send fake numbers, tiers and chain labels. It cannot put code into T3. The loader checks a signature first and inserts nothing when the check fails. The one exception is replay: a fake listener can serve an older pair of `extras.js` and `extras.css` that this install really signed. That older pair is still the author's code, not an attacker's.
 
-Host and Origin checks are browser defences only. They are not proof of which account connected. There is no peer-account check.
+The service answers only requests that carry this install's token (`?k=`, 128 random bits, compared in constant time). It also refuses other Host names and any other page's Origin, even with the token. T3's desktop app strips its own Origin header, so a request without one is accepted when the token is right. This keeps web pages in any browser on this Mac from reading the service or sending it a Done.
+
+The token is not a secret from other accounts on this Mac. It is stored in `loader-key.json` (mode 0600), but the keeper also writes it into T3's page inside `app.asar`, which every account can read. So these are browser defences only: they are not proof of which account connected, and there is no peer-account check. The token never goes on a command line or into a log.
 
 ## What the signature covers
 
-`t3-extras/install.sh` creates an ECDSA P-256 key once: `signing-key.pem` (private, mode 0600) and `loader-key.json` (the public key). It signs the UTF-8 bytes of `JSON.stringify(["t3x1", version, css, js])`. The signature is `public/extras.sig`. The private key is used only by the installer.
+`t3-extras/install.sh` creates an ECDSA P-256 key once: `signing-key.pem` (private, mode 0600) and `loader-key.json` (the public key, and the token above). It signs the UTF-8 bytes of `JSON.stringify(["t3x1", version, css, js])`. The signature is `public/extras.sig`. The private key is used only by the installer.
 
-The keeper's loader (`t3x-boot-2`) embeds that public key and verifies the same JSON with `crypto.subtle` (ECDSA P-256, SHA-256, IEEE-P1363) before it inserts the style and the script. A bad signature, a missing signature, another key, a swapped css/js field, or one changed byte inserts nothing.
+The keeper's loader embeds that public key and verifies the same JSON with `crypto.subtle` (ECDSA P-256, SHA-256, IEEE-P1363) before it inserts the style and the script. A bad signature, a missing signature, another key, a swapped css/js field, or one changed byte inserts nothing.
 
-If `loader-key.json` is missing but the private key is valid, the next install derives the public key. If the two files do not match, or the private key is a symlink, or it is not mode 0600 and owned by you, the installer refuses and does not write a new key. If the public key is missing at patch time, the keeper does not leave the old unsigned loader (`t3x-boot-1`) in place. That unit stays out and status says to install t3-extras first.
+If `loader-key.json` is missing but the private key is valid, the next install derives the public key. If the two files do not match, or the private key is a symlink, or it is not mode 0600 and owned by you, the installer refuses and does not write a new key. If the public key or the token is missing at patch time, the keeper takes its loader out, and status says to install t3-extras first.
 
 The signature is over `extras.js` and `extras.css` alone. If you later put `grouping.js` or `grouping.css` beside them, the service appends those bytes and the signature no longer matches, so the loader inserts nothing.
 
@@ -44,7 +47,7 @@ A missing transcript directory is no data, not an error.
 
 ## What it writes
 
-Under `~/.local/share/t3-extras` (mode 0700): `usage-history.jsonl`, `diag.log`, `server.log`, the signing key, and the installed code. `/diag` stores automatic first-load version reports locally, plus the opt-in debug counts. Under `~/.local/share/t3-sidebar-keeper` (mode 0700): `keeper.log`, `node-path`, backups, and the reminder helper's own files.
+Under `~/.local/share/t3-extras` (mode 0700): `usage-history.jsonl`, `diag.log`, `server.log`, `read-holds.json` and `settle-status.json` (thread IDs, states and times), `needs-state.json` (IDs and hashes), the signing key, and the installed code. `/diag` stores automatic first-load version reports locally, plus the opt-in debug counts. Under `~/.local/share/t3-sidebar-keeper` (mode 0700): `keeper.log`, `node-path`, `state.json`, T3's original files for the last three builds, and the last two copies of the keeper's own code.
 
 `diag.log`, `usage-history.jsonl` and `keeper.log`, including rotation and compaction, are opened with `O_NOFOLLOW` and set to mode 0600 through the opened file. A symlink is not followed. launchd itself opens `server.log` and `keeper.log` for each job's output; before starting the job, its installer replaces a symlink there with a regular file and sets it to 0600. Parent directories are the protection for the other files; this note does not claim every file in those directories is mode 0600.
 
@@ -62,7 +65,7 @@ The loader and the other keeper edits run inside T3's renderer and main process,
 
 App Management, granted to the Node binary the installer prints, lets that binary change other apps. Any script you run with that same binary can too. A version manager can replace the file at that path; the installers warn and still use the path they found, without resolving it.
 
-Apple silicon only. The reminder helper is built for arm64. The keeper installer compiles that helper every time and needs Xcode Command Line Tools (`swiftc` and `clang`); there is no skip. The add-ons installer checks for the same tools up front, so a missing toolchain shows before anything is installed.
+Apple silicon only.
 
 ## Uninstall
 
@@ -82,4 +85,4 @@ Report a vulnerability privately, through GitHub private vulnerability reporting
 
 Git history is kept as it is. A gitleaks scan of this directory and of the git history found no credentials. If a real credential were in the history, deleting the line would not be enough. It would have to be revoked.
 
-Keeper tests that read `/Applications/T3 Code (Nightly).app` or `~/.local/share/t3-sidebar-keeper/backups` are local-only. They clone with `cp -c` and do not write those files. The current keeper supports the shared `minWidth` constant in nightly `0.1.8-nightly.20261106.4247`; the root README under Known issues describes the width-patch limitation on older keeper/build combinations.
+Keeper tests that read `/Applications/T3 Code (Nightly).app` or `~/.local/share/t3-sidebar-keeper/backups` are local-only. They clone with `cp -c` and do not write those files.

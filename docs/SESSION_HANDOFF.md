@@ -2,6 +2,7 @@
 
 ## History
 
+- 22 Dec: keeper v26 keeps only the loader and first click; the service asks for a token; the break check and restart reminders are gone; `/settle` decides open threads (see DECISIONS, 22 Dec). Older entries below describe parts that no longer exist.
 - 25 Nov: a "Selected thread marker" warning on Nightly `5230` was a false alarm: Chrome snaps outline widths to device pixels, so the 2 px outline read back as 1.6 px. The check now compares in device pixels; the marker also covers 5230's new folder rows (see DECISIONS, 25 Nov).
 - 21 Nov: keeper v19 fixes five failing units on Nightly `0.1.12-nightly.20261121.5051`: `unitMinWidth` accepts the brace-terminated third clamp introduced in Nightly `4838`, `findTargets` discovers every server marker independently across `apps/server/dist/*.mjs` (handling the 3-way split into `ProviderEventLoggers-*.mjs`, `runtimeLayer-*.mjs`, and `server-*.mjs` since `5024` while keeping `geminiQuota` rewrites strictly runtime-only and failing closed on duplicates), `unitFit` patches all three title bundles atomically using AST `MAX_THREAD_TITLE_CHARS` handling, and `finishBinCli` + `FIT_TITLE_COMPACT` fit the sanitizer into the 34.8 KB comment-poor `ProviderEventLoggers` chunk with token-verified whitespace reclaim.
 - 20–21 Nov: keeper v18 adds `antigravityQuestions` (`t3-sidebar-keeper/test/antigravity-questions.test.mjs`, 11 tests) so Antigravity `ask_question` cards fold `qN` + `qN_other` into one Claude-style step (single-select, multi-select, free-form, attachments, numeric `q1..q10`, headers, option sublines) and yield cleanly once upstream `pingdotgg/t3code#37119` ships (see DECISIONS, 20–21 Nov). Survived Nightly `5009` → `5038` and live-verified on `5038`.
@@ -34,4 +35,4 @@
 
 ## Resume prompt
 
-> Continue work on the T3 side-panel add-ons in this repo. Read README.md, docs/DECISIONS.md and both part READMEs first. Re-read `t3-sidebar-keeper/keeper.mjs` from disk before editing it, add any new app.asar patch as a keeper unit matched by stable markers, run both test suites, re-run the relevant `install.sh`, and push.
+> Continue work on the T3 side-panel add-ons in this repo. Read README.md, docs/DECISIONS.md and both part READMEs first. Re-read `t3-sidebar-keeper/keeper.mjs` from disk before editing it, keep the keeper to patches T3 can't do without, matched by stable markers, run both test suites, re-run the relevant `install.sh`, and push.

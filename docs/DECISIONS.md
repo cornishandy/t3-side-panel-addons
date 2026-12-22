@@ -120,3 +120,14 @@ Andy: "make the claude ag bar miniscule or add option to show/hide it. or think 
 - **Never louder:** no amber, no text line, no taller row. Anyone who needs warnings can choose *Full row*.
 - **Header and composer only as a full row:** in the 14 px header glyph the line squashed Gemini's 5-hour tank. The composer never names a lab that has no row.
 - **Display only (`glanceLabs`):** Claude AG rides on Gemini's view as `under` and never joins Gemini's own limits, so the tightest-limit maths, the forecasts, the history and the popup are unchanged.
+
+## 2026-12-22 — A smaller keeper, one reload, and one status engine in charge
+
+Andy asked for a zero-cruft plan (21 Dec). Claude Opus 5.6 and Gemini 4 Neon reviewed and debated it, and Andy picked the limited version ("1a"): cut the background parts, fix one status bug, and leave the visible extras alone.
+
+- **Keeper v26:** only `extras` and `firstClick` are left. T3 now does the rest itself, or dropped the code those patches touched. Restart reminders and their Swift helper are gone. The keeper plans from T3's own bytes, so removed patches undo themselves.
+- **Token instead of an Origin exception:** T3 strips its own Origin header from Nightly 5138. The `extrasOrigin` patch put it back, but only after a second restart. The loader now carries a random token, so one Shift-Cmd-R after an update is enough. Proven on a separate copy of T3's desktop app.
+- **Break check retired:** its trial ended on 30 November. It had caught five real breaks, so those are now spotted by eye.
+- **Status:** `/settle` decides every open thread. An ask from the slower `/needs` counts only while the reply it came from is still the latest (so it was for 196 of the 198 asks on record; the other two had been answered). Done no longer waits for `/needs`.
+- **Look:** unchanged in 11 before/after views of T3's own page. The wrap for long draft and search titles moved from the keeper into `extras.css`. The narrowest sidebar is T3's 208 px again.
+- **Left alone:** fonts, burn tells, handover pill, switched-off options, the group bar and the styling of old reply footers.
