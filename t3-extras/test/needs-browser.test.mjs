@@ -78,7 +78,7 @@ test("Needs you pills render cleanly in headless Chrome across dark/light, 5230 
       return res.end(JSON.stringify({ ok: true, threads: { "thr-folder": { tier: "warm", rate: 12, minutes: 15, recent: false } } }));
     }
     if (p === "/version") { res.writeHead(200, { ...cors, "Content-Type": "text/plain" }); return res.end("testv1"); }
-    if (p === "/diag" || p === "/screen") { res.writeHead(204, cors); return res.end(); }
+    if (p === "/diag") { res.writeHead(204, cors); return res.end(); }
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     res.end(`<!doctype html><html class="dark"><head><meta charset="utf-8"><style>
       @layer utilities {
@@ -362,7 +362,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       return res.end(JSON.stringify({ ok: true, threads: { "thr-card": { tier: "hot", rate: 18, minutes: 20, recent: false } } }));
     }
     if (p === "/version") { res.writeHead(200, { ...cors, "Content-Type": "text/plain" }); return res.end("testv2"); }
-    if (p === "/diag" || p === "/screen") { res.writeHead(204, cors); return res.end(); }
+    if (p === "/diag") { res.writeHead(204, cors); return res.end(); }
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     res.end(`<!doctype html><html class="dark"><head><meta charset="utf-8"><style>
       @layer utilities {

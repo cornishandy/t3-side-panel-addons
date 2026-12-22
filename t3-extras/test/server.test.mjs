@@ -288,17 +288,6 @@ test("diag keeps only allowlisted keys with valid values: counts, flags, fixed w
   assert.deepEqual(diagEntry(new URLSearchParams("fh=false&fb=true&fm=true&fm=yes")), { fh: "false", fb: "true", fm: "true" });
 });
 
-test("diag keeps the break-check flags only as fixed words, flags, counts and status codes", () => {
-  const good = { bc: "nomain", bcRT: "false", bcDom: "true", bcRTn: "250", bcRTapp: "0", bcFocus: "true", bcPending: "false", bcStarted: "3", bcPairs: "1", bcCancelled: "2", bcStop: "other", bcRead: "4", bcAgree: "3", bcSent: "1", bcSend: "409" };
-  assert.deepEqual(diagEntry(new URLSearchParams(good)), good);
-  assert.deepEqual(diagEntry(new URLSearchParams("bc=ok&bcStop=none&bcSend=none")), { bc: "ok", bcStop: "none", bcSend: "none" });
-  assert.deepEqual(diagEntry(new URLSearchParams("bcSend=err")), { bcSend: "err" });
-  assert.deepEqual(diagEntry(new URLSearchParams({
-    bc: "main-CI7C-w-8.js", bcRT: "yes", bcDom: "1", bcRTn: "-1", bcRTapp: "t3code://app", bcStarted: "1.5", bcPairs: "1234567",
-    bcStop: "PRIVATE", bcSend: "20", bcMain: "main-CI7C-w-8.js", bcFocus: "1", bcPending: "maybe", bcCancelled: "x", bcRead: "-2", bcAgree: "3.0", bcSent: "1e3",
-  })), {});
-});
-
 // ---------- the running service ----------
 
 let child;
@@ -750,6 +739,21 @@ test("hub scoped history supplements missing direct models and preserves legacy 
   assert.deepEqual([opus.used, opus.resetsAt, opus.lengthSec], [22, reset * 1000, 604800]);
   assert.deepEqual([fable.used, fable.resetsAt], [40, null]);
   assert.equal(fable.ts - opus.ts, 13 * 60_000, "both readings retain their measurement timestamps");
+});
+
+test("/state names the build T3 runs from the keeper's record, and nothing else from it", async (t) => {
+  const file = path.join(tmp, "keeper-state.json");
+  const build = async (text) => {
+    fs.writeFileSync(file, text);
+    const server = await startServer({ T3X_KEEPER_STATE: file });
+    t.after(() => server.child.kill());
+    const body = (await get("/state", { Origin: "t3code://app" }, "GET", server.port)).body;
+    assert.doesNotMatch(body, /PRIVATE/);
+    return JSON.parse(body).t3Build;
+  };
+  const full = "0.1.18-nightly.20261222.6627";
+  assert.deepEqual(await build(JSON.stringify({ build: full, status: "PRIVATE" })), { full, label: "6627" });
+  assert.deepEqual(await Promise.all(["{broken", JSON.stringify({ build: "../PRIVATE" })].map(build)), [null, null]);
 });
 
 test("/font-catalog lists the families without URLs or hashes", async () => {

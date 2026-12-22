@@ -7,7 +7,7 @@ export const SRC=fileURLToPath(new URL('..',import.meta.url));
 export const BUILD='0.1.10-nightly.20261115.4736';
 // families: extra catalogue entries for one test (they share the fixture font file).
 export async function fixture(t, page, {families=[]}={}) {
-  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'t3x-break-'));
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'t3x-page-'));
   fs.mkdirSync(path.join(dir,'public')); fs.mkdirSync(path.join(dir,'home'));
   for(const name of ['fonts.json','font-about.json']) fs.copyFileSync(path.join(SRC,name),path.join(dir,name));
   const fonts=JSON.parse(fs.readFileSync(path.join(dir,'fonts.json'),'utf8'));
@@ -16,29 +16,23 @@ export async function fixture(t, page, {families=[]}={}) {
   fonts.files.push({file:'fixture.ttf'});writeFixtureFont();
   function writeFixtureFont() {fs.mkdirSync(path.join(dir,'fonts'));fs.writeFileSync(path.join(dir,'fonts/fixture.ttf'),fixtureFont());}
   fs.writeFileSync(path.join(dir,'fonts.json'),JSON.stringify(fonts));
-  const js=fs.readFileSync(path.join(SRC,'public/extras.js'),'utf8').replace('const BASE = "http://127.0.0.1:8793/";','const BASE = location.origin + "/";').replace('features, change, openPanel, ready:checkVersionReady', 'features, change, openPanel, fetchState, fetchBurn, ready:checkVersionReady');
+  const js=fs.readFileSync(path.join(SRC,'public/extras.js'),'utf8').replace('const BASE = "http://127.0.0.1:8793/";','const BASE = location.origin + "/";');
   const css=fs.readFileSync(path.join(SRC,'public/extras.css'),'utf8');
   fs.writeFileSync(path.join(dir,'public/extras.js'),js); fs.writeFileSync(path.join(dir,'public/extras.css'),css);
-  const keeper=path.join(dir,'keeper.json'), compat=path.join(dir,'compat.json'), screen=path.join(dir,'screen.json');
-  const write=(file,value)=>fs.writeFileSync(file,JSON.stringify(value));
-  write(keeper,{build:BUILD,mainJs:'main-fixture.js'});
-  write(compat,{trial:{startedAt:'2026-11-15T00:00:00.000Z',endsAt:'2026-11-30T04:59:00.000Z'},outcomes:[]});
-  const requests=[]; let handler;
+  const keeper=path.join(dir,'keeper.json');
+  fs.writeFileSync(keeper,JSON.stringify({build:BUILD}));
+  let handler;
   const server=http.createServer((req,res)=>{
-    requests.push(req.url);
     if(req.url==='/') {res.setHeader('Content-Type','text/html');return res.end(page?.({js,css})??'');}
-    if(req.url==='/assets/main-fixture.js') {res.setHeader('Content-Type','text/javascript');return res.end('window.mainFixtureLoaded=true;');}
     // The fixture stands in for the t3code://app page's Origin header only.
     req.headers.origin='t3code://app';
     handler(req,res);
   });
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
-  Object.assign(process.env,{T3X_DIR:dir,T3X_PORT:String(server.address().port),T3X_HOME:path.join(dir,'home'),T3X_STATEV2:path.join(dir,'none.sqlite'),T3X_LAB_USAGE:path.join(dir,'none'),T3X_HANDOVER_BIN:path.join(dir,'none'),T3X_HANDOVER_STATE:path.join(dir,'none'),T3X_ENV_ID_FILE:path.join(dir,'none'),T3X_KEEPER_STATE:keeper,T3X_KEEPER_COMPAT:compat,T3X_SCREEN_FILE:screen});
+  Object.assign(process.env,{T3X_DIR:dir,T3X_PORT:String(server.address().port),T3X_HOME:path.join(dir,'home'),T3X_STATEV2:path.join(dir,'none.sqlite'),T3X_LAB_USAGE:path.join(dir,'none'),T3X_HANDOVER_BIN:path.join(dir,'none'),T3X_HANDOVER_STATE:path.join(dir,'none'),T3X_ENV_ID_FILE:path.join(dir,'none'),T3X_KEEPER_STATE:keeper});
   ({handler}=await import(`../server.mjs?fixture=${encodeURIComponent(dir)}`));
   t.after(async()=>{server.closeAllConnections();await new Promise(r=>server.close(r));fs.rmSync(dir,{recursive:true,force:true});});
-  const base=`http://127.0.0.1:${server.address().port}`;
-  const get=async(p,method='GET')=>fetch(base+p,{method});
-  return {dir,base,get,keeper,compat,screen,write,requests,js,css};
+  return {base:`http://127.0.0.1:${server.address().port}`,js};
 }
 // A minimal generated TrueType face, used only to exercise the downloaded-font path.
 // No installed fonts, network font downloads or third-party fixture are needed.

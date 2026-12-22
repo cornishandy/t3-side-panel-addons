@@ -213,7 +213,7 @@ const FIT_PAGE = PAGE(true).replace("threads", `
   const full = () => title.scrollWidth <= title.clientWidth && title.scrollHeight <= title.clientHeight &&
     title.getBoundingClientRect().bottom <= title.closest("[data-sidebar-row]").getBoundingClientRect().bottom;
   localStorage.setItem("t3x:settings:v1", JSON.stringify({fitSections:false,compactThreads:false,foldOlder:false}));
-  window.__T3X_CHECK_TEST__ = {};
+  window.__T3X_PICK_TEST__ = {};
 </script><script src="/extras.js"></script></body>`);
 
 test("double-click fits scrolled titles, wraps at the limit and restores the minimum", { timeout: 60_000 }, async () => {
@@ -232,10 +232,10 @@ test("double-click fits scrolled titles, wraps at the limit and restores the min
     assert.equal(await ev(`wrapper.style.width="880px"; doubleClick()`), 306, "still fit when widening is blocked");
     assert.equal(await ev("full()"), true);
     assert.equal(await ev(`wrapper.style.width=""; config.maxWidth=280; doubleClick()`), 208);
-    assert.equal(await ev(`__T3X_CHECK_TEST__.openPanel(rail); document.querySelector('[data-focus="sw-fitTitles"]').getAttribute('aria-checked')`), "true");
+    assert.equal(await ev(`__T3X_PICK_TEST__.openPanel(rail); document.querySelector('[data-focus="sw-fitTitles"]').getAttribute('aria-checked')`), "true");
     assert.equal(await ev(`document.querySelector('[data-focus="sw-fitTitles"]').click(); doubleClick()`), 256, "off restores T3 reset");
     assert.equal(await ev("document.documentElement.hasAttribute('data-t3x-title-fit')"), false);
-    assert.equal(await ev(`__T3X_CHECK_TEST__.change({fitTitles:true}); config.onResize=null; doubleClick()`), 256, "unknown host");
+    assert.equal(await ev(`__T3X_PICK_TEST__.change({fitTitles:true}); config.onResize=null; doubleClick()`), 256, "unknown host");
     assert.equal(await ev(`config.onResize=setWidth; document.getElementById("docked").dataset.side="right"; doubleClick()`), 256);
     assert.equal(await ev(`document.getElementById("docked").dataset.side="left"; doubleClick()`), 280);
     assert.equal(await ev("window.t3xTeardown(); doubleClick()"), 256);

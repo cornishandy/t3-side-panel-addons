@@ -46,8 +46,7 @@ const page = (js, css) => `<!doctype html><html><head><meta charset="utf-8"><sty
     </ul>
   </div>
 </div>
-<script src="/assets/main-fixture.js"></script>
-<script>window.__T3X_CHECK_TEST__={};</script>
+<script>window.__T3X_PICK_TEST__={};</script>
 <script id="t3x-js">${js}</script>
 </body></html>`;
 
@@ -60,10 +59,9 @@ test('Nightly 6171 wrapped sidebar footer mounts ✦ on the bottom-left before m
   const server = http.createServer((req, res) => {
     const p = new URL(req.url, 'http://x').pathname;
     if (p === '/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(html); }
-    if (p === '/assets/main-fixture.js') { res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' }); return res.end('window.mainFixtureLoaded=true;'); }
     if (p === '/state') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ ok: true, usage: null, t3Build: { full: '0.1.17-nightly.20261213.6171' }, t3MainJs: 'main-fixture.js', compat: { outcomes: [] }, screen: { version: 'test', results: {} } }));
+      return res.end(JSON.stringify({ ok: true, usage: null, t3Build: { full: '0.1.17-nightly.20261213.6171' } }));
     }
     if (p === '/fonts.json') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ families: [], files: [] })); }
     if (p === '/font-about.json') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{}'); }
@@ -137,7 +135,6 @@ test('Nightly 6171 wrapped sidebar footer mounts ✦ on the bottom-left before m
       visible: rect.width >= 24 && rect.height >= 24,
       leftOfUpdate: rect.right <= updRect.left,
       appRegion: css.appRegion || css.webkitAppRegion || '',
-      check: window.__T3X_CHECK_TEST__.read().panel,
     };
   })()`);
 
@@ -145,7 +142,6 @@ test('Nightly 6171 wrapped sidebar footer mounts ✦ on the bottom-left before m
   assert.equal(state.visible, true);
   assert.equal(state.leftOfUpdate, true);
   assert.equal(state.appRegion, 'no-drag');
-  assert.deepEqual(state.check, { result: 'ok', seen: 1, matched: 1 });
 
   // Exercise real hit-testing instead of calling the click handler directly.
   const point = await ev(`(() => {

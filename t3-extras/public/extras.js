@@ -4289,8 +4289,6 @@
     }
   }
   function saveSettings() {
-    checkCancel("options");
-    checkVersionReady.then(() => checkWake(true));
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
     } catch {}
@@ -4554,12 +4552,9 @@
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`state ${r.status}`))))
       .then((st) => {
         if (!current()) return; // a response for the previous thread, or for a torn-down copy
-        const priorBuild = lastState?.t3Build?.full, priorMain = lastState?.t3MainJs;
         const firstLocalView = st.localEnvironmentId && st.localEnvironmentId !== lastState?.localEnvironmentId;
         lastState = { ...st, claudeRoute: effectiveClaudeRoute(st, sentRoute, parseRoute(location.hash)), receivedAt: Date.now() };
         if (firstLocalView) fetchSettle(true);
-        if (priorBuild !== st.t3Build?.full || priorMain !== st.t3MainJs) checkCancel("build");
-        checkVersionReady.then(() => checkWake());
         render();
         readT3Cache();
       })
@@ -4648,11 +4643,8 @@
     enteredAt = Date.now();
     routeToken++;
     fetchSettle(true);
-    checkCancel("hash");
-    checkVersionReady.then(() => checkWake(true));
     if (lastState) lastState = { ...lastState, claudeRoute: "hub", claudeRouteFor: null, claudeRouteEnv: null, handover: { ...(lastState.handover ?? {}), chain: null } }; // clear on navigation
     if (pop?.kind === "chain" || pop?.kind === "handover") closePopover();
-    checkUI();
     fetchState();
     return true;
   }
@@ -5120,7 +5112,6 @@
     pop.el.replaceChildren(...[pop.build()].flat(4).filter((n) => n !== null && n !== undefined && n !== false));
     if (settings.popMove) pop.el.querySelector(".t3x-pop-head")?.prepend(grip("this popup"));
     pop.el.scrollTop = keep;
-    checkObserveBox();
     if (pop.kind === "panel") { warmSelectedNames(); watchFsHide(pop.el.querySelector(".t3x-fs")); }
     restorePanelFocus(focusKey, preferForward);
   }
@@ -5374,25 +5365,11 @@
   };
   const viewKey = (v) => `${v.id}|${v.name}|${Boolean(v.hub)}|${v.hub?.cooldownUntil ?? ""}|${v.fable?.stale ?? ""}|${v.hasData}|${v.noMeter}|${!v.hasData ? v.fetchedAt : ""}|${v.lp?.leftExact?.toFixed(1)}|${v.lp?.timeLeftExact?.toFixed(1)}|${v.sp?.leftExact?.toFixed(1)}|${v.sp?.pace}|${v.blocked}|${v.stale}|${v.barScoped?.model ?? ""}|${(v.scoped ?? []).map((e) => `${e.model}:${e.left}:${e.leftExact.toFixed(1)}:${e.resetsAt ?? ""}`).join(",")}|${v.stopLeft ?? ""}|${(v.scopedNoReading ?? []).map((e) => e.model).join(",")}${v.under ? `>${viewKey(v.under)}` : ""}`;
 
-  // Display names and Settings labels share one source; keeper identifiers stay in CHECK_NAMES.
-  const ADDON_NAMES = [
-    { id: "threadtitles", name: "Thread titles font", plural: false, setting: null, settingsLabel: "Fonts… → Thread titles" },
-    { id: "onerow", name: "One-row titles", plural: true, setting: "oneRowTitles", settingsLabel: "One-row titles" },
-    { id: "compact", name: "Compact threads", plural: true, setting: "compactThreads", settingsLabel: "Compact threads" },
-    { id: "marker", name: "Selected thread marker", plural: false, setting: "marker", settingsLabel: "Selected thread marker" },
-    { id: "older", name: "Older threads section", plural: false, setting: "foldOlder", settingsLabel: "Older threads section" },
-    { id: "bars", name: "One row per lab in sidebar", plural: false, setting: "usageSidebar", settingsLabel: "One row per lab in sidebar" },
-    { id: "glyphs", name: "Header glyphs", plural: true, setting: "usageHeader", settingsLabel: "Header glyphs" },
-    { id: "chain", name: "Handover chain pill", plural: false, setting: "chainPill", settingsLabel: "Handover chain pill" },
-    { id: "burn", name: "Thread burn tells in the header", plural: true, setting: "burnTells", settingsLabel: "Thread burn tells" },
-    { id: "needs", name: "Needs you red pills", plural: true, setting: "needsYou", settingsLabel: "Mark threads that need you" },
-    { id: "meter", name: "Tightest lab in composer", plural: false, setting: "usageComposer", settingsLabel: "Tightest lab in composer" },
-    { id: "handover", name: "Prepare handover button", plural: false, setting: "handoverButton", settingsLabel: "Prepare handover button" },
-    { id: "shortbars", name: null, plural: false, setting: "usageSidebarShort", settingsLabel: "Compact lab rows in a short window" },
-  ];
-  const addonSettingLabel = (setting) => ADDON_NAMES.find(n => n.setting === setting).settingsLabel;
-
-  // These return the same truthy data the renderers need, so checking and rendering cannot drift.
+  const ADDON_LABELS = {
+    oneRowTitles: "One-row titles", compactThreads: "Compact threads", marker: "Selected thread marker", foldOlder: "Older threads section",
+    usageSidebar: "One row per lab in sidebar", usageSidebarShort: "Compact lab rows in a short window", usageHeader: "Header glyphs", usageComposer: "Tightest lab in composer",
+    chainPill: "Handover chain pill", handoverButton: "Prepare handover button", burnTells: "Thread burn tells", needsYou: "Mark threads that need you",
+  };
   const pieceVisible = {
     glyphs: () => settings.usageHeader,
     chain: () => settings.chainPill && toolGates(lastState).handover && isLocalThread() && lastState?.handover?.chain,
@@ -7756,296 +7733,6 @@
   // 4736 removed the title attributes; data-thread-item is T3's stable row hook.
   const TITLE_SEL = '[data-thread-item] [data-sidebar-row] span.text-start.text-sm, [data-thread-item] span.min-w-0.flex-1.text-start, :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"], [data-testid="sidebar-row-outline"]) span[aria-hidden].min-w-0.flex-1';
 
-  // ---------- break check (checker 1) ----------
-  // No DOM text, ids, settings values or discovered font families enter a result.
-  const CHECKER_VERSION = "1";
-  const CHECK_NAMES = { threadtitles: "Thread titles font", onerow: "One-row titles", compact: "Compact threads", marker: "Selected thread marker", panel: "panel", bars: "bars", header: "header", composer: "composer", older: "Older" };
-  const CHECK_CACHE = "t3x:break-check:v1";
-  let checkVersion = null, checkPair = null, checkEpoch = 0, checkIdentity = null;
-  let checkResults = {};
-  const checkShown = new Set(), checkViewed = new Set(), checkSending = new Set();
-  // Flags only, for the once-per-version check-in: pairs started and read, why the last one stopped, the last /screen status.
-  // stop: why the last pair ended unread (its callback or a cancel); read/agree: readings in the last completed pair.
-  const checkDiag = { started: 0, pairs: 0, cancelled: 0, stop: "none", read: 0, agree: 0, sent: 0, send: "none" };
-  // Readings whose send failed; sent again on the next completed pair even when unchanged.
-  const checkUnsent = new Set();
-  let checkPairFonts = true;
-  let checkInViewObserver = null, checkObserved = null;
-  cleanups.push(() => { checkCancel(); checkInViewObserver?.disconnect(); });
-  // Capture bytes now, before the loader can replace either node on a later focus.
-  const runningJs = D.getElementById("t3x-js")?.textContent;
-  const runningCss = D.getElementById("t3x-css")?.textContent;
-  const checkVersionReady = runningJs != null && runningCss != null && W.crypto?.subtle
-    ? W.crypto.subtle.digest("SHA-256", new TextEncoder().encode(runningJs + runningCss)).then(bytes => {
-      checkVersion = [...new Uint8Array(bytes)].map(x => x.toString(16).padStart(2, "0")).join("").slice(0, 16);
-    }).catch(() => {}) : Promise.resolve();
-  function checkVisible(el) {
-    if (!el || el.closest('[hidden], [inert]')) return false;
-    const r = el.getBoundingClientRect(), c = getComputedStyle(el);
-    if (r.height <= 0 || r.width <= 0 || r.bottom <= 0 || r.top >= W.innerHeight || r.right <= 0 || r.left >= W.innerWidth || c.visibility !== "visible" || c.display === "none") return false;
-    for (let p = el.parentElement; p; p = p.parentElement) {
-      const style = getComputedStyle(p);
-      if (style.visibility !== "visible" || style.display === "none") return false;
-      if (/(auto|scroll|hidden|clip)/.test(style.overflow + style.overflowY)) {
-        const b = p.getBoundingClientRect();
-        if (r.bottom <= b.top || r.top >= b.bottom || r.right <= b.left || r.left >= b.right) return false;
-      }
-    }
-    return true;
-  }
-  // The page's own record of the main script it loaded: a resource entry, or (T3's t3code://
-  // scheme may leave none) the modulepreload link Vite's import helper adds, or a script src.
-  // A page that loaded a name keeps it, so a positive answer is remembered until the recorded
-  // name changes (a new build); a negative one is asked again on the next call.
-  let checkMainLoaded = null;
-  function checkIsMain(url, name, own = false) {
-    try {
-      const u = new URL(url, location.href), p = u.pathname;
-      return (!own || (u.protocol === location.protocol && u.host === location.host)) && p.split("/").pop() === name && /\/main-[\w-]+\.js$/.test(p);
-    } catch { return false; }
-  }
-  const checkMainRT = (name) => Boolean(name) && performance.getEntriesByType("resource").some(e => checkIsMain(e.name, name));
-  const checkMainDom = (name) => Boolean(name) && [...D.querySelectorAll('link[rel="modulepreload"][href], script[src]')].some(el => checkIsMain(el.href || el.src, name, true));
-  function checkBuildWhy() {
-    const build = lastState?.t3Build, name = lastState?.t3MainJs;
-    if (!checkVersion) return "nover";
-    if (!build?.full || !build?.label || !name) return "nostate";
-    if (checkMainLoaded !== name) checkMainLoaded = checkMainRT(name) || checkMainDom(name) ? name : null;
-    return checkMainLoaded === name ? "ok" : "nomain";
-  }
-  function checkBuild() {
-    return checkBuildWhy() === "ok" ? { ...lastState.t3Build, key: JSON.stringify([lastState.t3Build.full, checkVersion, CHECKER_VERSION]) } : null;
-  }
-  function checkOn(id) {
-    if (id === "threadtitles") return activePick("threadtitles").family !== "off";
-    if (id === "onerow") return !nativeTitles && settings.oneRowTitles && !D.documentElement.hasAttribute(TITLE_FIT);
-    if (id === "compact") return settings.compactThreads;
-    if (id === "marker") return settings.marker !== "off";
-    return features[id].on();
-  }
-  // Both readings and display-time naming require the same current on-screen anchor.
-  // Display keeps Older named through a drag; only its reading is skipped then.
-  function checkAnchor(id, display = false) {
-    const el = id === "header" ? single(HEADER_ANCHOR).el : features[id].find().el;
-    if (!checkVisible(el)) return null;
-    if (id === "older" && ((!display && olderDragging(el)) || !pieceVisible.older(el))) return null;
-    return el;
-  }
-  // Chrome snaps outline widths to whole device pixels, so the marker's 2px outline can read back
-  // thinner: 1.6px at 1.25 device pixels per CSS pixel (Andy's T3 on Nightly 5230, 25 Nov 2026).
-  // Compare in device pixels. w: computed outline width in CSS px; dpr: devicePixelRatio.
-  const markerOutlineWide = (w, dpr) => { const r = dpr > 0 ? dpr : 1; return w > 0 && Math.round(w * r) >= Math.max(1, Math.floor(2 * r)); };
-  function checkRead() {
-    const out = {};
-    // Eligibility is independent of TITLE_SEL. Grouping hides native rows, so it is unchecked.
-    const grouped = checkVisible(D.querySelector('div[data-t3x="grouping-root"]'));
-    const rows = grouped ? [] : [...D.querySelectorAll('li[data-thread-item]')].filter(row => !row.querySelector('input, [data-testid="sidebar-draft-row"]') && !row.closest('#sidebar-thread-search-results') && checkVisible(row));
-    const result = (id, seen, matched) => { out[id] = { result: matched === seen ? "ok" : "broken", seen, matched }; };
-    if (rows.length >= 2) {
-      for (const id of ["threadtitles", "onerow", "compact"]) {
-        if (!checkOn(id)) continue;
-        const matched = rows.filter(row => {
-          // Since 5465 a spacer can have flex-1 while the title has its own grow value.
-          const title = (id === "threadtitles" && row.querySelector('[data-sidebar-row] span.text-start.text-sm')) || row.querySelector(TITLE_SEL);
-          if (!title) return false;
-          const css = getComputedStyle(title);
-          if (id === "threadtitles") return css.fontFamily.split(",")[0].trim().replace(/^["']|["']$/g, "") === ROLE.threadtitles.alias;
-          if (id === "onerow") return css.whiteSpace === "nowrap" && css.textOverflow === "ellipsis";
-          // The shared compact row rule applies to cards and slim rows alike.
-          // Card-only clamps are superseded by one-row titles and do not apply to slim rows.
-          const rowCss = getComputedStyle(row);
-          return parseFloat(rowCss.paddingTop) === 2 && parseFloat(rowCss.paddingBottom) === 2;
-        }).length;
-        result(id, rows.length, matched);
-      }
-      if (checkOn("marker")) {
-        const selected = rows.map(r => r.querySelector('[aria-current="page"], [data-active="true"]')).filter(checkVisible);
-        if (selected.length) result("marker", selected.length, selected.filter(el => settings.marker === "outline" ? getComputedStyle(el).outlineStyle === "solid" && markerOutlineWide(parseFloat(getComputedStyle(el).outlineWidth), devicePixelRatio) : getComputedStyle(el, "::after").content === '""' && parseFloat(getComputedStyle(el, "::after").width) === 3).length);
-      }
-    }
-    // Inserted features: eligible only with their existing, unique anchor on screen.
-    // Healthy = own connected node inside it; broken = that node missing. No anchor = unchecked.
-    // Older also requires a qualifying age according to its existing folding function.
-    for (const id of ORDER) {
-      if (!checkOn(id)) continue;
-      const f = features[id], el = checkAnchor(id);
-      if (!el) continue;
-      result(id, 1, f.node?.isConnected && el.contains(f.node) ? 1 : 0);
-    }
-    return out;
-  }
-  function checkCancel(why = "other") {
-    checkEpoch++;
-    if (checkPair !== null) { clearTimeout(checkPair); timers.delete(checkPair); checkPair = null; checkDiag.cancelled++; checkDiag.stop = why; }
-  }
-  function checkHydrate(build) {
-    if (checkIdentity === build.key) return;
-    checkCancel("build");
-    checkIdentity = build.key;
-    checkUnsent.clear();
-    let cache = {};
-    try { cache = JSON.parse(safeGet(CHECK_CACHE) ?? "{}"); } catch {}
-    if (!cache || typeof cache !== "object" || Array.isArray(cache)) cache = {};
-    checkResults = {};
-    for (const [id, r] of Object.entries(cache[build.key] ?? {})) if (Object.hasOwn(CHECK_NAMES, id) && ["ok", "broken"].includes(r?.result) && Number.isInteger(r.seen) && Number.isInteger(r.matched) && r.seen >= 0 && r.seen <= 10000 && r.matched >= 0 && r.matched <= r.seen) checkResults[id] = {result:r.result, seen:r.seen, matched:r.matched};
-    for (const r of lastState?.screen ?? []) if (r.build === build.full && r.version === checkVersion && r.checker === CHECKER_VERSION && Object.hasOwn(CHECK_NAMES, r.id)) {
-      checkResults[r.id] = { result:r.result, seen:r.seen, matched:r.matched };
-      if (r.firstShownAt) checkShown.add(JSON.stringify([build.full, r.id]));
-    }
-  }
-  function checkStore(build) {
-    let cache = {};
-    try { cache = JSON.parse(safeGet(CHECK_CACHE) ?? "{}"); } catch {}
-    if (!cache || typeof cache !== "object" || Array.isArray(cache)) cache = {};
-    cache[build.key] = checkResults;
-    try { localStorage.setItem(CHECK_CACHE, JSON.stringify(cache)); } catch {}
-  }
-  async function checkSend(build, id, kind, reading) {
-    const p = new URLSearchParams({ kind, build:build.label, addon:id, version:checkVersion, checker:CHECKER_VERSION });
-    if (reading) for (const key of ["result", "seen", "matched"]) p.set(key, String(reading[key]));
-    const ctrl = new AbortController(); requests.add(ctrl);
-    checkDiag.sent++;
-    try { const r = await fetch(`${BASE}screen?${p}`, {cache:"no-store", signal:ctrl.signal}); checkDiag.send = String(r.status); return r.ok; }
-    catch { checkDiag.send = "err"; return false; } finally { requests.delete(ctrl); }
-  }
-  function checkWake(force = false) {
-    if (disposed || paused || D.visibilityState !== "visible" || !D.hasFocus()) return;
-    const build = checkBuild();
-    if (!build) { checkCancel("build"); checkUI(); return; }
-    checkHydrate(build);
-    checkUI();
-    if (checkPair !== null) return;
-    const active = Object.keys(CHECK_NAMES).filter(checkOn), before = checkRead();
-    for (const id of checkUnsent) if (!active.includes(id)) checkUnsent.delete(id); // switched off since: nothing to resend
-    if (!force && !checkUnsent.size && active.every(id => before[id]?.result === "ok" && checkResults[id]?.result === "ok")) return;
-    const epoch = checkEpoch, hash = location.hash, options = JSON.stringify(settings);
-    const fontsLoaded = D.fonts.status === "loaded";
-    checkPairFonts = fontsLoaded;
-    checkDiag.started++;
-    checkPair = later(5000, () => {
-      checkPair = null;
-      if (epoch !== checkEpoch || disposed) return;
-      const stop = D.visibilityState !== "visible" || !D.hasFocus() ? "focus" : hash !== location.hash ? "hash" : options !== JSON.stringify(settings) ? "options"
-        : build.key !== checkBuild()?.key ? "build" : !fontsLoaded || D.fonts.status !== "loaded" ? "fonts" : null;
-      if (stop) { checkDiag.stop = stop; return; }
-      checkDiag.pairs++;
-      const after = checkRead();
-      checkDiag.read = active.filter(id => after[id]).length;
-      checkDiag.agree = 0;
-      for (const id of active) {
-        if (!before[id] || JSON.stringify(before[id]) !== JSON.stringify(after[id])) continue;
-        checkDiag.agree++;
-        const changed = JSON.stringify(checkResults[id]) !== JSON.stringify(after[id]);
-        checkResults[id] = after[id];
-        if (changed || checkUnsent.has(id)) {
-          checkUnsent.delete(id);
-          const key = build.key;
-          checkSend(build, id, "result", after[id]).then(ok => { if (ok) checkUI(); else if (checkIdentity === key) checkUnsent.add(id); });
-        }
-      }
-      checkStore(build);
-      checkUI();
-    });
-  }
-  function checkDisplay() {
-    const build = checkBuild();
-    if (!build || build.key !== checkIdentity || lastState?.compat?.trial?.alertsStopped) return { parts: [], names: [] };
-    if (!Object.values(checkResults).some(r => r?.result === "broken")) return { parts: [], names: [] };
-    const now = Date.now(), vs = glanceLabs(currentViews(now), settings.claudeAg);
-    const pieces = { header: ["glyphs", "chain", "burn"], composer: ["meter", "handover"] };
-    const parts = Object.keys(CHECK_NAMES).filter(id => checkOn(id) && checkResults[id]?.result === "broken" && !(lastState?.compat?.outcomes ?? []).some(x => x.build === build.full && x.addon === CHECK_NAMES[id] && x.outcome === "false-alarm"))
-      .map(id => {
-        const anchor = features[id] ? checkAnchor(id, true) : null;
-        if (id === "panel" || (features[id] && !anchor)) return { id, names: [] };
-        const names = ADDON_NAMES.filter(n => (pieces[id] ?? [id]).includes(n.id) &&
-          (pieces[id] ? pieceVisible[n.id](vs, now) && !(n.id === "meter" && composerNarrow(anchor)) : true));
-        return { id, names };
-      }).filter(p => p.names.length);
-    return { parts, names: ADDON_NAMES.filter(n => parts.some(p => p.names.includes(n))) };
-  }
-  // extras.css hides the meter in a composer-surface container 500 px wide or less.
-  function composerNarrow(anchor) {
-    for (let p = anchor?.parentElement; p; p = p.parentElement) {
-      const c = getComputedStyle(p);
-      if (c.containerName.split(/\s+/).includes("composer-surface")) return p.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight) <= 500;
-    }
-    return false;
-  }
-  function checkBroken() { return checkDisplay().parts.map(p => p.id); }
-  function checkCopy(build, parts) {
-    const checks = { threadtitles:`title hook with the add-on's font ("${ROLE.threadtitles.alias}"); failed check: title's font wasn't the add-on's font`, onerow:"title with one-row ellipsis", compact:"compact title layout", marker:"selected thread marker" };
-    return [`T3 version: ${build.full}`, `Add-ons version: ${checkVersion}`, `Checker version: ${CHECKER_VERSION}`,
-      ...parts.map(({id, names}) => [
-        `${id}: ${names.map(n => n.name).join("; ")} (as shown on the thread open when copied).`,
-        ...names.map(n => n.setting ? `${n.name} — Settings label "${n.settingsLabel}"` : `${n.name} — ${n.settingsLabel}`),
-        checks[id] ? `looked for ${checks[id]}; eligible rows seen: ${checkResults[id].seen}; rows matched: ${checkResults[id].matched}.`
-          : "its spot on screen: yes; the add-on's node inside it: no.",
-      ].join("\n")),
-      "Repo: ~/Documents/ChatGPT/t3-side-panel-addons", ...parts.flatMap(({id}) => [
-        `node ~/.local/share/t3-sidebar-keeper/keeper.mjs --false-alarm "${CHECK_NAMES[id]}" --build "${build.full}"`,
-        `node ~/.local/share/t3-sidebar-keeper/keeper.mjs --confirm-real "${CHECK_NAMES[id]}" --build "${build.full}"`])].join("\n");
-  }
-  function checkBox() {
-    const {parts, names} = checkDisplay(), build = checkBuild();
-    if (!names.length) return null;
-    const labels = names.map(n => n.name);
-    const list = labels.length === 1 ? labels[0] : labels.slice(0, -1).join(", ") + " and " + labels.at(-1);
-    const text = names.length === 1 ? `On T3 build ${build.label}, ${list} ${names[0].plural ? "aren't" : "isn't"} showing.` : `On T3 build ${build.label}, ${names.length} add-ons aren't showing: ${list}.`;
-    const hint = h("span", {class:"t3x-muted", text:"Paste it into an agent thread"});
-    const btn = h("button", {type:"button", class:"t3x-btn t3x-check-copy", onclick:async () => {
-      try { await navigator.clipboard.writeText(checkCopy(checkBuild(), checkDisplay().parts)); btn.textContent = "Copied"; }
-      catch { btn.textContent = "Couldn't copy"; hint.hidden = true; }
-      later(2000, () => { btn.textContent = "Copy fix request"; hint.hidden = false; });
-    }}, "Copy fix request");
-    return h("div", {class:"t3x-warn t3x-breakcheck", role:"status", "data-check-ids":parts.map(p => p.id).join(","), "data-check-names":names.map(n => n.id).join(",")}, h("div", {text}), h("div", {class:"t3x-check-actions"}, btn, hint));
-  }
-  function checkSeen() {
-    const box = pop?.kind === "panel" ? pop.el.querySelector(".t3x-breakcheck") : null;
-    if (D.visibilityState !== "visible" || !D.hasFocus() || !checkVisible(box)) return;
-    const build = checkBuild();
-    let viewed = false;
-    for (const id of checkBroken()) {
-      const key = JSON.stringify([build.full, id]);
-      if (!checkViewed.has(key)) { checkViewed.add(key); viewed = true; }
-      if (checkShown.has(key) || checkSending.has(key)) continue;
-      checkSending.add(key);
-      checkSend(build, id, "shown").then(ok => {
-        checkSending.delete(key);
-        if (ok) { checkShown.add(key); checkUI(); }
-      });
-    }
-    if (viewed) checkUI();
-  }
-  function checkUI() {
-    const {parts, names} = checkDisplay(), ids = parts.map(p => p.id), build = checkBuild(), star = features.panel.node?.querySelector(".t3x-star");
-    if (star) {
-      const title = names.length ? `Add-ons · ${names.length} ${names.length === 1 ? "isn't" : "aren't"} showing` : "Add-ons";
-      star.title = title;
-      star.setAttribute("aria-label", ids.length ? title : "Add-ons (switch each one on or off)");
-      const dot = ids.some(id => !checkShown.has(JSON.stringify([build.full, id])) && !checkViewed.has(JSON.stringify([build.full, id])));
-      if (dot && !star.querySelector(".t3x-check-dot")) star.append(h("i", {class:"t3x-check-dot", "aria-hidden":"true"}));
-      if (!dot) star.querySelector(".t3x-check-dot")?.remove();
-    }
-    if (pop?.kind === "panel") {
-      const old = pop.el.querySelector(".t3x-breakcheck");
-      if ((old?.dataset.checkNames ?? "") !== names.map(n => n.id).join(",")) {
-        const next = checkBox();
-        if (old) old.remove();
-        if (next) pop.el.querySelector(".t3x-pop-head").after(next);
-      }
-      checkObserveBox();
-    }
-  }
-  function checkObserveBox() {
-    const box = pop?.kind === "panel" ? pop.el.querySelector(".t3x-breakcheck") : null;
-    if (box && box === checkObserved && checkInViewObserver) return;
-    checkInViewObserver?.disconnect();
-    checkInViewObserver = null;
-    checkObserved = box;
-    if (!box) return;
-    checkInViewObserver = new IntersectionObserver(checkSeen, {root:pop.el});
-    checkInViewObserver.observe(box);
-  }
   // Double-click the left rail to fit titles. Use the wrapper's committed props:
   // a DOM node's original React fiber can still hold the previous window size.
   const TITLE_FIT = "data-t3x-title-fit";
@@ -11017,7 +10704,6 @@
   function render(opts) {
     if (paused || disposed) return;
     ensure(opts);
-    checkUI();
     if (pop?.kind === "usage" || pop?.kind === "chain") fillPopover();
   }
 
@@ -12525,7 +12211,6 @@
     return [
       h("header", { class: "t3x-pop-head" }, h("strong", { text: "✦ Add-ons" }),
         h("span", { class: "t3x-muted", text: lastState && !lastState.transportFailedAt ? "This Mac · service running" : "service not answering" })),
-      checkBox(),
       h("button", {type:"button",class:"t3x-font-entry","data-focus":"open-fonts",onclick:e=>openFontWorkspace(e.currentTarget)},h("span",{text:"Fonts…"}),h("span",{class:"t3x-muted",text:fontsCustomized()?`${fontsCustomized()} customized`:"All T3 default"})),
       settings.fontPicker ? h("button", { type: "button", class: "t3x-btn t3x-font-pick-entry", "data-focus": "pick-font", onclick: () => startFontPick() }, "Pick a font from the screen") : null,
       fontPickList(),
@@ -12533,35 +12218,35 @@
       h("details", { class: "t3x-more", open: settings.settingsOpen, ontoggle: (e) => { if (e.currentTarget.open !== settings.settingsOpen) { settings = readSettings(JSON.stringify({ ...settings, settingsOpen: e.currentTarget.open })); saveSettings(); } } },
       h("summary", { "data-focus": "more" }, h("span", { text: "Settings" })),
       h("section", {}, h("h3", { text: "Usage" }),
-        sw(addonSettingLabel("usageHeader"), "usageHeader", where("header", "Shows small usage meters at the top right. Click for details.")),
-        sw(addonSettingLabel("usageComposer"), "usageComposer", where("composer")),
-        sw(addonSettingLabel("usageSidebar"), "usageSidebar", where("bars")),
-        settings.usageSidebar ? sw(addonSettingLabel("usageSidebarShort"), "usageSidebarShort", `Tighter spacing while the window is under ${SHORT_WINDOW} px tall.`) : null,
+        sw(ADDON_LABELS.usageHeader, "usageHeader", where("header", "Shows small usage meters at the top right. Click for details.")),
+        sw(ADDON_LABELS.usageComposer, "usageComposer", where("composer")),
+        sw(ADDON_LABELS.usageSidebar, "usageSidebar", where("bars")),
+        settings.usageSidebar ? sw(ADDON_LABELS.usageSidebarShort, "usageSidebarShort", `Tighter spacing while the window is under ${SHORT_WINDOW} px tall.`) : null,
         visibleLabs(currentViews()).some((v) => v.id === "agclaude") ? h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: "Claude AG" }),
           h("div", { class: "t3x-radios", role: "radiogroup", "aria-label": "Claude AG" },
             CLAUDE_AG.map(([value, label]) => radio("claudeAg", value, settings.claudeAg, label, (v) => change({ claudeAg: v })))),
           h("div", { class: "t3x-note", text: "Claude and GPT in Antigravity. The line appears under Gemini once you\u2019ve used some. Only Full row adds it to the header and composer." })) : null,
-        sw(addonSettingLabel("burnTells"), "burnTells", "Antigravity threads (Gemini and Claude AG) aren't measured. Estimated API cost equivalent; not your subscription charge.")),
+        sw(ADDON_LABELS.burnTells, "burnTells", "Antigravity threads (Gemini and Claude AG) aren't measured. Estimated API cost equivalent; not your subscription charge.")),
       h("section", {}, h("h3", { text: "Handover" }),
-        sw(addonSettingLabel("handoverButton"), "handoverButton", toolGates(lastState).handover ? "Adds a request to your message. You decide when to send it." : "needs the handover tool"),
-        sw(addonSettingLabel("chainPill"), "chainPill", toolGates(lastState).handover ? "Shows a badge for threads with a handover record. It never starts a handover." : "needs the handover tool")),
+        sw(ADDON_LABELS.handoverButton, "handoverButton", toolGates(lastState).handover ? "Adds a request to your message. You decide when to send it." : "needs the handover tool"),
+        sw(ADDON_LABELS.chainPill, "chainPill", toolGates(lastState).handover ? "Shows a badge for threads with a handover record. It never starts a handover." : "needs the handover tool")),
       h("section", {}, h("h3", { text: "Sidebar" }),
-        sw(addonSettingLabel("needsYou"), "needsYou", "Shows a red Needs you pill on threads whose latest reply footer lists open items for you."),
+        sw(ADDON_LABELS.needsYou, "needsYou", "Shows a red Needs you pill on threads whose latest reply footer lists open items for you."),
         sw("Thread settle states", "settleStates", "Shows Read first and Don't settle. Keep a reply open or mark it done."),
         sw("Closed group previews", "groupPreviews", "Show up to two threads that need attention, plus status counts. Click a name to open it."),
         sw("Result status groups", "resultGroups", "Groups open threads by status. Turn off to use Active and Older instead."),
         sw("Auto-fit sections", "fitSections", "Fits sections set to Auto into the remaining space. Manual limits take priority. All shows every loaded row."),
         sectionOrderControl(grouped),
-        sw(addonSettingLabel("compactThreads"), "compactThreads", "Puts the project icon beside the title. Hover for the project and branch."),
+        sw(ADDON_LABELS.compactThreads, "compactThreads", "Puts the project icon beside the title. Hover for the project and branch."),
         nativeTitles ? h("div", { class: "t3x-note t3x-note-flush", text: "Choose one or two title lines in T3 Settings → Appearance → Sidebar thread rows." })
-          : sw(addonSettingLabel("oneRowTitles"), "oneRowTitles", "Long titles end in \u2026 but keep a trailing number like (2). Off: titles wrap only as needed, "
+          : sw(ADDON_LABELS.oneRowTitles, "oneRowTitles", "Long titles end in \u2026 but keep a trailing number like (2). Off: titles wrap only as needed, "
           + (settings.compactThreads ? "up to the lines picked below." : "in full (pick a limit with compact threads on).")),
         !nativeTitles && settings.compactThreads && !settings.oneRowTitles ? h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label t3x-indent-label", text: "Lines at most" }),
           h("div", { class: "t3x-radios", role: "radiogroup", "aria-label": "Lines at most" },
             TITLE_LINES.map((n) => radio("titleLines", n, settings.titleLines, n === "unlimited" ? "No limit" : `${n} lines`, (v) => change({ titleLines: v }))))) : null,
         sw("Pinned label and line", "pinnedLabel", "A small \u201cPinned\u201d label above pinned threads and a line below them."),
         sw("Gaps by time", "timeGaps", "A small gap between threads last active 25+ min apart, instead of lines between rows."),
-        grouped ? null : sw(addonSettingLabel("foldOlder"), "foldOlder", (settings.olderAfter === "auto"
+        grouped ? null : sw(ADDON_LABELS.foldOlder, "foldOlder", (settings.olderAfter === "auto"
           ? "Auto: threads idle well past your newest few (by gaps in activity) fold under one \u201cOlder\u201d header."
           : `Threads last active more than ${OLDER_AFTER.find(([v]) => v === settings.olderAfter)[3]} ago fold under one \u201c${olderTitle(settings.olderAfter)}\u201d header. Auto groups by gaps in activity instead.`)
           + " The open thread and rows showing a status (Working, Done\u2026) stay out."),
@@ -12579,8 +12264,8 @@
         sw("Last message time on all threads", "showLastMessageTime", "Even in Settled, 2h means the last message was two hours ago. Hover over the row for exact times. Without local data, T3 keeps its own time."),
         sw("Double-click to fit titles", "fitTitles", "Double-click the left sidebar edge to show full thread titles. Double-click again for the narrowest width.", D.documentElement.dataset.t3SidebarMode === "native"),
         sw("Auto-hide in narrow windows", "narrowAutoHide", "T3's own behaviour: under 768 px wide, the sidebar hides and opens over the chat. Off: it stays beside the chat, narrowed to keep 640 px for the chat."),
-        h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: addonSettingLabel("marker") }),
-          h("div", { class: "t3x-radios", role: "radiogroup", "aria-label": addonSettingLabel("marker") },
+        h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: ADDON_LABELS.marker }),
+          h("div", { class: "t3x-radios", role: "radiogroup", "aria-label": ADDON_LABELS.marker },
             radio("marker", "bar", settings.marker, "Bar + bold", (v) => change({ marker: v })),
             radio("marker", "outline", settings.marker, "Outline", (v) => change({ marker: v })),
             radio("marker", "off", settings.marker, "Off", (v) => change({ marker: v }))))),
@@ -13156,8 +12841,7 @@
     s.on("scroll", moved);
     s.on("resize", moved);
   }
-  if (W.__T3X_CHECK_TEST__) Object.assign(W.__T3X_CHECK_TEST__, { read:checkRead, wake:checkWake, cancel:checkCancel, ui:checkUI, seen:checkSeen, broken:checkBroken, features, change, openPanel, ready:checkVersionReady, buildWhy:checkBuildWhy, mainSeen:() => ({rt:checkMainRT(lastState?.t3MainJs), dom:checkMainDom(lastState?.t3MainJs)}), diag:() => ({...checkDiag, pending: checkPair !== null, unsent: checkUnsent.size}), snapshot:() => ({version:checkVersion, results:checkResults}) });
-  if (W.__T3X_PICK_TEST__) Object.assign(W.__T3X_PICK_TEST__, { areaOwners, roleAttrs, roleOfFamily, startFontPick, showAreaOnScreen, endInspector, openFontsAt, openPanel, active: () => inspector, workspace: () => fontWorkspace });
+  if (W.__T3X_PICK_TEST__) Object.assign(W.__T3X_PICK_TEST__, { areaOwners, roleAttrs, roleOfFamily, startFontPick, showAreaOnScreen, endInspector, openFontsAt, openPanel, active: () => inspector, workspace: () => fontWorkspace, change, features, fetchState });
   function stepAreaFont(id, dir) {
     const r = ROLE[id], cur = settings[r.key].family;
     const next = fontNeighbor(catalog, settings, cur, dir, nativeAvailable, id);
@@ -13698,7 +13382,6 @@
 
   listen(W, "storage", (e) => {
     if (e.key === SETTINGS_KEY) {
-      checkCancel("options");
       const prevSnoozed = settings.snoozedRule, prevSettled = settings.settledRule, prevFit = settings.fitSections, prevRg = settings.resultGroups;
       const before = settings;
       settings = readSettings(e.newValue);
@@ -13719,7 +13402,6 @@
         shelfPendingNativeMoreFocus = false;
         clearShelfNativeMorePending();
       }
-      checkVersionReady.then(() => checkWake(true));
       pruneSizeBack();
       applyRootAttrs();
       try { enhanceMadeLists(D, { group: settings.footerMadeGroup, ownAttr: OWN }); } catch {}
@@ -14041,7 +13723,6 @@
     lastRun = performance.now();
     checkRoute();
     ensure();
-    checkUI();
   });
   const rowText = (n) => Boolean(n?.parentElement?.closest('[data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"]'));
   const footerText = (n) => Boolean(
@@ -14153,11 +13834,9 @@
   themeObserver.observe(D.documentElement, { attributes: true, attributeFilter: ["class", "data-theme-id", "data-theme-selected", "style"] });
   cleanups.push(() => themeObserver.disconnect());
 
-  let checkRouteHash = location.hash;
   const routeTick = () => {
     // A member can change without changing the header's winning icon.
     if (!D.hidden && groupPreviews.size && !paused && !disposed) syncGroupPreviews();
-    if (checkRouteHash !== location.hash) { checkRouteHash = location.hash; checkCancel("hash"); checkVersionReady.then(() => checkWake(true)); }
     if (checkRoute()) { render(); later(800, () => { fetchSettle(); fetchThreadTimes(); }); }
   };
   every(1000, routeTick); // TanStack's pushState doesn't fire hashchange
@@ -14196,11 +13875,7 @@
     else later(750, () => fetchSettle(true));
   }, true);
   listen(W, "storage", e => { if (e.key === "t3code:composer-drafts:v1") fetchSettle(); });
-  listen(W, "focus", () => { enteredAt = Date.now(); fetchBurn(); fetchNeeds(); fetchSettle(); fetchThreadTimes(); checkCancel("focus"); fetchState().then(() => {checkWake(); checkSeen();}); });
-  listen(W, "blur", () => checkCancel("focus"));
-  listen(D, "visibilitychange", () => { checkCancel("focus"); if (D.visibilityState === "visible") checkWake(); });
-  // A pair begun while fonts were loading can never be read; start again once they finish.
-  listen(D.fonts, "loadingdone", () => { if (checkPair !== null && !checkPairFonts) checkCancel("fonts"); checkVersionReady.then(() => checkWake()); });
+  listen(W, "focus", () => { enteredAt = Date.now(); fetchBurn(); fetchNeeds(); fetchSettle(); fetchThreadTimes(); fetchState(); });
   every(30e3, () => render({ fromClockTick: true })); // ages, time-limit shelves, and "stale" marks move on even without new data
   listen(D, "visibilitychange", () => {
     if (D.visibilityState === "visible") {
@@ -14271,20 +13946,6 @@
     p.set("owned", String(D.querySelectorAll(`[${OWN}]`).length));
     p.set("errors", String(errors.length));
     p.set("paused", String(paused));
-    // Break check, flags only: the first failing build condition, where the main script was seen,
-    // how many resource entries exist (all, and on the page's own scheme and host), the pairs and the last /screen status.
-    const mainName = lastState?.t3MainJs, entries = performance.getEntriesByType("resource");
-    const own = (e) => { try { const u = new URL(e.name); return u.protocol === location.protocol && u.host === location.host; } catch { return false; } };
-    p.set("bc", checkBuildWhy());
-    p.set("bcRT", String(checkMainRT(mainName)));
-    p.set("bcDom", String(checkMainDom(mainName)));
-    p.set("bcRTn", String(Math.min(entries.length, 999999)));
-    p.set("bcRTapp", String(Math.min(entries.filter(own).length, 999999)));
-    p.set("bcFocus", String(D.hasFocus()));
-    p.set("bcPending", String(checkPair !== null));
-    for (const [k, v] of [["bcStarted", checkDiag.started], ["bcPairs", checkDiag.pairs], ["bcCancelled", checkDiag.cancelled], ["bcRead", checkDiag.read], ["bcAgree", checkDiag.agree], ["bcSent", checkDiag.sent]]) p.set(k, String(Math.min(v, 999999)));
-    p.set("bcStop", checkDiag.stop);
-    p.set("bcSend", checkDiag.send);
     fetch(`${BASE}diag?${p}`, { cache: "no-store" }).catch(() => {});
   };
   if (safeGet("t3x:diag") === "1") {
