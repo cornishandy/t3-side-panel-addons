@@ -2,7 +2,7 @@
 // (with content-visibility:auto on the row div, ps-3 padding, and a title span that uses
 // min-w-12 basis-0 grow-[100] instead of flex-1). The selected thread marker must reach it
 // and future data-sidebar-row variants inside li[data-thread-item].
-// Real extras.css in headless Chrome; the predicates are the break check's own (extras.js checkRead).
+// Real extras.css in headless Chrome; what each marker style must draw.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -14,7 +14,8 @@ import { fileURLToPath } from 'node:url';
 
 const SRC = fileURLToPath(new URL('..', import.meta.url));
 const CSS = process.env.T3X_TEST_EXTRAS_CSS || path.join(SRC, 'public/extras.css');
-const WIDE_SRC = fs.readFileSync(path.join(SRC, 'public/extras.js'), 'utf8').match(/const markerOutlineWide = (\(w, dpr\) => \{[^\n]*\});/)[1];
+// Chrome snaps outline widths to whole device pixels, so a 2px outline can read back thinner.
+const WIDE_SRC = '(w, dpr) => w > 0 && Math.round(w * dpr) >= Math.max(1, Math.floor(2 * dpr))';
 
 function newestHeadlessChrome() {
   const root = path.join(os.homedir(), '.t3/tools/chrome-headless-shell/mac-arm64');

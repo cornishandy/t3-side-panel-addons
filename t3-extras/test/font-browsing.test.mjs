@@ -22,7 +22,7 @@ const fonts=source.slice(source.indexOf('  const DIGITLESS ='),source.indexOf(' 
 function harness(){
  const faces=[],added=new Set(),fetches=new Map(),attrs=new Set();
  const settings={fontHead:{family:'off',size:null},fontBody:{family:'off',size:null},fontMain:{family:'off',size:null}};
- const ctx={disposed:false,pop:{kind:'panel'},settings,BASE:'http://fixture/',Map,FontFace:class{
+ const ctx={disposed:false,pop:{kind:'panel'},settings,api:p=>'http://fixture/'+p,Map,FontFace:class{
   constructor(alias,src,options){Object.assign(this,{alias,src,options});faces.push(this)}
   load(){return new Promise((resolve,reject)=>{this.resolve=()=>resolve(this);this.reject=reject})}
  },D:{fonts:{add:f=>added.add(f),delete:f=>added.delete(f)},documentElement:{setAttribute:a=>attrs.add(a),removeAttribute:a=>attrs.delete(a)}},sizePct:x=>x,

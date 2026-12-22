@@ -1,34 +1,21 @@
 // Nightly 5230 groups threads under project folders and draws each one as
 // data-testid="sidebar-row-folder" (a slim row indented with ps-9, or a two-line
 // "folder-multiline" variant). The selected thread marker must reach it.
-// Real extras.css in headless Chrome; the predicates are the break check's own (extras.js checkRead).
+// Real extras.css in headless Chrome; what each marker style must draw.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const SRC = fileURLToPath(new URL('..', import.meta.url));
 const CSS = process.env.T3X_TEST_EXTRAS_CSS || path.join(SRC, 'public/extras.css');
-// The break check's own outline-width test, taken from extras.js.
-const WIDE_SRC = fs.readFileSync(path.join(SRC, 'public/extras.js'), 'utf8').match(/const markerOutlineWide = (\(w, dpr\) => \{[^\n]*\});/)[1];
-const markerOutlineWide = vm.runInNewContext(WIDE_SRC);
+// Chrome snaps outline widths to whole device pixels, so a 2px outline can read back thinner.
+const WIDE_SRC = '(w, dpr) => w > 0 && Math.round(w * dpr) >= Math.max(1, Math.floor(2 * dpr))';
 
-// Andy's T3 on Nightly 5230 read the 2px outline back as 1.6px (check-in, 25 Nov 2026 08:35 UTC):
-// Chrome snaps outline widths to whole device pixels. The check must still see it as the marker.
-test('marker outline check allows for device-pixel snapping', () => {
-  assert.equal(markerOutlineWide(1.6, 1.25), true, 'the reading from Andy\'s screen');
-  assert.equal(markerOutlineWide(1.6, 1.875), true);
-  for (const dpr of [1, 1.5, 2, 3]) assert.equal(markerOutlineWide(2, dpr), true, `unsnapped 2px at ${dpr}`);
-  assert.equal(markerOutlineWide(1, 1), false, 'a 1px outline is not the marker');
-  assert.equal(markerOutlineWide(1, 2), false);
-  assert.equal(markerOutlineWide(0, 2), false);
-  assert.equal(markerOutlineWide(2, 0), true, 'a missing ratio counts as 1');
-});
 function newestHeadlessChrome() {
   const root = path.join(os.homedir(), '.t3/tools/chrome-headless-shell/mac-arm64');
   const versions = fs.existsSync(root) ? fs.readdirSync(root).filter(v => /^\d+(\.\d+)+$/.test(v)) : [];
@@ -91,7 +78,6 @@ test('5230 folder rows get the selected thread marker in both styles', { timeout
     await send('Runtime.enable'); await send('Page.enable');
     await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
     assert.equal(await ev(`(async()=>{for(let i=0;i<100;i++){if(document.readyState==='complete'&&document.styleSheets.length>=2)return 'ready';await new Promise(r=>setTimeout(r,50));}return 'missing';})()`), 'ready');
-    // The break check's selection and predicates, copied from extras.js checkRead().
     const read = style => ev(`(()=>{document.documentElement.setAttribute('data-t3x-marker','${style}');
       const rows=[...document.querySelectorAll('li[data-thread-item]')];
       const selected=rows.map(r=>r.querySelector('[aria-current="page"], [data-active="true"]')).filter(Boolean);

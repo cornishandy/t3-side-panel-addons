@@ -1,12 +1,11 @@
 // Build 4736's title spans lost aria-hidden/test IDs, and rows without metadata now
-// carry their provider icons beside the title. Real add-ons + keeper CSS, no live T3.
+// carry their provider icons beside the title. Real add-ons, no live T3.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -34,7 +33,7 @@ body { font:14px var(--font-sans); } #side {width:220px;} ul {margin:0;padding:0
 .items-center {align-items:center;} .ml-auto {margin-left:auto;} .h-5 {height:20px;} .size-4 {width:16px;height:16px;} .text-sm {font-size:14px;} .text-xs {font-size:12px;}
 .font-medium {font-weight:500;} .font-normal {font-weight:400;} .truncate {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 }
-</style><link rel="stylesheet" href="/keeper.css"><link rel="stylesheet" href="/extras.css"></head><body>
+</style><link rel="stylesheet" href="/extras.css"></head><body>
 <div id="side" data-slot="sidebar-content"><ul>${row('current',{active:true})}${row('meta',{metadata:true})}${row('slim',{slim:true})}${row('legacy',{legacy:true,metadata:true})}</ul></div>
 <input aria-label="Thread title" id="rename" value="Rename title"><button id="anchor">Panel</button>
 <script>localStorage.setItem('t3x:settings:v1',JSON.stringify({compactThreads:false,oneRowTitles:false,inlineIcon:false,foldOlder:false,burnTells:true}));window.__T3X_PICK_TEST__={};</script>
@@ -43,13 +42,10 @@ body { font:14px var(--font-sans); } #side {width:220px;} ul {margin:0;padding:0
 test('4736 sidebar hooks preserve fonts, wrapping, suffixes, markers and model-icon anchors', {timeout:60_000}, async t => {
   const chromePath = newestHeadlessChrome();
   assert.ok(fs.existsSync(chromePath), `headless Chrome missing: ${chromePath}`);
-  const keeper = fs.readFileSync(path.join(SRC,'../t3-sidebar-keeper/keeper.mjs'),'utf8');
-  const wrap = vm.runInNewContext(keeper.match(/const WRAP_CSS = (\[[\s\S]*?\]\.join\(""\));/)[1]);
   const server = http.createServer((req,res) => {
     const name = new URL(req.url,'http://x').pathname;
     const file = {'/extras.css':'text/css','/extras.js':'text/javascript'}[name];
-    res.writeHead(200, {'Content-Type':`${file || (name==='/keeper.css'?'text/css':'text/html')}; charset=utf-8`});
-    if (name==='/keeper.css') return res.end(wrap);
+    res.writeHead(200, {'Content-Type':`${file || 'text/html'}; charset=utf-8`});
     if (name==='/font-catalog') return res.end('{"families":[]}');
     if (name==='/state') return res.end('{"localEnvironmentId":"env"}');
     if (name==='/burn') return res.end(JSON.stringify({threads:{current:{tier:'hot',rateUsdPerHour:20,hotForMin:10}}}));
@@ -96,8 +92,7 @@ test('4736 sidebar hooks preserve fonts, wrapping, suffixes, markers and model-i
       assert.equal(result.hidden,false);assert.equal(result.testid,false);
       await attrs([],['data-t3x-fthreadtitles']);
     });
-    await t.test('keeper wraps; tighter rows and selected-title bold reach the new span',async()=>{
-      assert.equal(await ev(`getComputedStyle(document.getElementById('current')).whiteSpace`),'normal');
+    await t.test('tighter rows and selected-title bold reach the new span',async()=>{
       await attrs(['data-t3x-tight']);
       assert.equal(await ev(`getComputedStyle(document.getElementById('current')).lineHeight`),'17.5px');
       assert.equal(await ev(`getComputedStyle(document.getElementById('current')).fontWeight`),'600');

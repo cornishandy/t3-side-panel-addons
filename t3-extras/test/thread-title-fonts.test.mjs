@@ -237,7 +237,7 @@ const fontsCode = SOURCE.slice(SOURCE.indexOf("  const DIGITLESS ="), SOURCE.ind
 function harness(cat) {
   const faces = [], added = new Set(), attrs = new Set();
   const ctx = {
-    disposed: false, pop: null, settings: { fontThreadtitles: { family: "off", size: null }, fontFooter: { family: "off", size: null } }, BASE: "http://fixture/", Map,
+    disposed: false, pop: null, settings: { fontThreadtitles: { family: "off", size: null }, fontFooter: { family: "off", size: null } }, api: (p) => "http://fixture/" + p, Map,
     FontFace: class { constructor(alias, src, options) { Object.assign(this, { alias, src, options }); faces.push(this); }
       load() { return new Promise((resolve, reject) => { this.resolve = () => resolve(this); this.reject = reject; }); } },
     D: { fonts: { add: (f) => added.add(f), delete: (f) => added.delete(f) }, documentElement: { setAttribute: (a) => attrs.add(a), removeAttribute: (a) => attrs.delete(a) } },

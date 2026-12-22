@@ -228,7 +228,7 @@ function harness() {
   const faces = [], added = new Set(), fetches = new Map(), attrs = new Set();
   const settings = { fontHead: { family: "off", size: null }, fontBody: { family: "off", size: null }, fontMain: { family: "off", size: null } };
   const ctx = {
-    disposed: false, pop: { kind: "panel" }, settings, BASE: "http://fixture/", Map,
+    disposed: false, pop: { kind: "panel" }, settings, api: (p) => "http://fixture/" + p, Map,
     FontFace: class { constructor(alias, src, options) { Object.assign(this, { alias, src, options }); faces.push(this); } load() { return new Promise((resolve, reject) => { this.resolve = () => resolve(this); this.reject = reject; }); } },
     W: {},
     CustomEvent: class { constructor(type, init) { this.type = type; this.init = init; } },
