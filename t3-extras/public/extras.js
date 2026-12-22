@@ -2067,7 +2067,7 @@
   /** B's tooltip (Astra round 2, exact wording; "Week" becomes "Month" for monthly plans). */
   function bTooltip(v, now, sidebar = false) {
     const note = v?.note ? ` ${v.note}` : "";
-    const under = sidebar && v?.under ? underText(v.under) : null;
+    const under = sidebar && v?.under ? underText(v.under, v.hasData) : null;
     if (!v?.hasData) return `${v?.name ?? "Lab"} · This Mac.${note} Usage unavailable: ${v?.noMeter ?? "no reading yet"}.${known(v?.age) ? ` Last checked ${fmtAge(v.age)}${v.stale ? " (stale)" : ""}.` : ""}${under ? ` ${under}` : ""}`;
     const lp = v.lp;
     const out = [];
@@ -2102,11 +2102,11 @@
   /** Claude AG's line under Gemini's bar: the lower of its week and 5-hour limits, so it never says
    *  "plenty" while one of them is empty. Drawn only once that reads below 100%: unused, no room at all. */
   const underDrawn = (u) => Boolean(u?.hasData && Math.round(u.minLeft) < 100);
-  function underText(u) {
+  function underText(u, hasBar) {
     if (!u.hasData) return `${u.name}: no reading.`;
     const limit = (word, left, at) => `${word} ${fmtPct(left)} left${known(at) ? `, resets ${fmtWhen(at)}` : ""}`;
     const limits = [limit(u.longWord.toLowerCase(), u.lp.left, u.long.resetsAt), u.short ? limit(u.shortWord, u.sp.left, u.short.resetsAt) : null, u.stale ? "stale" : null].filter(Boolean).join("; ");
-    return underDrawn(u) ? `Thin line: ${u.name}'s ${u.short ? "lower " : ""}limit (${limits}).` : `${u.name}: ${limits}.`;
+    return hasBar && underDrawn(u) ? `Thin line: ${u.name}'s ${u.short ? "lower " : ""}limit (${limits}).` : `${u.name}: ${limits}.`;
   }
   /** Legend lines added when a Fable reading is drawn. The tick sentence only while the tick is drawn. */
   function fableLegend(vs) {
@@ -5472,7 +5472,7 @@
       return h("div", { [OWN]: "composer", class: "t3x-composer" }, btn, meters);
     },
     mount: (anchor, node) => anchor.prepend(node),
-    update(node, vs, now) {
+    update(node, vs, now, all = vs) {
       const btn = node.querySelector(".t3x-handover");
       btn.hidden = !pieceVisible.handover();
       const why = handoverBlocker();
@@ -5489,7 +5489,9 @@
           c.refill ? [" · ", h("span", { class: "t3x-rw", text: "refills " }), c.refill] : null));
       }
       const own = c.scopedTight ? `${c.scopedTight.name}'s own weekly limit, ${fmtPct(c.scopedTight.left)} left; it counts only ${c.scopedTight.name} work. ` : "";
-      meters.title = `${own}${v.hasData ? "Most constrained measured lab right now. " : ""}${bTooltip(v, now)} ${c.unknown.filter((u) => u !== v).map((u) => bTooltip(u, now)).join(" ")} Click for details.`;
+      // Claude AG without a row of its own is not compared; say so when it is the lower one.
+      const ag = all.find((x) => x.id === "agclaude" && x.hasData && x.minLeft < v.minLeft && !vs.includes(x));
+      meters.title = `${own}${v.hasData ? `Most constrained measured lab right now${ag ? `, leaving out ${ag.name}` : ""}. ` : ""}${bTooltip(v, now)} ${c.unknown.filter((u) => u !== v).map((u) => bTooltip(u, now)).join(" ")} Click for details.`;
       meters.setAttribute("aria-label", meters.title);
     },
   };
@@ -5558,7 +5560,8 @@
     }
     if (underDrawn(under)) {
       // An old Gemini reading already fades the whole row.
-      rail.append(h("span", { class: `t3x-under${under.stale && !v.stale ? " t3x-dim" : ""}`, style: `--t3x-lab:${under.colour};--t3x-left:${under.minLeft}%` }));
+      rail.append(h("span", { class: `t3x-under${under.stale && !v.stale ? " t3x-dim" : ""}`, style: `--t3x-lab:${under.colour};--t3x-left:${under.minLeft}%` },
+        under.minLeft < 0.5 ? h("span", { class: "t3x-model-end" }) : null)); // reads 0%: the end cap every used-up thin line has
     }
     if (Number.isFinite(lp.timeLeftExact)) {
       rail.append(h("span", { class: `t3x-pace${sharedReset ? " t3x-both" : ""}`, style: `left:${lp.timeLeftExact}%` }));
@@ -5594,7 +5597,7 @@
       const compact = barsCompact();
       node.classList.toggle("t3x-bars-c", compact);
       const key = labs.map((v) => [
-        viewKey(v), v.long?.resetsAt, v.short?.resetsAt, v.long?.lengthSec,
+        viewKey(v), underDrawn(v.under), v.long?.resetsAt, v.short?.resetsAt, v.long?.lengthSec,
         v.long?.resetsAt > now, v.short?.resetsAt > now, v.barScoped?.resetsAt > now,
         v.sp?.left, v.lp?.left, lowShort(v), lowScoped(v.barScoped), v.lp?.leftExact <= 15,
         v.barScoped?.stale, v.barScoped?.hasStop, scopedPart(v.barScoped, v.stopLeft)?.low, v.shortName, v.colour, v.shortTag, v.longWord,
@@ -10920,7 +10923,7 @@
       noteError("footer", e);
     }
     const now = Date.now();
-    const vs = glanceLabs(currentViews(now), settings.claudeAg);
+    const all = currentViews(now), vs = glanceLabs(all, settings.claudeAg);
     for (const name of ORDER) {
       const f = features[name];
       try {
@@ -10945,7 +10948,7 @@
           }
           f.mount(el, f.node);
         }
-        f.update(f.node, vs, now);
+        f.update(f.node, vs, now, all);
       } catch (e) {
         status[name] = "error";
         noteError(name, e);

@@ -176,7 +176,7 @@ header[data-chat-header]:has([data-t3x="hdr"]:not([hidden])) > div:not([data-wor
   position: absolute;
   inset: calc(100% + 1px) 0 auto;
   height: var(--t3x-model-height);
-  --t3x-track: color-mix(in srgb, var(--t3x-lab) 35%, transparent);
+  --t3x-track: color-mix(in srgb, var(--t3x-lab) 40%, transparent);
 }
 .t3x-under ~ .t3x-pace { bottom: 0; }
 .t3x-other-left {

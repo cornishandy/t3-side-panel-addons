@@ -47,7 +47,7 @@ function productionScript() {
     return src.slice(a, b);
   };
   const bars = cut("    update(node, vs, now) {", "\n  };", src.indexOf("  features.bars = {"));
-  const chip = cut("    update(node, vs, now) {", "\n  };", src.indexOf("  features.composer = {"));
+  const chip = cut("    update(node, vs, now, all = vs) {", "\n  };", src.indexOf("  features.composer = {"));
   const meters = cut("  function sidebarDays(", "  features.bars = {");
   const pieces = cut("  const pieceVisible =", "\n\n  // Header:");
   const key = cut("  const viewKey =", "\n");

@@ -97,6 +97,20 @@ async function withPage(settings, run) {
   }
 }
 
+/** Runs in the page: T3's saved Antigravity reading, in the cache the add-ons read. */
+function seedAntigravity(checkedAt, resetsAt) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open("t3code:connection-runtime", 1);
+    open.onupgradeneeded = () => {
+      const w = (id, kind, windowDurationMins, usedPercent) => ({ id, kind, windowDurationMins, usedPercent, resetsAt: new Date(resetsAt).toISOString() });
+      open.result.createObjectStore("server-config").put({ schemaVersion: 1, environmentId: "local-env", config: { providers: [{ driver: "antigravity", instanceId: "antigravity",
+        usageLimits: { checkedAt: new Date(checkedAt).toISOString(), windows: [w("gemini-weekly", "weekly", 10080), w("3p-weekly", "weekly", 10080, 20), w("3p-5h", "session", 300, 93)] } }] } }, "local-env");
+    };
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => { open.result.close(); resolve(); };
+  });
+}
+
 /** Runs in the page: everything the glance places draw and say. */
 function look() {
   const box = (e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map((n) => Math.round(n * 100) / 100); };
@@ -109,6 +123,7 @@ function look() {
     numbers: rows.map((r) => r.querySelector(".t3x-main-left").textContent),
     line: line && { left: line.style.getPropertyValue("--t3x-left"), box: box(line), inGemini: gemini.contains(line), row: box(gemini), rail: box(line.parentElement),
       pace: box(line.parentElement.querySelector(".t3x-pace")), opacity: getComputedStyle(line).opacity },
+    cap: Boolean(line?.querySelector(".t3x-model-end")), chipTip: document.querySelector(".t3x-meters").title,
     tip: gemini?.title, said: bars.getAttribute("aria-label"),
     glyphs: document.querySelectorAll(".t3x-glyph").length, header: document.querySelector(".t3x-hdr-usage").getAttribute("aria-label"),
     headerTips: [...document.querySelectorAll(".t3x-glyph")].map((g) => g.title).join("\n"), chip: document.querySelector(".t3x-meter-text").textContent,
@@ -148,6 +163,7 @@ test("thin line (default): no trace while unused; once used it hangs under Gemin
 test("thin line: follows the lower limit, stays silent when low, and leaves the header and composer alone", { timeout: 30_000 }, () => withPage({}, async ({ show, look }) => {
   await show(state([38, 22]), LINE);
   const used = await look();
+  assert.match(used.chipTip, /^Most constrained measured lab right now\. Gemini/, "62% left is not lower than Gemini's 59%");
   for (const [ag, left] of [[[20, 93], "7%"], [[91, 80], "9%"], [[100, 60], "0%"]]) {
     await show(state(ag), `document.querySelector(".t3x-under")?.style.getPropertyValue("--t3x-left")===${JSON.stringify(left)}`); // redraws on Claude AG's numbers alone
     const now = await look();
@@ -157,7 +173,14 @@ test("thin line: follows the lower limit, stays silent when low, and leaves the 
     assert.equal(now.glyphs, 3);
     assert.doesNotMatch(now.header + now.headerTips + now.chip, /Claude AG/);
     assert.match(now.chip, /^Gemini 59%/);
+    assert.match(now.chipTip, /^Most constrained measured lab right now, leaving out Claude AG\. Gemini/, "the chip never overclaims");
+    assert.equal(now.cap, left === "0%", "only a used-up line has the end cap");
   }
+}));
+
+test("the line appears the moment Claude AG stops reading 100%", { timeout: 20_000 }, () => withPage({}, async ({ show }) => {
+  await show(state([0.49, 0]), said("Claude AG Week 100% left") + "&&" + NO_LINE);
+  await show(state([0.51, 0]), LINE); // both round to 99.5 in the shared redraw key
 }));
 
 test("old readings: the row fades once, or the line alone when only Claude AG is old", { timeout: 20_000 }, () => withPage({}, async ({ ev, show }) => {
@@ -171,6 +194,20 @@ test("old readings: the row fades once, or the line alone when only Claude AG is
   }
 }));
 
+test("no Gemini bar: nothing to hang a line on, and nothing claims there is one", { timeout: 20_000 }, () => withPage({}, async ({ ev, wait, show, look }) => {
+  await show(state([20, 93], { gemini: false }), 'document.querySelectorAll(".t3x-bar").length===2');
+  assert.deepEqual([(await look()).names, (await look()).line], [["Claude", "Codex"], null], "Gemini absent");
+  // T3's own saved reading, with a percentage for Claude AG but none for Gemini.
+  await ev(`(${seedAntigravity})(${NOW - MIN},${NOW + 3 * DAY})`);
+  await show(state(null, { gemini: false }), '!!document.querySelector(".t3x-unavailable")');
+  const unread = await ev('(()=>{const r=document.querySelector(".t3x-unavailable").closest(".t3x-bar");return {text:r.innerText,tip:r.title,said:document.querySelector(".t3x-bars").getAttribute("aria-label"),line:!!document.querySelector(".t3x-under")}})()');
+  assert.match(unread.text, /^Gemini[\s\S]*unavailable$/);
+  assert.equal(unread.line, false);
+  assert.match(unread.tip, /Usage unavailable: .* Claude AG: week 80% left, resets [^;]+; 5-hour 7% left/);
+  assert.doesNotMatch(unread.tip, /Thin line/);
+  assert.match(unread.said, /Gemini — · unavailable[^;]*; Claude AG Week 80% left, 5-hour 7% left/);
+}));
+
 test("full row: an ordinary lab again, right after Gemini, in all three places", { timeout: 20_000 }, () => withPage({ claudeAg: "row" }, async ({ show, look }) => {
   await show(state([91, 80]), 'document.querySelectorAll(".t3x-bar").length===4');
   const row = await look();
@@ -180,6 +217,7 @@ test("full row: an ordinary lab again, right after Gemini, in all three places",
   assert.equal(row.glyphs, 4);
   assert.match(row.header, /Gemini[^;]*; Claude AG 9% left/);
   assert.match(row.chip, /^Claude AG 9%/);
+  assert.match(row.chipTip, /^Most constrained measured lab right now\. /);
   assert.doesNotMatch(row.tip, /Claude AG/);
 }));
 

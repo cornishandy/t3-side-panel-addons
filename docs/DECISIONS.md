@@ -115,7 +115,8 @@ Andy: "make the claude ag bar miniscule or add option to show/hide it. or think 
 
 - **Thin line by default:** nothing while it reads 100%; once some is used, a 2 px line hangs in the gap under Gemini's bar. An always-on line was still the longest mark in the block. A line that shrinks Gemini's bar (as Fable's does Claude's) would have moved things on first use.
 - **The lower of its two limits:** a line for the week alone could say "plenty" while the 5-hour limit is empty.
-- **Full colour, tinted track:** faded already means an old reading here. The tint keeps "used up" apart from "unused", when no line is drawn.
+- **Full colour, tinted track, end cap at 0%:** faded already means an old reading here. The tint and the cap (the one Fable's line has) keep "used up" apart from "unused", when no line is drawn.
+- **Gemini's pace mark stops at its bar** while the line is drawn (2 px shorter), since Claude AG resets at another time. Nothing else about Gemini changes.
 - **Never louder:** no amber, no text line, no taller row. Anyone who needs warnings can choose *Full row*.
 - **Header and composer only as a full row:** in the 14 px header glyph the line squashed Gemini's 5-hour tank. The composer never names a lab that has no row.
 - **Display only (`glanceLabs`):** Claude AG rides on Gemini's view as `under` and never joins Gemini's own limits, so the tightest-limit maths, the forecasts, the history and the popup are unchanged.

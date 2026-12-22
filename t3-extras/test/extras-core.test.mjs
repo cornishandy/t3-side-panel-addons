@@ -1437,8 +1437,10 @@ test("Gemini's sidebar tooltip says what the line is, with both limits; the head
   assert.doesNotMatch(unused, /Thin line/, "no line is drawn, so none is described");
   assert.match(C.bTooltip(gem([AG5({ usedPercent: undefined }), GEMW, AGW({ usedPercent: undefined })]), NOW, true), /Claude AG: no reading\./);
   assert.doesNotMatch(C.bTooltip(gem([AG5(), GEMW, AGW()]), NOW), /Claude AG/, "the header draws no line");
-  // Gemini unread while Claude AG is read: what is known is still said.
-  assert.match(C.bTooltip(gem([AG5(), AGW({ usedPercent: 20 })]), NOW, true), /^Gemini · This Mac\. Usage unavailable: .*Thin line: Claude AG's lower limit \(week 80% left/);
+  // Gemini unread while Claude AG is read: its numbers are still said, but there is no bar to hang a line on.
+  const noBar = C.bTooltip(gem([AG5(), AGW({ usedPercent: 20 })]), NOW, true);
+  assert.match(noBar, /^Gemini · This Mac\. Usage unavailable: .* Claude AG: week 80% left, resets [^;]+; 5-hour 100% left\.$/);
+  assert.doesNotMatch(noBar, /Thin line/);
 });
 
 test("a provider turned off in T3 shows no reading: neither its saved one nor lab-usage's (Astra, final OK)", () => {
