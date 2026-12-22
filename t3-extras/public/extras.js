@@ -228,12 +228,12 @@
     if (/^(?:failed|interrupted|error)\b/i.test(dom)) return "dont-settle";
     return "other";
   }
-  /** /needs can be a minute behind /settle: drop the asks /settle has already seen answered or replaced.
-   *  Settled and snoozed threads have no reading there, so theirs stay. */
+  /** /needs can be a minute behind /settle: keep only the asks /settle still finds open on that same reply.
+   *  It doesn't look at settled or snoozed threads (no row, or n is null), so theirs stay. */
   function currentAsks(needsThreads, settleThreads) {
     return Object.fromEntries(Object.entries(needsThreads ?? {}).filter(([id, ask]) => {
       const t = settleThreads?.[id];
-      return !t || t.state === "none" || (t.state === "needs" && t.replyId === ask.replyId);
+      return !t || t.n === null || (t.state === "needs" && t.replyId === ask.replyId);
     }));
   }
   function isFailureHold(settleInfo, domStatusText = "") {

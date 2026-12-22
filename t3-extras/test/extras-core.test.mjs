@@ -1897,8 +1897,8 @@ test("sidebar result status groups & section order: defaults, normalization, mov
   assert.equal(C.classifyRowResultGroup({ state: "read" }, { n: 1 }), "read-first");
   assert.equal(C.classifyRowResultGroup({ state: "hold" }, { n: 1 }), "dont-settle");
   // currentAsks applies the same rule to the red counts and closed headers.
-  const asks = { answered: { n: 1, replyId: "a" }, replaced: { n: 1, replyId: "b1" }, open: { n: 2, replyId: "c" }, snoozed: { n: 1, replyId: "d" }, settled: { n: 1, replyId: "e" } };
-  const readings = { answered: { state: "working", replyId: "a" }, replaced: { state: "needs", replyId: "b2" }, open: { state: "needs", replyId: "c" }, snoozed: { state: "none", replyId: "d" } };
+  const asks = { answered: { n: 1, replyId: "a" }, replaced: { n: 1, replyId: "b1" }, open: { n: 2, replyId: "c" }, snoozed: { n: 1, replyId: "d" }, settled: { n: 1, replyId: "e" }, finished: { n: 1, replyId: "f" } };
+  const readings = { answered: { state: "working", replyId: "a", n: 0 }, replaced: { state: "needs", replyId: "b2", n: 1 }, open: { state: "needs", replyId: "c", n: 2 }, snoozed: { state: "none", replyId: "d", n: null }, finished: { state: "none", replyId: "f", n: 0 } };
   assert.deepEqual(Object.keys(C.currentAsks(asks, readings)), ["open", "snoozed", "settled"]);
   assert.deepEqual(Object.keys(C.currentAsks(asks, null)), Object.keys(asks), "without /settle, /needs stands");
   assert.deepEqual(Object.keys(C.currentAsks(null, readings)), []);

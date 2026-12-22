@@ -112,10 +112,9 @@ test("explicit empty requests stay clear in old tables and the group preview", (
     for (const empty of ["none", "**None.**", "none yet", "—", "no open items"]) {
       const text = "---\n| " + label + " | | |\n|---|---|---|\n| Needs you | " + empty + " | |";
       const footer = parseReplyFooter(text);
-      const needsOverride = parseNeedsFooter(text);
-      assert.equal(needsOverride.kind, "clear", text);
+      assert.equal(parseNeedsFooter(text).kind, "clear", text);
       assert.equal(classifyThreadState({ lastMsgRole: "assistant", lastReplyId: "r", leftReplyId: "r",
-        footer, needsOverride }).autoSettleAllowed, true, text);
+        footer }).autoSettleAllowed, true, text);
     }
   }
 });
@@ -628,34 +627,91 @@ test("an open, missing or stale reading action cannot dismiss the current reply"
   }
   assert.equal(classifyThreadState({...facts,settledOverride:"active"},done).autoSettleAllowed,false);
   for (const extra of [{pinned:true},{pendingRequestCount:1},{activeRun:true},{activeChildRun:true},
-                       {latestRunStatus:"failed"},{autoSettleDisabled:true},{needsOverride:{n:1,replyId:"current"}},{keepOpenAsked:true}]) {
+                       {latestRunStatus:"failed"},{autoSettleDisabled:true},{asking:{n:1,replyId:"older",topics:["Pick one"]}},{keepOpenAsked:true}]) {
     assert.equal(classifyThreadState({...facts,...extra},done).autoSettleAllowed,false);
   }
 });
 
-test("an ask from /needs counts only while its reply is still the latest message", () => {
+test("the reply that asked is the one the state names, even when a later reply is the latest", () => {
   const facts = { lastMsgRole: "assistant", lastReplyId: "r2", latestRunStatus: "completed",
-    lastReplyAtMs: 10000, lastHumanVisitAtMs: 20000, footer: { verdict: "read" } };
-  const ask = (replyId) => ({ needsOverride: { n: 2, topics: ["Pick a colour"], replyId } });
-  const same = classifyThreadState({ ...facts, ...ask("r2") });
-  assert.deepEqual([same.state, same.n, same.topics], ["needs", 2, ["Pick a colour"]]);
-  // A newer reply replaced it, or it carries no reply id at all.
-  for (const old of ["r1", undefined, null]) assert.equal(classifyThreadState({ ...facts, ...ask(old) }).state, "read");
-  // Andy answered: the thread goes straight to Working, or waits for the reply.
-  const answered = { ...facts, lastMsgRole: "user", ...ask("r2") };
-  assert.equal(classifyThreadState({ ...answered, activeRun: true }).state, "working");
-  assert.deepEqual([classifyThreadState(answered).state, classifyThreadState(answered).holdKind], ["hold", "awaiting-reply"]);
-  // The reply's own footer and a waiting question card never depend on /needs.
-  assert.equal(classifyThreadState({ ...facts, footer: { verdict: null, needsCount: 1, needsItems: ["x"] } }).state, "needs");
-  assert.equal(classifyThreadState({ ...answered, pendingRequestCount: 1 }).state, "needs");
+    lastReplyAtMs: 10000, lastHumanVisitAtMs: 20000, footer: { verdict: "green" } };
+  const asked = classifyThreadState({ ...facts, asking: { replyId: "r1", replyAt: 5000, n: 2, topics: ["Pick a colour", "Pick a size"] } });
+  assert.deepEqual([asked.state, asked.replyId, asked.replyAt, asked.n, asked.reason], ["needs", "r1", 5000, 2, "Pick a colour"]);
+  assert.equal(asked.autoSettleAllowed || asked.manualDoneReady, false);
+  assert.equal(classifyThreadState({ ...facts, asking: null }).state, "read");
+  // The latest reply's own footer and a waiting question card stand on their own.
+  const own = classifyThreadState({ ...facts, footer: { verdict: null, needsCount: 1, needsItems: ["x"] } });
+  assert.deepEqual([own.state, own.replyId, own.n], ["needs", "r2", 1]);
+  assert.equal(classifyThreadState({ ...facts, lastMsgRole: "user", pendingRequestCount: 1 }).state, "needs");
+  // Settled and snoozed threads aren't looked at here, so /needs keeps speaking for them. A finished one is.
+  assert.deepEqual([{ snoozed: true }, { settled: true }, { movieCompanionFinish: true }].map((x) => {
+    const { state, n } = classifyThreadState({ ...facts, ...x });
+    return [state, n];
+  }), [["none", null], ["none", null], ["none", 0]]);
 });
 
-test("leaving one reply cannot clear a skimmed peer, supersede Keep or silence new needs", async () => {
+test("an ask stays open until the person answers it or a later footer replaces it", async () => {
+  const { scanSettleFacts } = await import("../settle-sql-worker.mjs");
+  const { DatabaseSync } = await import("node:sqlite");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(tmpdir() + "/open-asks-"), statev2 = dir + "/fixture.sqlite";
+  const db = new DatabaseSync(statev2);
+  const ASK = "Which one?\n\n---\n\n- **Status:** 🔴 Don't settle yet\n- **Needs you:** 🔴 1. Pick A or B";
+  const CLEAR = "Done.\n\n---\n\n- **Status:** 🟢 Done\n- **Needs you:** none";
+  // A finished old table with its ask in the fold below it, as a long watch report wrote it.
+  const FOLD = "Report.\n\n---\n\n| 🟢 Safe to settle | all good | |\n|---|---|--:|\n| Done | checks | 1 min |\n\n<details><summary>Needs you (1)</summary>\n\n| Needs you | **1. Approve the push** | |\n\n</details>";
+  const said = (text, extra = {}) => ["assistant", { text, ...extra }];
+  const user = (text, extra = {}, id = "", run = "run") => ["user", { text, createdBy: "user", ...extra }, id, run];
+  const agent = (text) => user(text, { createdBy: "agent" });
+  const cases = {
+    latest: [[said(ASK)], "needs"],
+    followUp: [[said(ASK), said("One more thing I noticed.")], "needs"],
+    report: [[said(ASK), user("helper finished", { delegatedCompletion: {} }), said("The helper is back.")], "needs"],
+    agentNote: [[said(ASK), agent("a scheduled check"), said("Checked, nothing new.")], "needs"],
+    compact: [[said(ASK), user("/compact")], "needs"],
+    resume: [[said(ASK), user("continue", {}, "limit-resume:1")], "needs"],
+    noTurn: [[said(ASK), user("/model opus", {}, "", null)], "needs"],
+    farBack: [[said(ASK), ...Array.from({ length: 40 }, (_, i) => said(`Step ${i}`))], "needs"],
+    fold: [[said(FOLD)], "needs"],
+    answered: [[said(ASK), user("A")], "answered"],
+    skill: [[said(ASK), user("/model-review go")], "answered"],
+    card: [[said(ASK), user("/compact it is", {}, "async-answer:1")], "answered"],
+    answeredThenShort: [[said(ASK), user("A"), said("On it.")], "answered"],
+    helper: [[said(ASK), agent("Take A."), said("Taking A.")], "answered"],
+    replaced: [[said(ASK), said(CLEAR)], "answered"],
+  };
+  try {
+    db.exec(`
+      CREATE TABLE orchestration_v2_projection_threads(thread_id, updated_at, created_at, payload_json, archived_at, deleted_at);
+      CREATE TABLE orchestration_v2_projection_messages(thread_id, message_id, role, run_id, created_at, payload_json, streaming);
+      CREATE TABLE orchestration_v2_projection_runs(thread_id, ordinal, status, requested_at);
+      CREATE TABLE orchestration_v2_projection_runtime_requests(thread_id, status);
+      CREATE TABLE orchestration_events(sequence INTEGER PRIMARY KEY, aggregate_kind, stream_id, event_type, occurred_at, payload_json);
+    `);
+    const addThread = db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,1,1,?,null,null)");
+    const addMessage = db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,0)");
+    for (const [name, [messages]] of Object.entries(cases)) {
+      addThread.run(name, JSON.stringify(name === "helper" ? { group: { id: "g" }, lineage: { parentThreadId: "latest", relationshipToParent: "subagent" } } : {}));
+      messages.forEach(([role, payload, id = "", run = "run"], i) =>
+        addMessage.run(name, id || `${name}-${i}`, role, run, new Date(Date.UTC(2026, 11, 1, 0, i)).toISOString(), JSON.stringify(payload)));
+    }
+    const { ok, facts } = scanSettleFacts({ statev2 });
+    assert.ok(ok);
+    for (const [name, [, want]] of Object.entries(cases)) {
+      const { state, replyId, autoSettleAllowed } = classifyThreadState({ ...facts[name], lastHumanVisitAtMs: Date.UTC(2027, 0, 1) }, { mode: "done", replyId: facts[name].lastReplyId });
+      assert.equal(state === "needs", want === "needs", name);
+      if (want === "needs") assert.deepEqual([replyId, autoSettleAllowed], [`${name}-0`, false], `${name} names the reply that asked, and Done can't settle it`);
+    }
+  } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("leaving one reply cannot clear a skimmed peer or supersede Keep", async () => {
   const { createSettle } = await import("../settle.mjs");
   const { mkdtempSync, rmSync, readFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const dir = mkdtempSync(tmpdir() + "/t3-reading-");
-  let now = 20000, needs = {};
+  let now = 20000;
   const facts = Object.fromEntries(["a","b","reopened"].map(id => [id,{
     lastMsgRole:"assistant",lastReplyId:"msg-"+id,lastReplyAtMs:1000,lastHumanVisitAtMs:12000,
     latestRunStatus:"completed",footer:{verdict:"green"},settledOverride:id==="reopened" ? "active" : null,
@@ -664,7 +720,7 @@ test("leaving one reply cannot clear a skimmed peer, supersede Keep or silence n
   const source = `import {parentPort} from "node:worker_threads";
     parentPort.on("message",({id})=>parentPort.postMessage({ok:true,id,facts:${JSON.stringify(facts)}}));`;
   const api = createSettle({statev2:dir, holdsFile:dir+"/holds.json", statusFile:dir+"/view.json",
-    now:()=>now, getNeedsThreads:()=>needs, workerUrl:new URL("data:text/javascript," + encodeURIComponent(source))});
+    now:()=>now, workerUrl:new URL("data:text/javascript," + encodeURIComponent(source))});
   const open = id => api.updateView(new URLSearchParams({tab:"one",active:id}));
   try {
     open("a");
@@ -697,11 +753,6 @@ test("leaving one reply cannot clear a skimmed peer, supersede Keep or silence n
     assert.equal(disk().threads.reopened.autoSettleAllowed,false);
     const valid = () => api.confirmDone("one",input.threadId,done.thread.holdAt,members);
     assert.ok(valid());
-    needs = {reopened:{n:1,replyId:"older"}};
-    assert.ok(valid(),"an ask from an earlier reply does not block Done");
-    needs = {reopened:{n:1,replyId:"msg-reopened"}};
-    assert.equal(valid(),false);
-    needs = {};
     now++; open("reopened");
     assert.ok(api.applyHold({...input,action:"keep"},"one").ok);
     assert.equal(valid(),false);
@@ -817,21 +868,21 @@ test("bounded history treats missing visits as unread and keeps old instructions
   try {
     db.exec(`
       CREATE TABLE orchestration_v2_projection_threads(thread_id, updated_at, created_at, payload_json, archived_at, deleted_at);
-      CREATE TABLE orchestration_v2_projection_messages(thread_id, message_id, role, created_at, payload_json, streaming);
+      CREATE TABLE orchestration_v2_projection_messages(thread_id, message_id, role, run_id, created_at, payload_json, streaming);
       CREATE TABLE orchestration_v2_projection_runs(thread_id, ordinal, status, requested_at);
       CREATE TABLE orchestration_v2_projection_runtime_requests(thread_id, status);
       CREATE TABLE orchestration_events(sequence INTEGER PRIMARY KEY, aggregate_kind, stream_id, event_type, occurred_at, payload_json);
       CREATE INDEX streams ON orchestration_events(aggregate_kind, stream_id, sequence);
       INSERT INTO orchestration_v2_projection_threads VALUES ('a',1,1,'{}',null,null), ('b',1,1,'{}',null,null),
         ('settled',1,1,'{"settledAt":"today"}',null,null);
-      INSERT INTO orchestration_v2_projection_messages VALUES ('a','early','user','2026-01-01','{"text":"keep this thread open"}',0);
+      INSERT INTO orchestration_v2_projection_messages VALUES ('a','early','user','r','2026-01-01','{"text":"keep this thread open"}',0);
       INSERT INTO orchestration_events VALUES (1,'thread','a','thread.visit-recorded',null,'{"opens":{"openedAt":100}}');
       WITH RECURSIVE n(i) AS (VALUES (2) UNION ALL SELECT i+1 FROM n WHERE i<1000)
         INSERT INTO orchestration_events SELECT i,'thread','a','message.updated',null,'{}' FROM n;
       INSERT INTO orchestration_events VALUES (1001,'thread','b','thread.visit-recorded',null,'{"opens":{"openedAt":200}}');
       INSERT INTO orchestration_v2_projection_runs VALUES ('b',1,'running','2026-01-01');
     `);
-    const msg=db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES ('a',?,'assistant','2026-01-02','{}',0)");
+    const msg=db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES ('a',?,'assistant','r','2026-01-02','{}',0)");
     for(let i=0;i<32;i++)msg.run("m"+i);
     const {ok,facts}=scanSettleFacts({statev2});
     assert.ok(ok);

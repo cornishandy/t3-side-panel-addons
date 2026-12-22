@@ -404,6 +404,7 @@ test("wrong Host is refused (DNS rebinding), and so is a foreign Origin with the
   // The test server runs on a spare port, so the allowed Host is that port; the real one is 8793.
   assert.equal((await get("/version", { Host: `evil.example:${port}` })).status, 421);
   assert.equal((await get("/extras.js", { Origin: "https://evil.example" })).status, 403);
+  assert.equal((await get("//[bad")).status, 400, "an address that can't be read stops before any route");
 });
 
 test("T3's origin gets CORS + private-network headers; OPTIONS answers; writes are refused", async () => {
@@ -812,7 +813,7 @@ test("a failed refresh is unavailable, only a different reply is changed", async
   const fixture = path.join(tmp,"reading");
   fs.mkdirSync(fixture);
   fs.cpSync(path.join(install,"public"), path.join(fixture,"public"), {recursive:true});
-  for (const f of ["settle.mjs","settle-core.mjs","settle-sql-worker.mjs","fonts.json","font-about.json"])
+  for (const f of ["settle.mjs","settle-core.mjs","settle-sql-worker.mjs","needs-core.mjs","fonts.json","font-about.json"])
     fs.copyFileSync(path.join(SRC,f), path.join(fixture,f));
   writeToken(fixture);
   fs.writeFileSync(path.join(fixture,"needs.mjs"),"export const createNeeds = () => ({tick:async()=>({ok:false,error:'timeout'})});"); // Done never waits for it
@@ -828,12 +829,12 @@ test("a failed refresh is unavailable, only a different reply is changed", async
     try {
       db.exec(`
         CREATE TABLE orchestration_v2_projection_threads(thread_id, updated_at, created_at, payload_json, archived_at, deleted_at);
-        CREATE TABLE orchestration_v2_projection_messages(thread_id, message_id, role, created_at, payload_json, streaming);
+        CREATE TABLE orchestration_v2_projection_messages(thread_id, message_id, role, run_id, created_at, payload_json, streaming);
         CREATE TABLE orchestration_v2_projection_runs(thread_id, ordinal, status, requested_at);
         CREATE TABLE orchestration_v2_projection_runtime_requests(thread_id, status);
         CREATE TABLE orchestration_events(sequence INTEGER PRIMARY KEY, aggregate_kind, stream_id, event_type, occurred_at, payload_json);
         INSERT INTO orchestration_v2_projection_threads VALUES ('ready',1,1,'{}',null,null);
-        INSERT INTO orchestration_v2_projection_messages VALUES ('ready','last','assistant','2026-01-01','{}',0);
+        INSERT INTO orchestration_v2_projection_messages VALUES ('ready','last','assistant','run','2026-01-01','{}',0);
         INSERT INTO orchestration_v2_projection_runs VALUES ('ready',1,'completed','2026-01-01');
       `);
     } finally {db.close();}

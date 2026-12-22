@@ -56,7 +56,6 @@ export function createSettle(opts = {}) {
   const statev2 = opts.statev2 ?? path.join(home, ".t3/userdata/statev2.sqlite");
   const holdsFile = opts.holdsFile ?? null;
   const statusFile = opts.statusFile ?? null;
-  const getNeedsThreads = typeof opts.getNeedsThreads === "function" ? opts.getNeedsThreads : () => null;
   const log = opts.log ?? (() => {});
   const now = opts.now ?? (() => Date.now());
   const timeoutMs = Number(opts.timeoutMs) || 4500;
@@ -159,16 +158,14 @@ export function createSettle(opts = {}) {
       if (rawFacts[id]?.lastReplyId !== reply) departed.delete(id);
     }
     const factsById = {};
-    const needsMap = getNeedsThreads() || {};
     const prelim = {};
     for (const [tid, facts] of Object.entries(rawFacts)) {
       const hold = holds[tid] || null;
       const pending = pendingDone.get(tid);
       const explicit = Boolean(pending && hold?.mode === "done" && pending.at === hold.at &&
         pending.replyId === facts.lastReplyId && views.has(pending.tab));
-      const needsOverride = needsMap[tid] || null;
       const detail = factsById[tid] = {
-        ...facts, needsOverride, activeView: open.includes(tid), leftReplyId: departed.get(tid),
+        ...facts, activeView: open.includes(tid), leftReplyId: departed.get(tid),
         activeElsewhere: explicit && [...views].some(([id,v]) => id !== pending.tab && v.active === tid),
         hasDraft: drafts.has(tid), explicitDone: explicit,
       };

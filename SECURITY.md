@@ -21,7 +21,7 @@ A fake listener can send fake numbers, tiers and chain labels. It cannot put cod
 
 The service answers only requests that carry this install's token (`?k=`, 128 random bits, compared in constant time). It also refuses other Host names and any other page's Origin, even with the token. T3's desktop app strips its own Origin header, so a request without one is accepted when the token is right. This keeps web pages in any browser on this Mac from reading the service or sending it a Done.
 
-The token is not a secret from other accounts on this Mac. It is stored in `loader-key.json` (mode 0600), but the keeper also writes it into T3's page inside `app.asar`, which every account can read. So these are browser defences only: they are not proof of which account connected, and there is no peer-account check. The token never goes on a command line or into a log.
+The token is not a secret from other accounts on this Mac. It is stored in `loader-key.json` (mode 0600), but the keeper also writes it into T3's page inside `app.asar`, which every account can read. So these are browser defences only: they are not proof of which account connected, and there is no peer-account check. The token never goes on a command line or into a log. T3's own web cache keeps it in the addresses of the font files it saved.
 
 ## What the signature covers
 

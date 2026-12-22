@@ -8,6 +8,7 @@
 import { parentPort } from "node:worker_threads";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
+import { isAnswer, parseNeedsFooter } from "./needs-core.mjs";
 import { KEEP_OPEN_RE, parseReplyFooter } from "./settle-core.mjs";
 
 const ACTIVE_RUNS = new Set(["queued", "preparing", "starting", "running", "waiting"]);
@@ -78,11 +79,11 @@ export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
 
     if (threadRows.length > 400) return { ok: false, error: "incomplete", facts: {} };
     const stmtMsgs = db.prepare(`
-      SELECT message_id, role, created_at, payload_json
+      SELECT message_id, role, run_id, created_at, payload_json
       FROM orchestration_v2_projection_messages
       WHERE thread_id = ? AND streaming = 0
       ORDER BY created_at DESC, message_id DESC
-      LIMIT 25
+      LIMIT 500
     `);
     const stmtUserKeep = db.prepare(`
       SELECT json_extract(payload_json, '$.text') AS text
@@ -154,23 +155,33 @@ export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
       const groupId = typeof p.group?.id === "string" && p.group.id.trim() ? p.group.id.trim() : null;
       const isSubagent = Boolean(p.lineage?.parentThreadId) || p.lineage?.relationshipToParent === "subagent";
 
-      // Latest non-housekeeping message
+      // The latest non-housekeeping message, and the ask still open: reading back, the first footer or answer
+      // decides. A reply without a footer leaves an earlier ask open. A helper's asks are for the agent that
+      // started it, so there any message is an answer. Rows are read one at a time, a few in all.
       let lastMsgRole = null;
       let lastReplyId = null;
       let lastReplyAtMs = null;
       let lastReplyText = "";
       let footer = { format: "none", verdict: null, reason: null, needsItems: [], needsCount: 0 };
-      for (const m of stmtMsgs.all(tid)) {
+      let asking = null;
+      for (const m of stmtMsgs.iterate(tid)) {
         const mp = safeJson(m.payload_json);
         if (m.role === "user" && isHousekeeping(mp)) continue;
-        lastMsgRole = m.role;
-        lastReplyId = m.message_id || null;
-        lastReplyAtMs = isoMs(m.created_at);
-        if (m.role === "assistant") {
-          lastReplyText = typeof mp?.text === "string" ? mp.text : "";
-          footer = parseReplyFooter(lastReplyText);
+        const text = typeof mp?.text === "string" ? mp.text : "";
+        if (!lastMsgRole) {
+          lastMsgRole = m.role;
+          lastReplyId = m.message_id || null;
+          lastReplyAtMs = isoMs(m.created_at);
+          if (m.role === "assistant") {
+            lastReplyText = text;
+            footer = parseReplyFooter(text);
+          }
         }
-        break;
+        if (m.role === "assistant") {
+          const { kind, n, topics } = parseNeedsFooter(text);
+          if (n > 0) asking = { replyId: m.message_id, replyAt: isoMs(m.created_at), n, topics };
+          if (kind !== "none") break;
+        } else if (isSubagent || isAnswer({ id: m.message_id, createdBy: mp?.createdBy ?? "user", text, run: m.run_id })) break;
       }
 
       const proj = projectById.get(row.project_id) || null;
@@ -224,6 +235,7 @@ export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
         lastMsgRole,
         lastReplyId,
         lastReplyAtMs,
+        asking,
         lastHumanVisitAtMs,
         keepOpenAsked,
         movieCompanionFinish,

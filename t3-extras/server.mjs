@@ -113,7 +113,6 @@ let needsCatchupTimer = null;
 function needsTick() {
   if (needsCatchupTimer) { clearTimeout(needsCatchupTimer); needsCatchupTimer = null; }
   needsTicking ??= loadNeeds().then((api) => (api ? api.tick() : null)).then((snap) => {
-    if (snap?.threads && typeof snap.threads === "object") latestNeedsThreads = snap.threads;
     if (snap?.stats?.partial && Date.now() - needsAskedAt < ACTIVE_FOR_MS && !needsCatchupTimer) {
       needsCatchupTimer = setTimeout(() => {
         needsCatchupTimer = null;
@@ -166,7 +165,6 @@ async function dispatchReadingAction(target, replyId, action, snapshot) {
 }
 let settleTicking = null;
 let settleLoad = null;
-let latestNeedsThreads = null;
 function loadSettle() {
   if (!settleLoad) {
     settleLoad = (async () => {
@@ -179,7 +177,6 @@ function loadSettle() {
         statev2: process.env.T3X_STATEV2 || undefined,
         holdsFile: process.env.T3X_READ_HOLDS || path.join(DIR, "read-holds.json"),
         statusFile: process.env.T3X_SETTLE_STATUS || path.join(DIR, "settle-status.json"),
-        getNeedsThreads: () => latestNeedsThreads,
       });
     })();
   }
@@ -778,7 +775,9 @@ function send(res, status, body, headers = {}) {
 }
 
 export function handler(req, res) {
-  const url = new URL(req.url, `http://127.0.0.1:${LISTEN_PORT}`);
+  const base = `http://127.0.0.1:${LISTEN_PORT}`;
+  if (!URL.canParse(req.url, base)) return send(res, 400, "bad request");
+  const url = new URL(req.url, base);
   const g = guard(req.headers, url.searchParams.get("k"), TOKEN, LISTEN_PORT);
   url.searchParams.delete("k"); // no route below sees it
   if (!g.hostOk) return send(res, 421, "wrong host");
@@ -817,7 +816,6 @@ export function handler(req, res) {
     const first = needsAskedAt === 0;
     needsAskedAt = Date.now();
     const answer = () => needsSnapshot().then((snap) => {
-      if (snap?.threads && typeof snap.threads === "object") latestNeedsThreads = snap.threads;
       if (!res.headersSent) send(res, 200, JSON.stringify(snap), { ...cors, "Content-Type": "application/json" });
     }, () => {
       if (!res.headersSent) send(res, 200, JSON.stringify({ ok: false, asOf: null, error: "read", threads: {} }), { ...cors, "Content-Type": "application/json" });

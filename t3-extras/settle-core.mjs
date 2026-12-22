@@ -449,7 +449,6 @@ export function classifyThreadState(facts, hold = null) {
   const keepOpenAsked = Boolean(f.keepOpenAsked);
   const movieCompanionFinish = Boolean(f.movieCompanionFinish);
   const footer = f.footer || { format: "none", verdict: null, reason: null, needsItems: [], needsCount: 0 };
-  const needsOverride = f.needsOverride || null;
 
   const base = {
     state: "none",
@@ -469,25 +468,22 @@ export function classifyThreadState(facts, hold = null) {
     more: 0,
   };
 
-  if (settled) return { ...base, reason: "Already settled" };
-  if (snoozed) return { ...base, reason: "Snoozed" };
+  // n: null means the asks weren't looked at here. /needs covers these.
+  if (settled) return { ...base, n: null, reason: "Already settled" };
+  if (snoozed) return { ...base, n: null, reason: "Snoozed" };
 
   // Priority 1: Needs you (even if a run is paused in 'waiting' on a live card!)
-  const footerNeedsN = lastMsgRole === "assistant" ? (Number(footer.needsCount) || 0) : 0;
-  // /needs can be a minute behind, so its asks count only while the reply they came from is still the latest.
-  const overrideN = lastMsgRole === "assistant" && lastReplyId && needsOverride?.replyId === lastReplyId
-    ? Number(needsOverride.n) || 0 : 0;
-  if (pendingRequests > 0 || overrideN > 0 || footerNeedsN > 0) {
-    const topics = overrideN > 0
-      ? (needsOverride.topics || []).slice(0, 5)
-      : footerNeedsN > 0
-        ? (footer.needsItems || []).slice(0, 5)
-        : ["Question or approval waiting"];
-    const totalN = Math.max(pendingRequests, overrideN, footerNeedsN);
+  const asks = f.asking ?? { replyId: lastReplyId, replyAt: lastReplyAtMs, topics: footer.needsItems || [],
+    n: lastMsgRole === "assistant" ? Number(footer.needsCount) || 0 : 0 };
+  if (pendingRequests > 0 || asks.n > 0) {
+    const topics = asks.n > 0 ? asks.topics.slice(0, 5) : ["Question or approval waiting"];
+    const totalN = Math.max(pendingRequests, asks.n);
     return {
       ...base,
       state: "needs",
       reason: topics[0] || "Waiting on your answer",
+      replyId: asks.replyId,
+      replyAt: asks.replyAt,
       n: totalN,
       topics,
       more: Math.max(0, totalN - topics.length),

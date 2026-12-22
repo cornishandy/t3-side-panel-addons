@@ -1946,6 +1946,17 @@ const UNFINISHED_RUN_STATUSES = new Set(["queued", "preparing", "starting", "run
 const COMPACT_SLASH = /^\/compact(?:\s|$)/i;
 const NO_TURN_SLASH = /^\/(?:model|clear|help|status|login|logout|cost|config|permissions|doctor|bug|exit|quit)(?:\s|$)/i;
 
+/**
+ * Whether a message in the user's role is the person's own answer, for /needs and /settle alike. Not one: another
+ * agent's note, a resume, a compaction, or a command that starts no turn. The commands need a space or the end
+ * after them, so a skill such as /model-review counts, and so does any command with a recorded run but /compact.
+ */
+export function isAnswer({ id, createdBy, text, run }) {
+  if (createdBy !== "user" || /^(?:limit-resume|idle-compact):/.test(id)) return false;
+  const said = text.trim();
+  return id.startsWith("async-answer:") || !(COMPACT_SLASH.test(said) || (!run && NO_TURN_SLASH.test(said)));
+}
+
 function safeJson(raw) {
   if (typeof raw !== "string" || !raw) return null;
   try { return JSON.parse(raw); } catch { return null; }
@@ -2387,17 +2398,8 @@ export function evaluateThread({
   };
 
   for (const um of userMsgs) {
-    // Only user-created messages; exclude limit-resume, idle-compact, /compact, and no-turn slash commands
-    // (R10 B2 fix: require whitespace/EOL boundary so hyphenated skills like /model-review count, and any
-    // non-/compact command with a recorded run counts as starting an agent turn).
-    if (um.createdBy !== "user") continue;
-    if (um.id.startsWith("limit-resume:") || um.id.startsWith("idle-compact:")) continue;
-    const trimmed = um.text.trim();
     const run = um.runId ? runMap.get(um.runId) : null;
-    if (!um.id.startsWith("async-answer:")) {
-      if (COMPACT_SLASH.test(trimmed)) continue;
-      if (!run && NO_TURN_SLASH.test(trimmed)) continue;
-    }
+    if (!isAnswer({ ...um, run })) continue;
 
     // If async-answer:*, check paired request for all-"Not now" and agent mcp: authorship
     const pairedRid = matchAsyncAnswerReqId(um.id, reqIdSet);
