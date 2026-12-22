@@ -559,6 +559,7 @@ function commit({ checked, version, layout, items, guard = () => true, hooks = {
     } finally {
       fs.closeSync(tfd);
     }
+    saveState({ ...loadState(), placing: { build: version, identity: produced } }); // first, so a crash after the switch can't lose which file is the keeper's own
     hooks.beforeRename?.();
     // Slow checks first (subprocesses), then the identity stat as the very last step before the switch.
     if (bundleVersion() !== version) throw new Error("T3 was updated meanwhile; will retry");
@@ -578,13 +579,15 @@ function commit({ checked, version, layout, items, guard = () => true, hooks = {
 
 // ---------- environment checks ----------
 
+/** T3's build. Never a guess: while an update leaves Info.plist unreadable this throws, and the next pass tries again. */
 function bundleVersion() {
+  let version;
   try {
     const raw = execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", path.join(APP, "Contents/Info.plist")], { encoding: "utf8" });
-    return JSON.parse(raw).CFBundleShortVersionString ?? null;
-  } catch {
-    return null;
-  }
+    version = JSON.parse(raw).CFBundleShortVersionString;
+  } catch {}
+  if (!version) throw new Error("couldn't read T3's version (it may be updating); will retry");
+  return version;
 }
 
 /** Electron fuse wire v1: index 4 is EnableEmbeddedAsarIntegrityValidation. Patching with it on would stop T3 starting. */
@@ -846,10 +849,12 @@ function loadDisabled() {
   }
 }
 
+/** Whether this app.asar is the keeper's own output: the last one recorded, or one it was putting in place when it was stopped. */
+const isOwn = ({ produced, placing }, version, identity) => [produced, placing].some((p) => p?.build === version && sameFile(p.identity, identity));
+
 /** T3's own bytes by path when this app.asar is the keeper's own output, else {} (what is on disk is T3's own). */
 function ownOriginals(version, identity) {
-  const { produced } = loadState();
-  if (!produced || produced.build !== version || !sameFile(produced.identity, identity)) return {};
+  if (!isOwn(loadState(), version, identity)) return {};
   const file = path.join(BACKUPS, `${version}.json.gz`);
   if (!fs.existsSync(file)) throw new Error("the originals for this build are not backed up, so the keeper will not patch its own output again");
   const backup = JSON.parse(zlib.gunzipSync(fs.readFileSync(file)).toString("utf8"));
@@ -1008,7 +1013,7 @@ function clearCaches() {
 
 function saveBackup(version, identity, items, producedByUs = false) {
   fs.mkdirSync(BACKUPS, { recursive: true, mode: 0o700 });
-  const file = path.join(BACKUPS, `${version ?? "unknown"}.json.gz`);
+  const file = path.join(BACKUPS, `${version}.json.gz`);
   let backup = { version, identity, files: {} };
   try {
     const old = JSON.parse(zlib.gunzipSync(fs.readFileSync(file)).toString("utf8"));
@@ -1050,7 +1055,7 @@ function apply({ reason, checked = asarIdentity(), version = bundleVersion(), gu
   // T3's open copy matches disk: written in place, live-written into the file T3 had open, or nothing to write.
   const t3Copy = t3HasIt && (files.length === 0 || live === "updated");
   log(`${reason}: build ${version}: ${summary(results)}; sidebar ${target.mode}${sidebarError ? " failed" : ""}${inPlace ? " in place" : ""}`);
-  return { version, wrote: files.length > 0, live, produced, checked, failed, results, sidebarMode: target.mode, sidebarError, t3Copy, inPlace };
+  return { version, wrote: files.length > 0, live, produced: produced ?? (ours ? checked : null), checked, failed, results, sidebarMode: target.mode, sidebarError, t3Copy, inPlace };
 }
 
 function cmdRestore() {
@@ -1203,7 +1208,7 @@ function cmdAuto() {
     // Gatekeeper scans a build at its first launch, so a build is patched only once T3 has opened it.
     // The keeper's own output for this build has had that launch already, so a later change to it
     // (a sidebar switch) may be written while T3 is closed.
-    const ours = Boolean(state.produced && state.produced.build === version && sameFile(state.produced.identity, identity));
+    const ours = isOwn(state, version, identity);
     if (!ours && !launchedByT3(identity)) {
       if (state.status !== "waiting-first-launch" || state.waitingFor !== version) {
         log(`build ${version}: waiting for its first launch so Gatekeeper scans it unpatched`);
@@ -1227,11 +1232,11 @@ function cmdAuto() {
           ? "Can't re-apply the T3 sidebar fix: switch on node in System Settings > Privacy & Security > App Management (a Homebrew node update can switch it off)."
           : `T3 sidebar fix failed on build ${version}: ${error.message}`);
       }
-      saveState({ ...state, key: null, build: version, status: "error", errorBuild: version, error: error.message, errorKey: asarKey(identity), errorSidebarKey: target.key, errorAt: Date.now() });
+      saveState({ ...loadState(), key: null, build: version, status: "error", errorBuild: version, error: error.message, errorKey: asarKey(identity), errorSidebarKey: target.key, errorAt: Date.now() });
       recordSidebar(target, version, null, error);
       return 1;
     }
-    recordApply(out, target); // first, so a crash can't lose which file is the keeper's own
+    recordApply(out, target);
     const notice = noticeFor(out); // each wording once per build
     if (notice && notice !== state.notice && notify(notice)) saveState({ ...loadState(), notice });
     return 0;

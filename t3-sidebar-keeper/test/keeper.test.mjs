@@ -525,9 +525,10 @@ test("short writes are completed, so backups stay readable", () => {
   assert.deepEqual(statesOf(K.inspect(asar)), ALREADY);
 });
 
-test("a keeper killed during the live update leaves the running copy whole and the new file complete", () => {
+test("a keeper killed during the live update leaves the running copy whole and the new file complete and its own", () => {
   fresh();
   const appFd = fs.openSync(asar, "r");
+  const before = fileSha(asar);
   try {
     const worker = path.join(tmp, "kill-worker.mjs");
     fs.writeFileSync(worker, `
@@ -538,9 +539,33 @@ test("a keeper killed during the live update leaves the running copy whole and t
     assert.equal(r.signal, "SIGKILL", r.stderr);
     assert.equal(K.readEntry(appFd, K.readLayout(appFd), K.INDEX).toString("utf8"), T3[K.INDEX], "the running copy is still whole");
     assert.ok(filesOf()[K.INDEX].includes(boot()), "the new file on disk is complete");
+    // The next pass still knows the file as the keeper's own: nothing to write, and every way back works.
+    const again = run("--apply");
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.equal(run("--disable", "extras").status, 0);
+    assert.equal(run("--apply").status, 0);
+    assert.equal(filesOf()[K.INDEX], T3[K.INDEX], "switched off, the page is T3's own again");
+    const back = run("--restore");
+    assert.equal(back.status, 0, back.stdout + back.stderr);
+    assert.equal(fileSha(asar), before);
   } finally {
     fs.closeSync(appFd);
   }
+});
+
+test("while T3's version can't be read, nothing is written and no state is saved", () => {
+  fresh();
+  const [before, state] = [fileSha(asar), path.join(HOME, "state.json")];
+  const saved = fs.existsSync(state) ? fs.readFileSync(state, "utf8") : null;
+  const env = { ...process.env, T3_APP_PATH: path.join(tmp, "no-such-app") };
+  for (const command of ["--auto", "--apply", "--restore"]) {
+    const r = spawnSync(process.execPath, [KEEPER, command], { env, encoding: "utf8" });
+    assert.equal(r.status, 1, command);
+    assert.match(r.stdout + r.stderr, /couldn't read T3's version/, command);
+  }
+  assert.equal(fileSha(asar), before);
+  assert.equal(fs.existsSync(state) ? fs.readFileSync(state, "utf8") : null, saved);
+  assert.ok(!fs.existsSync(path.join(HOME, "backups", "unknown.json.gz")));
 });
 
 test("only an app.asar a running T3 process has open counts as launched", () => {
