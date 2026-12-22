@@ -1608,12 +1608,13 @@ button:has(> [data-t3x="group-total"]) > :is(.tabular-nums.min-w-3, .cnt) { disp
 html[data-t3x-gaps] li[data-thread-item] + li[data-thread-item] { background: none; }
 html[data-t3x-gaps] li[data-thread-item][data-t3x-gap] { margin-top: .625rem; }
 
-/* A flex-1 title can still match the keeper's old wrap rule. Restore truncation
- * only when T3 explicitly selected it on a customizable row. */
-:where(html:not([data-t3-sidebar-mode="native"])) [data-thread-item] [data-sidebar-row] span.min-w-0.flex-1.text-start.truncate {
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  overflow-wrap: normal;
+/* ---------- long titles in drafts and search results ----------
+ * T3 wraps the titles in its own rows (Settings → Appearance → Sidebar thread rows) but cuts these to one line. */
+html:not([data-t3-sidebar-mode="native"]) :is([data-testid="sidebar-draft-row"] .mt-0\.5.truncate, #sidebar-thread-search-results span.min-w-0.flex-1.truncate) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  line-height: 1.3;
 }
 
 /* ---------- one-row titles (legacy rows only) ----------
