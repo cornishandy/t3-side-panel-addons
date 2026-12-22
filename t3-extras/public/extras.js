@@ -2101,7 +2101,8 @@
   }
   /** Claude AG's line under Gemini's bar: the lower of its week and 5-hour limits, so it never says
    *  "plenty" while one of them is empty. Drawn only once that reads below 100%: unused, no room at all. */
-  const underDrawn = (u) => Boolean(u?.hasData && Math.round(u.minLeft) < 100);
+  const underLeft = (u) => (u?.hasData ? Math.round(u.minLeft) : null); // the whole percent it reads
+  const underDrawn = (u) => u?.hasData === true && underLeft(u) < 100;
   function underText(u, hasBar) {
     if (!u.hasData) return `${u.name}: no reading.`;
     const limit = (word, left, at) => `${word} ${fmtPct(left)} left${known(at) ? `, resets ${fmtWhen(at)}` : ""}`;
@@ -4242,7 +4243,7 @@
     FONT_GROUPS, normalizeCatalog, FONT_TEXT, BOLD_SAME_CHECKED, firstFamily, usageSentence, fontAbout, creditText, besideSpot, normId, fmtPct, fmtAge, fmtReset, fmtWhen,
     HUB_STALE_MS, fmtClockCompact, collectScoped, figureStale, hubCarrierStale, mergeHubClaude, withProjections, passed, future, exhausted, hubRead, hubAccountEval, hubChipCandidate, hubSummaryLine, hubTierLine, hubAccountTags, hubSourceText, effectiveClaudeRoute, windowForecast, fableForecastSuppressed, multiForecast,
     effectiveFontPick, resolveFontGraph, fontLinkWouldCycle, FONT_SIMILAR_GROUPS, similarFontAreas, usagePageHash, usageContainerMatches,
-    FOOTER_TEAM, FOOTER_MADE_MODES, FOOTER_MADE_GROUPS, FOOTER_MADE_BADGES, FOOTER_MADE_PREVIEWS, FOOTER_CARD, FOOTER_MADE, FOOTER_DETAILS, footerPass, madePass, madeCount, holdMadeFromEl, isTailnetUrl, dayHeadingFor, computeFloatPos, isMiniPlayerStore, isRightPanelStore, isBrowserSurfaceStore, findMiniPlayerStores, hasMeasuredBrowserSurface, isAlreadyFloatingTab, activeBrowserTabIdFromRightPanel, tryFloatViaStores, findMarkdownPreviewCtx, resolvePreviewTarget, findPreviewPanelFloatAction, enhanceMadeLists, markFooterMixedSubs, newestAssistantId, timelineFromFiber, readHostTimeline, hostNewestId, laneIsWide, macAppOn, readMacPlatform, rootAttrs, parseThreadItem, burnView, burnTargets, needsTargets, needsPillText, needsAriaLabel, needsHeaderPillText, needsHeaderAriaSuffix, gateLabel, windowBounds, paceOf, projectT3Config, labsFromT3, mergeLabs, labView, views, visibleLabs, CLAUDE_AG, glanceLabs, underDrawn, mostConstrained, composerSummary, compactLabel, bTooltip, bGeometry,
+    FOOTER_TEAM, FOOTER_MADE_MODES, FOOTER_MADE_GROUPS, FOOTER_MADE_BADGES, FOOTER_MADE_PREVIEWS, FOOTER_CARD, FOOTER_MADE, FOOTER_DETAILS, footerPass, madePass, madeCount, holdMadeFromEl, isTailnetUrl, dayHeadingFor, computeFloatPos, isMiniPlayerStore, isRightPanelStore, isBrowserSurfaceStore, findMiniPlayerStores, hasMeasuredBrowserSurface, isAlreadyFloatingTab, activeBrowserTabIdFromRightPanel, tryFloatViaStores, findMarkdownPreviewCtx, resolvePreviewTarget, findPreviewPanelFloatAction, enhanceMadeLists, markFooterMixedSubs, newestAssistantId, timelineFromFiber, readHostTimeline, hostNewestId, laneIsWide, macAppOn, readMacPlatform, rootAttrs, parseThreadItem, burnView, burnTargets, needsTargets, needsPillText, needsAriaLabel, needsHeaderPillText, needsHeaderAriaSuffix, gateLabel, windowBounds, paceOf, projectT3Config, labsFromT3, mergeLabs, labView, views, visibleLabs, CLAUDE_AG, glanceLabs, underLeft, underDrawn, mostConstrained, composerSummary, compactLabel, bTooltip, bGeometry,
     forecast, seriesSegments, mergeSeries, dGeometry, fmtClock, lowRefills, compactParts, composerLabel, labUsageFailedSince, antigravityUsageFailedSince, grokUsageFailedSince, toolGates, labsForMerge, labFailure, antigravityFailure, grokFailure, handoverGate, HANDOVER_REQUEST, chainLabel, contrast, STALE_MS, T3_STALE_MS,
     DETAILS_MODES, detailsCorridor, inRect,
     fmtShortAge, fmtLastMsgExact, fmtLastMsgTooltip, classifyLastMsgSlot,
@@ -5561,7 +5562,7 @@
     if (underDrawn(under)) {
       // An old Gemini reading already fades the whole row.
       rail.append(h("span", { class: `t3x-under${under.stale && !v.stale ? " t3x-dim" : ""}`, style: `--t3x-lab:${under.colour};--t3x-left:${under.minLeft}%` },
-        under.minLeft < 0.5 ? h("span", { class: "t3x-model-end" }) : null)); // reads 0%: the end cap every used-up thin line has
+        underLeft(under) <= 0 ? h("span", { class: "t3x-model-end" }) : null)); // the end cap every used-up thin line has
     }
     if (Number.isFinite(lp.timeLeftExact)) {
       rail.append(h("span", { class: `t3x-pace${sharedReset ? " t3x-both" : ""}`, style: `left:${lp.timeLeftExact}%` }));
@@ -5597,7 +5598,7 @@
       const compact = barsCompact();
       node.classList.toggle("t3x-bars-c", compact);
       const key = labs.map((v) => [
-        viewKey(v), underDrawn(v.under), v.long?.resetsAt, v.short?.resetsAt, v.long?.lengthSec,
+        viewKey(v), underLeft(v.under), v.long?.resetsAt, v.short?.resetsAt, v.long?.lengthSec,
         v.long?.resetsAt > now, v.short?.resetsAt > now, v.barScoped?.resetsAt > now,
         v.sp?.left, v.lp?.left, lowShort(v), lowScoped(v.barScoped), v.lp?.leftExact <= 15,
         v.barScoped?.stale, v.barScoped?.hasStop, scopedPart(v.barScoped, v.stopLeft)?.low, v.shortName, v.colour, v.shortTag, v.longWord,
