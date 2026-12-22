@@ -1,6 +1,6 @@
 // Runs inside the fable-browser test page, between the production pieces cut from extras.js.
 // C, lab, view, svgBar, NOW, MIN, HOUR, DAY come from the page.
-const { visibleLabs, compactLabel, spokenUsage, bTooltip, compactParts, lowScoped, lowShort, scopedPart, resetsTogether, lowRefills, composerSummary, fmtPct, fmtWhen, fmtClock } = C;
+const { visibleLabs, underDrawn, compactLabel, spokenUsage, bTooltip, compactParts, lowScoped, lowShort, scopedPart, resetsTogether, lowRefills, composerSummary, fmtPct, fmtWhen, fmtClock } = C;
 let compactMode = true;
 const barsCompact = () => compactMode;
 const sig = (node, key) => { if (node.__sig === key) return false; node.__sig = key; return true; };

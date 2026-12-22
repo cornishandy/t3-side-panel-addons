@@ -149,7 +149,7 @@ header[data-chat-header]:has([data-t3x="hdr"]:not([hidden])) > div:not([data-wor
 .t3x-main-left { grid-column: 3; grid-row: 1; text-align: right; font-weight: 650; white-space: nowrap; }
 .t3x-main-left span { font-size: 9px; font-weight: 450; opacity: .75; }
 .t3x-unavailable { grid-column: 2 / -1; text-align: right; opacity: .8; }
-.t3x-rail, .t3x-model-rail {
+.t3x-rail, .t3x-model-rail, .t3x-under {
   position: relative;
   background: linear-gradient(to right, var(--t3x-lab) var(--t3x-left), var(--t3x-track) var(--t3x-left));
   border-radius: 2px;
@@ -170,6 +170,15 @@ header[data-chat-header]:has([data-t3x="hdr"]:not([hidden])) > div:not([data-wor
 .t3x-model-rail ~ .t3x-pace { bottom: 0; }
 .t3x-model-rail ~ .t3x-pace.t3x-both { bottom: calc(-3px - var(--t3x-model-height)); }
 .t3x-model-end { display: block; width: 3px; height: 100%; background: currentColor; }
+/* Claude AG hangs in the gap below Gemini's bar, so the bar and the row keep their size.
+ * Its empty part is tinted: used up must not look like unused, when no line is drawn at all. */
+.t3x-under {
+  position: absolute;
+  inset: calc(100% + 1px) 0 auto;
+  height: var(--t3x-model-height);
+  --t3x-track: color-mix(in srgb, var(--t3x-lab) 35%, transparent);
+}
+.t3x-under ~ .t3x-pace { bottom: 0; }
 .t3x-other-left {
   grid-column: 1 / -1;
   display: flex;

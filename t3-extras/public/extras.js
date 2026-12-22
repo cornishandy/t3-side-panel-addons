@@ -56,6 +56,7 @@
     usageComposer: true,
     usageSidebar: true,
     usageSidebarShort: true, // one line per lab while the window is under SHORT_WINDOW px tall
+    claudeAg: "line", // CLAUDE_AG: how much room Claude AG gets outside the usage popup
     burnTells: true,
     needsYou: true,
     settleStates: true, // shows Read first / Don't settle in the unified bottom lane with Keep / Done actions
@@ -256,6 +257,8 @@
     ["comfortable", "Comfortable"], ["wide", "Wide"],
   ];
   const TITLE_LINES = Object.freeze([2, 3, "unlimited"]);
+  // Claude AG outside the usage popup (glanceLabs): value, panel label.
+  const CLAUDE_AG = Object.freeze([["line", "Thin line"], ["row", "Full row"], ["off", "Popup only"]]);
   // The Older section's choices: value, hours (null = by gaps, olderCutoff), panel label, header words.
   const OLDER_AFTER = Object.freeze([
     ["12h", 12, "12 hours", "12 hours"],
@@ -580,6 +583,7 @@
     if (FOOTER_MADE_BADGES.some(([v]) => v === s.footerMadeBadges)) out.footerMadeBadges = s.footerMadeBadges;
     if (FOOTER_MADE_PREVIEWS.some(([v]) => v === s.footerMadePreview)) out.footerMadePreview = s.footerMadePreview;
     if (OLDER_AFTER.some(([v]) => v === s.olderAfter)) out.olderAfter = s.olderAfter;
+    if (CLAUDE_AG.some(([v]) => v === s.claudeAg)) out.claudeAg = s.claudeAg;
     if (TITLE_LINES.includes(s.titleLines)) out.titleLines = s.titleLines;
     for (const [shelf, cfg] of Object.entries(SECTION_LIMITS)) {
       out[cfg.key] = normalizeShelfRule(s[cfg.key], cfg.legacyKey && s[cfg.legacyKey], cfg.legacyLastKey && s[cfg.legacyLastKey], shelf);
@@ -1647,6 +1651,19 @@
   const views = (labs, now, fails) => labs.map((l) => labView(l, now, fails));
   const compactLabs = (vs) => vs.filter((v) => v.hasData);
   const visibleLabs = (vs) => vs.filter((v) => v.hasData || v.showUnknown);
+  /** What the sidebar, header and composer show. The popup and the history always read every lab.
+   *  Claude AG matters least, so it is a lab of its own only as a "row", right after Gemini. As a
+   *  "line" it rides on Gemini as `under` (same Google plan, same reading), which only the sidebar
+   *  draws. It never joins Gemini's own limits, so it can't make Gemini look tight. */
+  function glanceLabs(vs, mode) {
+    const ag = vs.find((v) => v.id === "agclaude");
+    if (!ag) return vs;
+    const rest = vs.filter((v) => v !== ag);
+    const at = rest.findIndex((v) => v.id === "gemini");
+    if (mode === "row") return at < 0 ? [...rest, ag] : [...rest.slice(0, at + 1), ag, ...rest.slice(at + 1)];
+    if (mode === "off" || !(ag.hasData || ag.showUnknown)) return rest;
+    return rest.map((v, i) => (i === at ? { ...v, under: ag } : v));
+  }
   /** The composer's lab: the one with the least left in any valid limit, short windows included. */
   function mostConstrained(vs) {
     return vs.filter((v) => (v.hasData || v.chipLabel) && known(v.minLeft)).reduce((a, b) => (!a || b.minLeft < a.minLeft ? b : a), null);
@@ -2050,7 +2067,8 @@
   /** B's tooltip (Astra round 2, exact wording; "Week" becomes "Month" for monthly plans). */
   function bTooltip(v, now, sidebar = false) {
     const note = v?.note ? ` ${v.note}` : "";
-    if (!v?.hasData) return `${v?.name ?? "Lab"} · This Mac.${note} Usage unavailable: ${v?.noMeter ?? "no reading yet"}.${known(v?.age) ? ` Last checked ${fmtAge(v.age)}${v.stale ? " (stale)" : ""}.` : ""}`;
+    const under = sidebar && v?.under ? underText(v.under) : null;
+    if (!v?.hasData) return `${v?.name ?? "Lab"} · This Mac.${note} Usage unavailable: ${v?.noMeter ?? "no reading yet"}.${known(v?.age) ? ` Last checked ${fmtAge(v.age)}${v.stale ? " (stale)" : ""}.` : ""}${under ? ` ${under}` : ""}`;
     const lp = v.lp;
     const out = [];
     // Running low: lead with the refill time.
@@ -2077,8 +2095,18 @@
       const from = hubSourceText(v);
       if (from) out.push(from + ".");
     }
+    if (under) out.push(under);
     out.push(`Updated ${fmtAge(v.age)}${v.stale ? " (stale)" : ""}.`);
     return out.join(" ");
+  }
+  /** Claude AG's line under Gemini's bar: the lower of its week and 5-hour limits, so it never says
+   *  "plenty" while one of them is empty. Drawn only once that reads below 100%: unused, no room at all. */
+  const underDrawn = (u) => Boolean(u?.hasData && Math.round(u.minLeft) < 100);
+  function underText(u) {
+    if (!u.hasData) return `${u.name}: no reading.`;
+    const limit = (word, left, at) => `${word} ${fmtPct(left)} left${known(at) ? `, resets ${fmtWhen(at)}` : ""}`;
+    const limits = [limit(u.longWord.toLowerCase(), u.lp.left, u.long.resetsAt), u.short ? limit(u.shortWord, u.sp.left, u.short.resetsAt) : null, u.stale ? "stale" : null].filter(Boolean).join("; ");
+    return underDrawn(u) ? `Thin line: ${u.name}'s ${u.short ? "lower " : ""}limit (${limits}).` : `${u.name}: ${limits}.`;
   }
   /** Legend lines added when a Fable reading is drawn. The tick sentence only while the tick is drawn. */
   function fableLegend(vs) {
@@ -4214,7 +4242,7 @@
     FONT_GROUPS, normalizeCatalog, FONT_TEXT, BOLD_SAME_CHECKED, firstFamily, usageSentence, fontAbout, creditText, besideSpot, normId, fmtPct, fmtAge, fmtReset, fmtWhen,
     HUB_STALE_MS, fmtClockCompact, collectScoped, figureStale, hubCarrierStale, mergeHubClaude, withProjections, passed, future, exhausted, hubRead, hubAccountEval, hubChipCandidate, hubSummaryLine, hubTierLine, hubAccountTags, hubSourceText, effectiveClaudeRoute, windowForecast, fableForecastSuppressed, multiForecast,
     effectiveFontPick, resolveFontGraph, fontLinkWouldCycle, FONT_SIMILAR_GROUPS, similarFontAreas, usagePageHash, usageContainerMatches,
-    FOOTER_TEAM, FOOTER_MADE_MODES, FOOTER_MADE_GROUPS, FOOTER_MADE_BADGES, FOOTER_MADE_PREVIEWS, FOOTER_CARD, FOOTER_MADE, FOOTER_DETAILS, footerPass, madePass, madeCount, holdMadeFromEl, isTailnetUrl, dayHeadingFor, computeFloatPos, isMiniPlayerStore, isRightPanelStore, isBrowserSurfaceStore, findMiniPlayerStores, hasMeasuredBrowserSurface, isAlreadyFloatingTab, activeBrowserTabIdFromRightPanel, tryFloatViaStores, findMarkdownPreviewCtx, resolvePreviewTarget, findPreviewPanelFloatAction, enhanceMadeLists, markFooterMixedSubs, newestAssistantId, timelineFromFiber, readHostTimeline, hostNewestId, laneIsWide, macAppOn, readMacPlatform, rootAttrs, parseThreadItem, burnView, burnTargets, needsTargets, needsPillText, needsAriaLabel, needsHeaderPillText, needsHeaderAriaSuffix, gateLabel, windowBounds, paceOf, projectT3Config, labsFromT3, mergeLabs, labView, views, visibleLabs, mostConstrained, composerSummary, compactLabel, bTooltip, bGeometry,
+    FOOTER_TEAM, FOOTER_MADE_MODES, FOOTER_MADE_GROUPS, FOOTER_MADE_BADGES, FOOTER_MADE_PREVIEWS, FOOTER_CARD, FOOTER_MADE, FOOTER_DETAILS, footerPass, madePass, madeCount, holdMadeFromEl, isTailnetUrl, dayHeadingFor, computeFloatPos, isMiniPlayerStore, isRightPanelStore, isBrowserSurfaceStore, findMiniPlayerStores, hasMeasuredBrowserSurface, isAlreadyFloatingTab, activeBrowserTabIdFromRightPanel, tryFloatViaStores, findMarkdownPreviewCtx, resolvePreviewTarget, findPreviewPanelFloatAction, enhanceMadeLists, markFooterMixedSubs, newestAssistantId, timelineFromFiber, readHostTimeline, hostNewestId, laneIsWide, macAppOn, readMacPlatform, rootAttrs, parseThreadItem, burnView, burnTargets, needsTargets, needsPillText, needsAriaLabel, needsHeaderPillText, needsHeaderAriaSuffix, gateLabel, windowBounds, paceOf, projectT3Config, labsFromT3, mergeLabs, labView, views, visibleLabs, CLAUDE_AG, glanceLabs, underDrawn, mostConstrained, composerSummary, compactLabel, bTooltip, bGeometry,
     forecast, seriesSegments, mergeSeries, dGeometry, fmtClock, lowRefills, compactParts, composerLabel, labUsageFailedSince, antigravityUsageFailedSince, grokUsageFailedSince, toolGates, labsForMerge, labFailure, antigravityFailure, grokFailure, handoverGate, HANDOVER_REQUEST, chainLabel, contrast, STALE_MS, T3_STALE_MS,
     DETAILS_MODES, detailsCorridor, inRect,
     fmtShortAge, fmtLastMsgExact, fmtLastMsgTooltip, classifyLastMsgSlot,
@@ -5211,7 +5239,7 @@
 
   function usageDetail() {
     const now = Date.now();
-    const vs = currentViews(now);
+    const vs = glanceLabs(currentViews(now), "row");
     const lu = lastState?.usage ?? {};
     const gates = toolGates(lastState);
     const luFailed = labFailure(lastState, lastState?.transportFailedAt ?? null);
@@ -5335,7 +5363,7 @@
     node.__t3xSig = key;
     return true;
   };
-  const viewKey = (v) => `${v.id}|${v.name}|${Boolean(v.hub)}|${v.hub?.cooldownUntil ?? ""}|${v.fable?.stale ?? ""}|${v.hasData}|${v.noMeter}|${!v.hasData ? v.fetchedAt : ""}|${v.lp?.leftExact?.toFixed(1)}|${v.lp?.timeLeftExact?.toFixed(1)}|${v.sp?.leftExact?.toFixed(1)}|${v.sp?.pace}|${v.blocked}|${v.stale}|${v.barScoped?.model ?? ""}|${(v.scoped ?? []).map((e) => `${e.model}:${e.left}:${e.leftExact.toFixed(1)}:${e.resetsAt ?? ""}`).join(",")}|${v.stopLeft ?? ""}|${(v.scopedNoReading ?? []).map((e) => e.model).join(",")}`;
+  const viewKey = (v) => `${v.id}|${v.name}|${Boolean(v.hub)}|${v.hub?.cooldownUntil ?? ""}|${v.fable?.stale ?? ""}|${v.hasData}|${v.noMeter}|${!v.hasData ? v.fetchedAt : ""}|${v.lp?.leftExact?.toFixed(1)}|${v.lp?.timeLeftExact?.toFixed(1)}|${v.sp?.leftExact?.toFixed(1)}|${v.sp?.pace}|${v.blocked}|${v.stale}|${v.barScoped?.model ?? ""}|${(v.scoped ?? []).map((e) => `${e.model}:${e.left}:${e.leftExact.toFixed(1)}:${e.resetsAt ?? ""}`).join(",")}|${v.stopLeft ?? ""}|${(v.scopedNoReading ?? []).map((e) => e.model).join(",")}${v.under ? `>${viewKey(v.under)}` : ""}`;
 
   // Display names and Settings labels share one source; keeper identifiers stay in CHECK_NAMES.
   const ADDON_NAMES = [
@@ -5499,7 +5527,7 @@
       return row;
     }
 
-    const { lp, barScoped: model } = v;
+    const { lp, barScoped: model, under } = v;
     row.style.setProperty("--t3x-left", lp.leftExact + "%");
     row.style.setProperty("--t3x-lab", v.colour);
     const primary = h("span", { class: "t3x-main-left" }, fmtPct(lp.left), h("span", { text: " left" }));
@@ -5527,6 +5555,10 @@
       rail.style.setProperty("--t3x-model-left", model.leftExact + "%");
       rail.append(h("span", { class: `t3x-model-rail${model.stale ? " t3x-dim" : ""}` },
         model.leftExact <= 0 ? h("span", { class: model.hasStop === false ? "t3x-model-end" : "t3x-model-end t3x-low" }) : null));
+    }
+    if (underDrawn(under)) {
+      // An old Gemini reading already fades the whole row.
+      rail.append(h("span", { class: `t3x-under${under.stale && !v.stale ? " t3x-dim" : ""}`, style: `--t3x-lab:${under.colour};--t3x-left:${under.minLeft}%` }));
     }
     if (Number.isFinite(lp.timeLeftExact)) {
       rail.append(h("span", { class: `t3x-pace${sharedReset ? " t3x-both" : ""}`, style: `left:${lp.timeLeftExact}%` }));
@@ -5579,7 +5611,7 @@
           [v.barScoped?.name, v.barScoped?.resetsAt]].filter(([, at]) => Number.isFinite(at) && at > now);
         return [limits, ...resets.map(([name, at]) => `${name} resets ${fmtWhen(at)}`)].join(", ");
       };
-      node.setAttribute("aria-label", labs.length ? `This Mac: ${labs.map((v) => `${v.name} ${spoken(v)}${v.stale ? " (stale)" : ""}`).join("; ")}. Click for details.` : "Usage: no readings yet. Click for details.");
+      node.setAttribute("aria-label", labs.length ? `This Mac: ${labs.flatMap((v) => (v.under ? [v, v.under] : [v])).map((v) => `${v.name} ${spoken(v)}${v.stale ? " (stale)" : ""}`).join("; ")}. Click for details.` : "Usage: no readings yet. Click for details.");
     },
   };
 
@@ -7907,7 +7939,7 @@
     const build = checkBuild();
     if (!build || build.key !== checkIdentity || lastState?.compat?.trial?.alertsStopped) return { parts: [], names: [] };
     if (!Object.values(checkResults).some(r => r?.result === "broken")) return { parts: [], names: [] };
-    const now = Date.now(), vs = currentViews(now);
+    const now = Date.now(), vs = glanceLabs(currentViews(now), settings.claudeAg);
     const pieces = { header: ["glyphs", "chain", "burn"], composer: ["meter", "handover"] };
     const parts = Object.keys(CHECK_NAMES).filter(id => checkOn(id) && checkResults[id]?.result === "broken" && !(lastState?.compat?.outcomes ?? []).some(x => x.build === build.full && x.addon === CHECK_NAMES[id] && x.outcome === "false-alarm"))
       .map(id => {
@@ -10888,7 +10920,7 @@
       noteError("footer", e);
     }
     const now = Date.now();
-    const vs = currentViews(now);
+    const vs = glanceLabs(currentViews(now), settings.claudeAg);
     for (const name of ORDER) {
       const f = features[name];
       try {
@@ -12493,6 +12525,10 @@
         sw(addonSettingLabel("usageComposer"), "usageComposer", where("composer")),
         sw(addonSettingLabel("usageSidebar"), "usageSidebar", where("bars")),
         settings.usageSidebar ? sw(addonSettingLabel("usageSidebarShort"), "usageSidebarShort", `Tighter spacing while the window is under ${SHORT_WINDOW} px tall.`) : null,
+        visibleLabs(currentViews()).some((v) => v.id === "agclaude") ? h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: "Claude AG" }),
+          h("div", { class: "t3x-radios", role: "radiogroup", "aria-label": "Claude AG" },
+            CLAUDE_AG.map(([value, label]) => radio("claudeAg", value, settings.claudeAg, label, (v) => change({ claudeAg: v })))),
+          h("div", { class: "t3x-note", text: "Claude and GPT in Antigravity. The line appears under Gemini once you\u2019ve used some. Only Full row adds it to the header and composer." })) : null,
         sw(addonSettingLabel("burnTells"), "burnTells", "Antigravity threads (Gemini and Claude AG) aren't measured. Estimated API cost equivalent; not your subscription charge.")),
       h("section", {}, h("h3", { text: "Handover" }),
         sw(addonSettingLabel("handoverButton"), "handoverButton", toolGates(lastState).handover ? "Adds a request to your message. You decide when to send it." : "needs the handover tool"),

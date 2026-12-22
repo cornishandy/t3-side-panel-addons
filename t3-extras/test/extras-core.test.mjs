@@ -1367,6 +1367,80 @@ test("Claude AG: listed with no percentage shows a dash; not listed at all adds 
   assert.equal(C.mostConstrained(offSaved).id === "agclaude", false);
 });
 
+// How much room Claude AG gets outside the usage popup (Andy, 22 Dec 2026: "very low importance").
+const glance = (vs, mode) => C.glanceLabs(vs, mode);
+const ids = (vs) => plain(C.visibleLabs(vs).map((v) => v.id));
+
+test("Claude AG setting: a thin line by default, three choices, anything else ignored", () => {
+  assert.equal(C.readSettings(null).claudeAg, "line");
+  assert.deepEqual(plain(C.CLAUDE_AG.map(([v]) => v)), ["line", "row", "off"]);
+  for (const v of ["line", "row", "off"]) assert.equal(C.readSettings(JSON.stringify({ claudeAg: v })).claudeAg, v);
+  for (const bad of ["Row", "", null, true, 1, ["off"]]) assert.equal(C.readSettings(JSON.stringify({ claudeAg: bad })).claudeAg, "line");
+});
+
+test("Claude AG placement: rides under Gemini, takes a row after it, or stays in the popup", () => {
+  const vs = agReading([AG5({ usedPercent: 40, resetsAt: iso(NOW + 2 * H) }), GEMW, AGW({ usedPercent: 92 })]);
+  const before = plain(vs);
+  const line = glance(vs, "line");
+  assert.deepEqual(ids(line), ["claude", "codex", "gemini", "grok"]);
+  const gem = line.find((v) => v.id === "gemini");
+  assert.equal(gem.under.id, "agclaude");
+  assert.equal(gem.minLeft, vs.find((v) => v.id === "gemini").minLeft, "never one of Gemini's own limits");
+  assert.deepEqual(plain(gem.scoped), []);
+  assert.deepEqual(ids(glance(vs, "row")), ["claude", "codex", "gemini", "agclaude", "grok"]);
+  assert.ok(glance(vs, "row").every((v) => !v.under));
+  assert.deepEqual(ids(glance(vs, "off")), ["claude", "codex", "gemini", "grok"]);
+  assert.ok(glance(vs, "off").every((v) => !v.under));
+  assert.deepEqual(plain(vs), before, "the full list, which the popup and history read, is untouched");
+  // No Claude AG at all: the same list. No Gemini at all: last, never first.
+  const none = agReading([GEMW]).filter((v) => v.id !== "agclaude");
+  assert.equal(glance(none, "line"), none);
+  const noGemini = vs.filter((v) => v.id !== "gemini");
+  assert.equal(glance(noGemini, "row").at(-1).id, "agclaude");
+  assert.ok(!glance(noGemini, "line").some((v) => v.id === "agclaude" || v.under));
+});
+
+test("Claude AG reaches the composer only as a full row", () => {
+  const low = agReading([AG5({ usedPercent: 40, resetsAt: iso(NOW + 2 * H) }), GEMW, AGW({ usedPercent: 92 })]);
+  const unread = agReading([AG5({ usedPercent: undefined }), GEMW, AGW({ usedPercent: undefined })]);
+  for (const mode of ["line", "off"]) {
+    assert.notEqual(C.mostConstrained(glance(low, mode)).id, "agclaude", mode);
+    assert.doesNotMatch(C.composerSummary(glance(low, mode), NOW).main, /Claude AG/, mode);
+    assert.doesNotMatch(C.composerSummary(glance(unread, mode), NOW).main, /Claude AG/, mode);
+  }
+  assert.match(C.composerSummary(glance(low, "row"), NOW).main, /^Claude AG 8%/);
+  assert.match(C.composerSummary(glance(unread, "row"), NOW).main, / · Claude AG —/);
+});
+
+test("Claude AG's line: the lower of its two limits, and only once some is used", () => {
+  const under = (five, week) => glance(agReading([AG5({ usedPercent: five, resetsAt: iso(NOW + 2 * H) }), GEMW, AGW({ usedPercent: week })]), "line").find((v) => v.id === "gemini").under;
+  assert.equal(C.underDrawn(under(0, 0)), false, "unused: no line");
+  assert.equal(C.underDrawn(under(0, 0.4)), false, "still reads 100%");
+  assert.equal(C.underDrawn(under(0, 0.6)), true);
+  assert.equal(under(93, 20).minLeft, 7, "a nearly empty 5-hour limit is never hidden by a healthy week");
+  assert.equal(under(10, 60).minLeft, 40);
+  assert.equal(under(60, 100).minLeft, 0);
+  assert.equal(C.underDrawn(under(60, 100)), true, "used up is an empty line, not a missing one");
+  const unread = glance(agReading([AG5({ usedPercent: undefined }), GEMW, AGW({ usedPercent: undefined })]), "line").find((v) => v.id === "gemini").under;
+  assert.equal(unread.hasData, false);
+  assert.equal(C.underDrawn(unread), false);
+  assert.equal(C.underDrawn(undefined), false);
+});
+
+test("Gemini's sidebar tooltip says what the line is, with both limits; the header's stays Gemini's own", () => {
+  const gem = (windows, o) => glance(agReading(windows, o), "line").find((v) => v.id === "gemini");
+  const tip = C.bTooltip(gem([AG5({ usedPercent: 93, resetsAt: iso(NOW + 2 * H) }), GEMW, AGW({ usedPercent: 20 })]), NOW, true);
+  assert.match(tip, /^Gemini · This Mac\./);
+  assert.match(tip, /Thin line: Claude AG's lower limit \(week 80% left, resets [^;]+; 5-hour 7% left, resets [^)]+\)\. Updated/);
+  const unused = C.bTooltip(gem([AG5(), GEMW, AGW({ usedPercent: 0, resetsAt: undefined })]), NOW, true);
+  assert.match(unused, /Claude AG: week 100% left; 5-hour 100% left\./);
+  assert.doesNotMatch(unused, /Thin line/, "no line is drawn, so none is described");
+  assert.match(C.bTooltip(gem([AG5({ usedPercent: undefined }), GEMW, AGW({ usedPercent: undefined })]), NOW, true), /Claude AG: no reading\./);
+  assert.doesNotMatch(C.bTooltip(gem([AG5(), GEMW, AGW()]), NOW), /Claude AG/, "the header draws no line");
+  // Gemini unread while Claude AG is read: what is known is still said.
+  assert.match(C.bTooltip(gem([AG5(), AGW({ usedPercent: 20 })]), NOW, true), /^Gemini · This Mac\. Usage unavailable: .*Thin line: Claude AG's lower limit \(week 80% left/);
+});
+
 test("a provider turned off in T3 shows no reading: neither its saved one nor lab-usage's (Astra, final OK)", () => {
   const rec = JSON.parse(t3Record());
   for (const p of rec.config.providers) if (p.driver === "claudeAgent" || p.driver === "codex") p.enabled = false;
