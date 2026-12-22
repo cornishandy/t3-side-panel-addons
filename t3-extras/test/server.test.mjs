@@ -790,7 +790,7 @@ test("a failed refresh is unavailable, only a different reply is changed", async
   fs.cpSync(path.join(install,"public"), path.join(fixture,"public"), {recursive:true});
   for (const f of ["settle.mjs","settle-core.mjs","settle-sql-worker.mjs","fonts.json","font-about.json"])
     fs.copyFileSync(path.join(SRC,f), path.join(fixture,f));
-  fs.writeFileSync(path.join(fixture,"needs.mjs"),"export const createNeeds = () => ({tick:async()=>({ok:true,threads:{}})});");
+  fs.writeFileSync(path.join(fixture,"needs.mjs"),"export const createNeeds = () => ({tick:async()=>({ok:false,error:'timeout'})});"); // Done never waits for it
   const local = await startServer({T3X_DIR:fixture,T3X_STATEV2:data});
   const request=async (reply,extra="") => {
     const r=await get("/read-hold?tab=checking&thread=ready&action=done&reply="+reply+extra,

@@ -83,7 +83,10 @@ test("Reading controls: Keep to read, immediate Done, Needs you precedence, 3-th
     if (mime) return res.end(fs.readFileSync(path.join(SRC, "public", name.slice(1)), "utf8").replace('const BASE = "http://127.0.0.1:8793/";', 'const BASE = location.origin + "/";'));
     if (name === "/state") return res.end(JSON.stringify({ localEnvironmentId: "env" }));
     if (name === "/font-catalog") return res.end('{"families":[]}');
-    if (name === "/needs") return res.end(JSON.stringify({ ok: true, asOf: Date.now(), threads: { "t-needs": { n: 2, topics: ["1. Approve push"], more: 0, shelf: "main" } } }));
+    if (name === "/needs") return res.end(JSON.stringify({ ok: true, asOf: Date.now(), threads: {
+      "t-needs": { n: 2, topics: ["1. Approve push"], more: 0, replyId: "r-needs", shelf: "main" },
+      "t-hold": { n: 1, topics: ["1. Already answered"], more: 0, replyId: "r-older", shelf: "main" }, // a late reading
+    } }));
     if (name === "/settle") return res.end(JSON.stringify({ ok: true, asOf: Date.now(), threads: settleThreads }));
     if (name === "/read-hold") {
       const tid = u.searchParams.get("thread");
@@ -178,6 +181,7 @@ test("Reading controls: Keep to read, immediate Done, Needs you precedence, 3-th
     assert.equal(snap.read.bookPathCount, 2, "Open book SVG has 2 paths");
     assert.ok(snap.read.pillAria?.startsWith("Read first"), `aria-label: ${snap.read.pillAria}`);
     assert.equal(snap.hold.settle, "hold");
+    assert.equal(snap.hold.needs, null, "A late /needs reading never keeps an answered ask red");
     assert.equal(snap.hold.hasSvg, true, "Don't settle renders pause SVG");
     assert.equal(snap.settle.settle, "read");
     assert.equal(snap.working.settle, null, "Working shelf excluded");

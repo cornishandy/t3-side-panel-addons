@@ -212,17 +212,25 @@
   }
   /** Map unified /settle + /needs state (with DOM status fallback) into one mutually exclusive section bucket. */
   function classifyRowResultGroup(settleInfo, needsInfo, domStatusText = "") {
-    if (needsInfo && Number(needsInfo.n) > 0) return "needs-input";
     const st = settleInfo?.state;
     if (st === "needs") return "needs-input";
     if (st === "working") return "working";
     if (st === "hold") return "dont-settle";
     if (st === "read") return "read-first";
+    if (needsInfo && Number(needsInfo.n) > 0) return "needs-input";
     const dom = String(domStatusText ?? "").trim();
     if (/^(?:input|approval|question|waiting\s+on\s+you)\b/i.test(dom)) return "needs-input";
     if (/^(?:working|running|preparing|starting|waiting)\b/i.test(dom)) return "working";
     if (/^(?:failed|interrupted|error)\b/i.test(dom)) return "dont-settle";
     return "other";
+  }
+  /** /needs can be a minute behind /settle: drop the asks /settle has already seen answered or replaced.
+   *  Settled and snoozed threads have no reading there, so theirs stay. */
+  function currentAsks(needsThreads, settleThreads) {
+    return Object.fromEntries(Object.entries(needsThreads ?? {}).filter(([id, ask]) => {
+      const t = settleThreads?.[id];
+      return !t || t.state === "none" || (t.state === "needs" && t.replyId === ask.replyId);
+    }));
   }
   function isFailureHold(settleInfo, domStatusText = "") {
     if (settleInfo?.state === "hold") {
@@ -4238,7 +4246,7 @@
     claudeVerdictParts,
     rowAgeHours, olderCutoff, olderRows, olderTitle, OLDER_AFTER, TITLE_LINES, titleSuffix, gapsBefore,
     SHELF_UNITS, SHELF_UNIT_MS, SHELF_LIMITS, defaultShelfRule, normalizeShelfRule, shelfRuleEqual, isShelfTimeRule, shelfRuleSummary, parseShelfInput, parseSettledBadgeInterval, shelfSnapshotOrderValid, evaluateShelfRowTime, shelfFoldPlan, shelfScopeChanged, FIT_SECTIONS, fitSectionsPlan, sectionDisplayPlan, needsMessageTimes, SECTION_LIMITS,
-    RESULT_GROUPS, RESULT_GROUP_IDS, RESULT_GROUP_RANK, WORKING_GRACE_MS, SECTION_ORDER_DEFAULT, SECTION_META, normalizeSectionOrder, sectionOrderIsDefault, moveSectionOrder, reorderSectionOrder, normalizeResultGroupOpen, classifyRowResultGroup, isFailureHold, workFailHeaderPillText, workFailHeaderAriaSuffix, resolveWorkingHysteresis,
+    RESULT_GROUPS, RESULT_GROUP_IDS, RESULT_GROUP_RANK, WORKING_GRACE_MS, SECTION_ORDER_DEFAULT, SECTION_META, normalizeSectionOrder, sectionOrderIsDefault, moveSectionOrder, reorderSectionOrder, normalizeResultGroupOpen, classifyRowResultGroup, currentAsks, isFailureHold, workFailHeaderPillText, workFailHeaderAriaSuffix, resolveWorkingHysteresis,
     DEFAULTS, POP_KINDS, readSpots, spotFrom, clearSpot, LEGACY_PRESETS, INTERFACE_TARGETS, FONT_ROLES, HIST, bLegend, readSettings, fontVisible, fontUserHidden, fontListed, fontOptions, fontNeighbor, fontTags, T3_FONTS, parseRoute, hasDraft, widthPct, widthLines, screenBlock, storyBlock, fontMenuMark, fontMenuMarkAfterPill, hideFootCopy, fitSwapKeep,
     FONT_GROUPS, normalizeCatalog, FONT_TEXT, BOLD_SAME_CHECKED, firstFamily, usageSentence, fontAbout, creditText, besideSpot, normId, fmtPct, fmtAge, fmtReset, fmtWhen,
     HUB_STALE_MS, fmtClockCompact, collectScoped, figureStale, hubCarrierStale, mergeHubClaude, withProjections, passed, future, exhausted, hubRead, hubAccountEval, hubChipCandidate, hubSummaryLine, hubTierLine, hubAccountTags, hubSourceText, effectiveClaudeRoute, windowForecast, fableForecastSuppressed, multiForecast,
@@ -8745,7 +8753,7 @@
     if (list && shelfDragging(list)) return;
     const keep = new Set();
     const current = route?.kind === "thread" ? route.environmentId + ":" + route.threadId : null;
-    const needs = settings.needsYou && needsData && Date.now() - needsData.at <= NEEDS_STALE_HOLD_MS ? needsData.threads : null;
+    const needs = settings.needsYou && needsData && Date.now() - needsData.at <= NEEDS_STALE_HOLD_MS ? currentAsks(needsData.threads, settleData?.threads) : null;
     if (list) for (const header of list.querySelectorAll(previewSelector)) {
       if (header.parentElement?.parentElement !== list || header.getAttribute("aria-expanded") !== "false") continue;
       const fiber = outlineFiber(header);
@@ -9439,7 +9447,7 @@
 
   function decorateNeeds() {
     const keep = new Set();
-    const threads = settings.needsYou && needsData?.threads && lastState?.localEnvironmentId ? needsData.threads : null;
+    const threads = settings.needsYou && needsData?.threads && lastState?.localEnvironmentId ? currentAsks(needsData.threads, settleData?.threads) : null;
     const localEnv = lastState?.localEnvironmentId || null;
 
     if (threads) {
@@ -10034,7 +10042,7 @@
     for (const id of members) {
       const current = settleData.threads[id];
       if (!buttons.has(id) || drafts.has(id) || savingReadHolds.has(id) || !current ||
-          current.replyId !== replies[id] || current.pinned || current.n || needsData?.threads?.[id]?.n ||
+          current.replyId !== replies[id] || current.pinned || current.n ||
           !["read","none"].includes(current.state)) return false;
       if (id === tid) {
         const unchanged = current.holdMode === prev?.holdMode && current.holdAt === prev?.holdAt;

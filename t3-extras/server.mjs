@@ -905,10 +905,6 @@ export function handler(req, res) {
       if (!api || !tid || !replyId || !["keep","done","leave"].includes(action) || !api.updateView(q))
         return answer(400, {ok:false, error:"invalid"});
       if (action === "leave" && !api.justLeft(q.get("tab"),tid)) return answer(409, {ok:false, error:"changed"});
-      if (action !== "keep") {
-        const needs = await needsTick();
-        if (!needs?.ok) return answer(503, {ok:false, error:"unavailable"});
-      }
       const fresh = await api.fresh();
       const row = fresh.threads?.[tid];
       if (!fresh.ok) return answer(503, {ok:false, error:"unavailable"});
@@ -926,9 +922,8 @@ export function handler(req, res) {
           if (!out.thread.manualDoneReady) return out.thread.groupBlocked ? null : "deferred";
           const replies = await dispatchReadingAction(tid, replyId, action, api.snapshot());
           if (!replies) return "deferred";
-          const needs = await needsTick();
           const checked = await api.fresh();
-          if (!needs?.ok || !checked.ok) return "unavailable";
+          if (!checked.ok) return "unavailable";
           if (!api.confirmDone(q.get("tab"),tid,out.thread.holdAt,replies)) {
             const current = checked.threads[tid];
             if (!current) return "missing";

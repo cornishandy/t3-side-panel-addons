@@ -474,7 +474,9 @@ export function classifyThreadState(facts, hold = null) {
 
   // Priority 1: Needs you (even if a run is paused in 'waiting' on a live card!)
   const footerNeedsN = lastMsgRole === "assistant" ? (Number(footer.needsCount) || 0) : 0;
-  const overrideN = Number(needsOverride?.n) || 0;
+  // /needs can be a minute behind, so its asks count only while the reply they came from is still the latest.
+  const overrideN = lastMsgRole === "assistant" && lastReplyId && needsOverride?.replyId === lastReplyId
+    ? Number(needsOverride.n) || 0 : 0;
   if (pendingRequests > 0 || overrideN > 0 || footerNeedsN > 0) {
     const topics = overrideN > 0
       ? (needsOverride.topics || []).slice(0, 5)

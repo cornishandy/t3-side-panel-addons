@@ -628,9 +628,26 @@ test("an open, missing or stale reading action cannot dismiss the current reply"
   }
   assert.equal(classifyThreadState({...facts,settledOverride:"active"},done).autoSettleAllowed,false);
   for (const extra of [{pinned:true},{pendingRequestCount:1},{activeRun:true},{activeChildRun:true},
-                       {latestRunStatus:"failed"},{autoSettleDisabled:true},{needsOverride:{n:1}},{keepOpenAsked:true}]) {
+                       {latestRunStatus:"failed"},{autoSettleDisabled:true},{needsOverride:{n:1,replyId:"current"}},{keepOpenAsked:true}]) {
     assert.equal(classifyThreadState({...facts,...extra},done).autoSettleAllowed,false);
   }
+});
+
+test("an ask from /needs counts only while its reply is still the latest message", () => {
+  const facts = { lastMsgRole: "assistant", lastReplyId: "r2", latestRunStatus: "completed",
+    lastReplyAtMs: 10000, lastHumanVisitAtMs: 20000, footer: { verdict: "read" } };
+  const ask = (replyId) => ({ needsOverride: { n: 2, topics: ["Pick a colour"], replyId } });
+  const same = classifyThreadState({ ...facts, ...ask("r2") });
+  assert.deepEqual([same.state, same.n, same.topics], ["needs", 2, ["Pick a colour"]]);
+  // A newer reply replaced it, or it carries no reply id at all.
+  for (const old of ["r1", undefined, null]) assert.equal(classifyThreadState({ ...facts, ...ask(old) }).state, "read");
+  // Andy answered: the thread goes straight to Working, or waits for the reply.
+  const answered = { ...facts, lastMsgRole: "user", ...ask("r2") };
+  assert.equal(classifyThreadState({ ...answered, activeRun: true }).state, "working");
+  assert.deepEqual([classifyThreadState(answered).state, classifyThreadState(answered).holdKind], ["hold", "awaiting-reply"]);
+  // The reply's own footer and a waiting question card never depend on /needs.
+  assert.equal(classifyThreadState({ ...facts, footer: { verdict: null, needsCount: 1, needsItems: ["x"] } }).state, "needs");
+  assert.equal(classifyThreadState({ ...answered, pendingRequestCount: 1 }).state, "needs");
 });
 
 test("leaving one reply cannot clear a skimmed peer, supersede Keep or silence new needs", async () => {
@@ -680,7 +697,9 @@ test("leaving one reply cannot clear a skimmed peer, supersede Keep or silence n
     assert.equal(disk().threads.reopened.autoSettleAllowed,false);
     const valid = () => api.confirmDone("one",input.threadId,done.thread.holdAt,members);
     assert.ok(valid());
-    needs = {reopened:{n:1}};
+    needs = {reopened:{n:1,replyId:"older"}};
+    assert.ok(valid(),"an ask from an earlier reply does not block Done");
+    needs = {reopened:{n:1,replyId:"msg-reopened"}};
     assert.equal(valid(),false);
     needs = {};
     now++; open("reopened");
