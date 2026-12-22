@@ -181,6 +181,7 @@ test("thin line: follows the lower limit, stays silent when low, and leaves the 
 test("the line and its end cap change the moment the whole percent does", { timeout: 20_000 }, () => withPage({}, async ({ show }) => {
   await show(state([0.49, 0]), said("Claude AG Week 100% left") + "&&" + NO_LINE);
   await show(state([0.51, 0]), LINE); // both round to 99.5 in the shared redraw key
+  await show(state([0.49, 0]), said("Claude AG Week 100% left") + "&&" + NO_LINE);
   const cap = '!!document.querySelector(".t3x-under .t3x-model-end")';
   await show(state([99.49, 0]), said("Claude AG Week 1% left") + `&&!(${cap})`);
   await show(state([99.51, 0]), said("Claude AG Week 0% left") + `&&${cap}`); // and both of these to 0.5
