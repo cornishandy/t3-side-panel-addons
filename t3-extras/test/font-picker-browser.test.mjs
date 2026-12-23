@@ -111,7 +111,7 @@ test("find fonts on screen in a headless browser", { timeout: 90_000 }, async ()
       const snap = () => [...root.attributes].map((a) => a.name + "=" + a.value).sort().join("|");
       const before = snap(), els = ids.map((i) => document.getElementById(i)), got = T.areaOwners(els), after = snap();
       const fam = (el) => T.roleOfFamily(getComputedStyle(el).fontFamily);
-      const roles = ["head","composer","prompts","main","quotes","footer","reasoning","plans","questions","viz","interface","tables","links","paths","threadtitles","tooltips","usage","sidebar"];
+      const roles = ["head","composer","prompts","main","quotes","reasoning","plans","questions","viz","interface","tables","links","paths","threadtitles","tooltips","usage","sidebar"];
       const withRole = (id, fn) => { const added = T.roleAttrs(id).filter((a) => !root.hasAttribute(a)); added.forEach((a) => root.setAttribute(a, "")); try { return fn(); } finally { added.forEach((a) => root.removeAttribute(a)); } };
       const checks = ids.map((name, i) => {
         const o = got[i], el = els[i];

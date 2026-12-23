@@ -25,7 +25,7 @@ test('Actual complete addon teardown removes all role attributes and owned faces
  const ctx = {
   W: {}, disposed: false, routeToken: 0, inflight: null, rafId: 0,
   requests: new Set(), t3Pending: new Set(), cleanups: [], timers: new Set(),
-  features: {}, OWN: 'data-t3x', ROOT_ATTRS: [], madeDayCache: new WeakMap(),
+  features: {}, OWN: 'data-t3x', ROOT_ATTRS: [],
   needsTipEl: null, needsTipOwner: null, needsNodes: new Map(),
   settleTipEl: null, settleTipOwner: null, settleNodes: new Map(),
   teardownVisualization() {}, closePopover() {}, endInspector() {}, closeFontWorkspace() {}, closeFontPreviews() {},

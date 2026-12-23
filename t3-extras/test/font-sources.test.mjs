@@ -2,7 +2,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
-import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -168,7 +167,7 @@ test("usage hash and container reject false pages, and the marker clears on anot
   assert.equal(real.attrs["data-t3x-usage-page"], "1");
 });
 
-test("font CSS names the verified leaves and does not claim controls, toggles, or the footer block", () => {
+test("font CSS names the verified leaves and does not claim controls or toggles, nor treat older replies' closing tables apart", () => {
   const leaves = css.slice(css.indexOf("/* ---------- font role leaves"), css.indexOf("/* ---------- end font role leaves"));
   const titles = leaves.slice(leaves.indexOf("/* thread titles */"), leaves.indexOf("/* tooltips */"));
   const sidebar = leaves.slice(leaves.indexOf("/* sidebar status */"));
@@ -196,12 +195,7 @@ test("font CSS names the verified leaves and does not claim controls, toggles, o
   assert.match(leaves, /\[data-t3x-usage-page="1"\]/);
   assert.equal(leaves.includes("!important"), false);
   assert.equal(nestedHas(leaves), false);
-  const block = css.slice(css.indexOf("/* ---------- reply footer card"));
-  assert.equal(crypto.createHash("sha256").update(block).digest("hex"), "f790a438aead963da2863b720474dfd224f38ec087afed671507629d318d395d");
-  const readme = fs.readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  const at = readme.indexOf("**Reply footer card.**");
-  const paragraph = readme.slice(at, readme.indexOf("\n\n", at));
-  assert.equal(crypto.createHash("sha256").update(paragraph).digest("hex"), "08cbca7536bdd77f9c2bca9116dad39ce8759ad92e6ce1c1b8e3d859f46379f3");
+  assert.equal(css.includes("itemprop"), false);
 });
 
 function nestedHas(text) {
@@ -290,7 +284,8 @@ html { --font-sans: "Fixture Sans"; --font-mono: "Fixture Mono"; --font-composer
 body { font-family: var(--font-sans); }
 </style>
 <div data-message-role="assistant"><div class="chat-markdown">
-<p id="reply">Reply <a id="link"><em id="em">link</em></a> <a class="chat-markdown-file-link" id="path">file</a> <code id="code">c <a id="codelink" class="chat-markdown-file-link">p</a></code> <button id="btn">Go</button></p>
+<p id="reply">Reply <a id="link"><em id="em">link</em></a> <a class="chat-markdown-file-link" id="path">file</a> <code id="code">c <a id="codelink" class="chat-markdown-file-link">p</a></code> <button id="btn">Go</button> <a class="font-mono" id="commitlink">c0ffee1</a> <sub>small <a id="sublink">note</a></sub></p>
+<ul><li>Item<div class="chat-markdown-table-container"><table><tr><td><a id="itemtablelink">L</a></td></tr></table></div></li></ul>
 <h2 id="h2">Heading</h2>
 <blockquote><p id="quote">Quote</p><h4 id="qh">QH</h4><div class="chat-markdown-table-container"><table><tr><td id="qcell">Q</td></tr></table></div></blockquote>
 <div class="chat-markdown-table-container"><table><tr><td id="cell">Cell <a id="celllink">L</a></td></tr></table></div>
@@ -300,7 +295,7 @@ body { font-family: var(--font-sans); }
 </div></div>
 <div data-message-role="assistant"><div class="chat-markdown"><p id="ordinary-before">Before</p><hr><div class="chat-markdown-table-container"><table><tr><td>Ordinary</td></tr></table></div><p id="ordinary-after">After</p><h2 id="ordinary-head">After heading</h2></div></div>
 <div data-user-message-body><div class="chat-markdown"><hr><div class="chat-markdown-table-container"><table><tr><td>User table</td></tr></table></div><p id="prompt-after">Sent prompt after table</p></div></div>
-<div data-message-role="assistant"><div class="chat-markdown"><hr><div class="chat-markdown-table-container"><div data-slot="scroll-area"><div data-slot="scroll-area-viewport"><table><thead><tr><th itemprop="settle-no">State</th><th>Task</th><th>Who</th></tr></thead><tbody><tr><td>Done</td><td>Task</td><td>Sol</td></tr></tbody></table></div></div></div><div><div data-markdown-details><summary>Team</summary><p id="rosterprose">Team prose</p><div class="chat-markdown-table-container"><table><tr><td id="rostercell"><span role="button" id="roster-native-control"><em id="roster-native-child">Control</em></span></td></tr></table></div></div></div><sub id="bare-footer">Footer <a id="bare-footer-link">link <code id="bare-footer-code">code</code></a></sub></div></div>
+<div data-message-role="assistant"><div class="chat-markdown"><hr><div class="chat-markdown-table-container"><div data-slot="scroll-area"><div data-slot="scroll-area-viewport"><table><thead><tr><th itemprop="settle-no">State</th><th>Task</th><th>Who</th></tr></thead><tbody><tr><td>Done</td><td>Task</td><td>Sol</td></tr></tbody></table></div></div></div><div><div data-markdown-details><summary>Team</summary><p id="rosterprose">Team prose</p><div class="chat-markdown-table-container"><table><tr><td id="rostercell">Sol</td></tr></table></div></div></div><sub id="bare-footer">Footer <a id="bare-footer-link">link <code id="bare-footer-code">code</code></a></sub></div></div>
 <div data-message-role="assistant"><div class="chat-markdown"><hr><div class="chat-markdown-table-container"><div data-slot="scroll-area"><div data-slot="scroll-area-viewport"><table><thead><tr><th>A</th><th>B</th><th>C</th></tr></thead><tbody><tr><td itemprop="settle-yes" id="bodyhook">Body</td><td></td><td></td></tr></tbody></table></div></div></div></div></div>
 <div data-message-role="assistant"><div class="chat-markdown"><hr><div class="chat-markdown-table-container"><div data-slot="scroll-area"><div data-slot="scroll-area-viewport"><table><thead><tr><th itemprop="settle-yes">A</th><th>B</th><th>C</th><th>D</th></tr></thead><tbody><tr><td id="fourcol">Four</td><td></td><td></td><td></td></tr></tbody></table></div></div></div></div></div>
 <div data-slot="tooltip-popup"><a data-slot="context-chip" id="tooltip-custom-path"><span id="tooltip-custom-span">src/file.js</span><em id="tooltip-custom-em">path</em><code id="tooltip-custom-code">code</code></a>Tooltip <span data-slot="context-chip" id="tooltip-native-path">file<code id="tooltip-path-code">code</code></span><span role="button" id="tooltip-native-control">Control</span></div>
@@ -318,15 +313,16 @@ body { font-family: var(--font-sans); }
 <pre id="result"></pre>
 <script>
 const html = document.documentElement;
-for (const name of ["data-t3x-fm","data-t3x-ft-replies","data-t3x-flinks","data-t3x-fpaths","data-t3x-ftables","data-t3x-ffooter","data-t3x-fh","data-t3x-ft-headings","data-t3x-ft-projects","data-t3x-fq","data-t3x-ft-quotes","data-t3x-fthreadtitles","data-t3x-fsidebar","data-t3x-fprompts","data-t3x-ftooltips"]) html.setAttribute(name, "");
+for (const name of ["data-t3x-fm","data-t3x-ft-replies","data-t3x-flinks","data-t3x-fpaths","data-t3x-ftables","data-t3x-fh","data-t3x-ft-headings","data-t3x-ft-projects","data-t3x-fq","data-t3x-ft-quotes","data-t3x-fthreadtitles","data-t3x-fsidebar","data-t3x-fprompts","data-t3x-ftooltips"]) html.setAttribute(name, "");
 const fam = (id) => getComputedStyle(document.getElementById(id)).fontFamily;
-const ids = ["bodyhook","fourcol","reply","link","em","path","code","codelink","btn","h2","quote","qh","qcell","cell","celllink","fth","ftd","sub","project","ntitle","rename","branch","diff","term","glink","gtitle","flatmeta","gproject","gage","gicon","glong","gshort","gcount","gattn","gword","gsummary","gstatus","gnote","flatbadges","gbadge","stateicon","gstate","gscope","gcounts","gcue","gmethod","gempty"];
+const ids = ["bodyhook","fourcol","reply","link","em","path","code","codelink","btn","commitlink","sublink","h2","quote","qh","qcell","cell","celllink","fth","ftd","sub","project","ntitle","rename","branch","diff","term","glink","gtitle","flatmeta","gproject","gage","gicon","glong","gshort","gcount","gattn","gword","gsummary","gstatus","gnote","flatbadges","gbadge","stateicon","gstate","gscope","gcounts","gcue","gmethod","gempty"];
 const before = fam("gword");
 html.style.setProperty("--font-sans", "Fixture Next");
 const after = Object.fromEntries(ids.map((id) => [id, fam(id)]));
 after.gwordBefore = before;
 after.customTooltipPath=Object.fromEntries(["tooltip-custom-path","tooltip-custom-span","tooltip-custom-em","tooltip-custom-code"].map(id=>[id,fam(id)]));
-const regressionIds=["ordinary-before","ordinary-after","ordinary-head","prompt-after","rosterprose","rostercell","roster-native-control","roster-native-child","bare-footer","bare-footer-link","bare-footer-code","tooltip-native-path","tooltip-path-code","tooltip-native-control"];
+const regressionIds=["ordinary-before","ordinary-after","ordinary-head","prompt-after","rosterprose","rostercell","bare-footer","bare-footer-link","bare-footer-code","tooltip-native-path","tooltip-path-code","tooltip-native-control"];
+html.removeAttribute("data-t3x-ftables");after.itemTableLink=fam("itemtablelink");html.setAttribute("data-t3x-ftables","");
 html.removeAttribute("data-t3x-flinks");html.removeAttribute("data-t3x-fpaths");
 after.regressions=Object.fromEntries(regressionIds.map(id=>[id,fam(id)]));
 document.getElementById("result").textContent = JSON.stringify(after);
@@ -353,6 +349,10 @@ document.getElementById("result").textContent = JSON.stringify(after);
   has("codelink", "Fixture Mono");
   lacks("codelink", "T3X");
   lacks("btn", "T3X");
+  // Replies hands these back to T3's fonts, and Links (which also matches them) must not take them.
+  has("commitlink", "Fixture Mono");
+  lacks("sublink", "T3X");
+  lacks("itemTableLink", "T3X");
   has("h2", "T3X Heading");
   lacks("h2", "T3X Main");
   has("quote", "T3X Quotes");
@@ -362,11 +362,9 @@ document.getElementById("result").textContent = JSON.stringify(after);
   has("cell", "T3X Tables");
   has("qcell", "T3X Tables");
   has("celllink", "T3X Links");
-  for (const id of ["bodyhook", "fourcol"]) { has(id, "T3X Tables"); lacks(id, "T3X Footer"); }
-  has("fth", "T3X Footer");
-  has("ftd", "T3X Footer");
-  lacks("fth", "T3X Tables");
-  has("sub", "T3X Footer");
+  // Older replies end in a verdict table, folds and a small line: ordinary tables and prose, whatever their markers.
+  for (const id of ["bodyhook", "fourcol", "fth", "ftd"]) has(id, "T3X Tables");
+  lacks("sub", "T3X");
   has("project", "T3X Heading");
   has("ntitle", "T3X Thread titles");
   lacks("rename", "T3X");
@@ -398,9 +396,10 @@ document.getElementById("result").textContent = JSON.stringify(after);
   for(const id of ["ordinary-before","ordinary-after"])assert.match(regression[id],/T3X Main/);
   assert.match(regression["ordinary-head"],/T3X Heading/);
   assert.match(regression["prompt-after"],/T3X Prompts/);
-  for(const id of ["rosterprose","rostercell","bare-footer"])assert.match(regression[id],/T3X Footer/);
-  for(const id of ["roster-native-control","roster-native-child","bare-footer-link","tooltip-native-path","tooltip-native-control"])assert.doesNotMatch(regression[id],/T3X/);
-  for(const id of ["bare-footer-code","tooltip-path-code"])assert.match(regression[id],/Fixture Mono/);
+  assert.match(regression.rosterprose,/T3X Main/);
+  assert.match(regression.rostercell,/T3X Tables/);
+  for(const id of ["bare-footer","bare-footer-link","bare-footer-code","tooltip-native-path","tooltip-native-control"])assert.doesNotMatch(regression[id],/T3X/);
+  assert.match(regression["tooltip-path-code"],/Fixture Mono/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

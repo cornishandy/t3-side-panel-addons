@@ -1,7 +1,6 @@
 // Read-only snapshot, caps, and the loopback origin guard.
 import test from "node:test";
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -170,19 +169,7 @@ function byId(snapshot, id) {
   return snapshot.threads.find((row) => row.id === id);
 }
 
-test("frozen add-on bytes and the footer paragraph stay put", () => {
-  // Preserve the independently authorized footer emphasis. (Whole-file hashes of extras.js/.css were
-  // dropped 25 Oct 2026: every approved change since the font baseline broke them.)
-  const locked = JSON.parse(fs.readFileSync(new URL("./font-protected.json", import.meta.url), "utf8"));
-  const sha = (file) => crypto.createHash("sha256").update(fs.readFileSync(path.join(SRC, file))).digest("hex");
-  assert.equal(sha("test/footer-css.test.mjs"), locked["test/footer-css.test.mjs"]);
-  const css = fs.readFileSync(path.join(SRC, "public/extras.css"), "utf8");
-  const block = css.slice(css.indexOf("/* ---------- reply footer card"));
-  assert.equal(crypto.createHash("sha256").update(block).digest("hex"), locked.footerCssBlock);
-  const readme = fs.readFileSync(path.join(SRC, "README.md"), "utf8");
-  const start = readme.indexOf("**Reply footer card.**");
-  const paragraph = readme.slice(start, readme.indexOf("\n\n", start));
-  assert.equal(crypto.createHash("sha256").update(paragraph).digest("hex"), locked.footerReadmeParagraph);
+test("the installer ships the grouping service and leaves out the sidebar view chooser", () => {
   const install = fs.readFileSync(path.join(SRC, "install.sh"), "utf8");
   for (const name of ["grouping.mjs", "grouping-core.mjs", "grouping-sql-worker.mjs"]) {
     assert.equal(install.includes(`"$SRC/${name}"`), true, name);

@@ -132,3 +132,14 @@ Andy asked for a zero-cruft plan (21 Dec). Claude Opus 5.6 and Gemini 4 Neon rev
 - **Reviewed by Gemini 4 Neon** before the push. It found that an earlier cut of this could drop an ask after a reply without a footer, and that a keeper killed just after its write no longer knew its own file. Both are fixed and tested.
 - **Look:** unchanged in 11 before/after views of T3's own page. The wrap for long draft and search titles moved from the keeper into `extras.css`. The narrowest sidebar is T3's 208 px again.
 - **Left alone:** fonts, burn tells, handover pill, switched-off options, the group bar and the styling of old reply footers.
+
+## 2026-12-22 — The styling of old reply endings is gone
+
+Until mid-December, replies ended in a verdict table with up to two folds, which the add-ons drew as a coloured card. Replies now end in Status, Needs you and Meta lines. Andy picked "2A. Remove it: I don't look back, and I want it gone."
+
+- **Gone:** the card, the *Made so far* and team list styling with their settings, the floating mini-viewer for links in those lists (its switch for other links was off), and the *Reply footer* font area. Fonts has 17 areas; one that followed *Reply footer* goes back to T3's font.
+- **Old replies now:** the same words and links in T3's own tables and folds, using the *Replies* and *Tables* fonts.
+- **Kept, since it isn't styling:** reading old endings for a thread's status, and the click on a Needs you pill that scrolls to its row in an old table.
+- **Page watcher:** back to added or removed parts and the sidebar rows' text. It watched attributes across the page only for the footer font.
+- **Checked:** nine views of a current reply in T3's own page (three widths, light and dark, folds closed and open, with Andy's fonts and with a font in every area) are identical before and after, element by element and pixel for pixel.
+- **Reviewed by Gemini 4 Neon** before the push. It found that with a font on both *Replies* and *Links*, commit links and links in small print would have changed font, because the shorter *Replies* rule no longer outranked *Links*. Fixed and tested: every element's font now matches the old version in all 512 on/off combinations of the nine reply font areas.

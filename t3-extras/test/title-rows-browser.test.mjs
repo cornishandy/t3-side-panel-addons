@@ -131,7 +131,7 @@ test('customizable title rows follow native wrapping across redraws and preferen
   assert.deepEqual(errors,[]);
 });
 
-test('header meters, handover history and older reply lists have independent controls', async t => {
+test('header meters and handover history have independent controls, and the older reply lists are gone', async t => {
   const f = await fixture(t, assets => namesPage(assets)
     .replace('<div data-workspace-titlebar-controls', '<header data-chat-header><div id="title-space"></div><div data-workspace-titlebar-controls')
     .replace('<div data-chat-composer-actions', '</header><div data-chat-composer-actions'));
@@ -145,15 +145,11 @@ test('header meters, handover history and older reply lists have independent con
   assert.match(copy,/small usage meters/);
   assert.match(copy,/never starts a handover/);
   assert.doesNotMatch(copy,/Handover mode/);
+  assert.doesNotMatch(copy,/Older reply lists|mini-viewer/);
   if (f.js.includes('showLastMessageTime')) assert.match(copy,/Even in Settled/);
   await ev(`document.querySelector('[data-focus="sw-usageHeader"]').click();true`);
   await until(`document.querySelector('.t3x-hdr').hidden && getComputedStyle(document.documentElement).getPropertyValue('--t3x-hdr-w').trim()==='0px'`);
   assert.equal(await ev(`getComputedStyle(document.querySelector('#title-space')).paddingRight`),'0px');
-  assert.equal(await ev(`document.querySelector('.t3x-old-lists').open`),false);
-  assert.equal(await ev(`!!document.querySelector('.t3x-old-lists ~ details [data-focus="sw-footerMadePreviewAll"]')`),true);
-  await ev(`document.querySelector('.t3x-old-lists summary').click();
-    document.querySelector('[data-focus="r-footerTeam-always-hide"]').click();true`);
-  await until(`document.querySelector('.t3x-old-lists').open && document.documentElement.dataset.t3xFooterTeam==='always-hide'`);
   await refresh({...LOCAL,handover:{mode:'auto',chain:{...CHAIN,history:[]}}});
   await until(`document.querySelector('.t3x-chain').offsetWidth>0 && document.querySelector('.t3x-hdr-usage').hidden`);
   await ev(`document.querySelector('.t3x-chain').click();true`);

@@ -101,7 +101,6 @@
     fontQuestions: Object.freeze({ family: "off", size: null }),
     fontReasoning: Object.freeze({ family: "off", size: null }),
     fontViz: Object.freeze({ family: "off", size: null }),
-    fontFooter: Object.freeze({ family: "off", size: null }),
     fontTables: Object.freeze({ family: "off", size: null }),
     fontLinks: Object.freeze({ family: "off", size: null }),
     fontPaths: Object.freeze({ family: "off", size: null }),
@@ -124,13 +123,6 @@
     fontShowOnScreen: true, // Fonts: "Show on screen" outlines where an area applies
     popMove: true, // popups drag by their top bar and reopen there; Fonts skips the dark wash and offers a small card
     popSpots: Object.freeze({}), // each moved popup's spot, from the window edges nearest it (see readSpots)
-    footerTeam: "start-open", // the reply footer's team list: always-show | start-open | start-folded | always-hide
-    footerMade: "open-short", // the reply footer's Made so far list: start-folded | open-short | always-open | hide
-    footerMadeGroup: "flat", // Made so far grouping: flat | day
-    footerMadeBadges: "pills", // Made so far type badges: pills | dots | plain
-    footerMadePreview: "hover-alt", // Made so far floating mini-viewer: hover-alt | direct | alt-only | off
-    footerMadePreviewAll: false, // opt-in: also enable floating mini-viewer on links outside Made so far
-    footerMadeMoreOpen: false, // ✦ panel "Display & mini-viewer" disclosure state
     detailsFloat: true, // T3's docked thread details card floats over the chat instead of pushing the text left
     detailsMode: "locked", // DETAILS_MODES: while floating, "locked" keeps the card shown, "auto" tucks it until pointed at
     detailsCenter: false, // spend spare margins on centering the chat beside a locked card
@@ -138,7 +130,7 @@
     chatWidthLimit: "full", // preserve the original auto-size behavior until a limit is chosen
     fontTargets: Object.freeze({ composer: true, quotes: true, projects: true, pills: true, headings: true, replies: true, mine: true, ...Object.fromEntries(INTERFACE_TARGETS.map(([key]) => [key, false])) }),
   });
-  const BOOL_KEYS = ["groupPreviews", "usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "needsYou", "settleStates", "resultGroups", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "fitSections", "snoozedHat", "settledDone", "showLastMessageTime", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "fitTitles", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "footerMadePreviewAll", "footerMadeMoreOpen", "detailsFloat", "detailsCenter", "chatAutoSize"];
+  const BOOL_KEYS = ["groupPreviews", "usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "needsYou", "settleStates", "resultGroups", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "fitSections", "snoozedHat", "settledDone", "showLastMessageTime", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "fitTitles", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "detailsFloat", "detailsCenter", "chatAutoSize"];
   const RESULT_GROUPS = Object.freeze([
     Object.freeze({ id: "needs-input", label: "Needs input", short: "Needs input" }),
     Object.freeze({ id: "dont-settle", label: "Don't settle", short: "Don't settle" }),
@@ -397,34 +389,6 @@
     const n = Number(trimmed);
     return Math.min(u.max, Math.max(u.min, n));
   }
-  const FOOTER_TEAM = [
-    ["always-show", "Always show"],
-    ["start-open", "Start open, click to fold"],
-    ["start-folded", "Start folded, click to open"],
-    ["always-hide", "Always hide"],
-  ];
-  // Andy's four choices for the Made so far list, in panel order. open-short is the default.
-  const FOOTER_MADE_MODES = [
-    ["start-folded", "Start folded"],
-    ["open-short", "Open short lists"],
-    ["always-open", "Always open"],
-    ["hide", "Hide"],
-  ];
-  const FOOTER_MADE_GROUPS = [
-    ["flat", "Flat"],
-    ["day", "By day"],
-  ];
-  const FOOTER_MADE_BADGES = [
-    ["pills", "Color pills"],
-    ["dots", "Color dots"],
-    ["plain", "Plain text"],
-  ];
-  const FOOTER_MADE_PREVIEWS = [
-    ["hover-alt", "Hover + ⌥-click"],
-    ["direct", "Direct click"],
-    ["alt-only", "⌥-click"],
-    ["off", "Off"],
-  ];
   // Round 1's four presets, as heading + body families.
   const LEGACY_PRESETS = { "3A": ["Caveat", "Kalam"], "3B": ["Noteworthy", "Bradley Hand"], "3C": ["Architects Daughter", "Patrick Hand"], "3D": ["SignPainter", "Chalkboard SE"] };
   const familyName = (v) => (typeof v === "string" && (v === "off" || /^[A-Za-z0-9 ]{2,40}$/.test(v)) ? v : null);
@@ -434,7 +398,7 @@
   const fontPick = (v) => ({ family: familyName(v?.family) ?? "off", size: sizePct(v?.size) });
 
 
-  // Eighteen public areas. Body stays a migration source only. Presentation of the
+  // Seventeen public areas. Body stays a migration source only. Presentation of the
   // pickers is separate: these ids, aliases and the source graph do not depend on the panel.
   const FONT_ROLES = Object.freeze([
     Object.freeze({ id: "head", key: "fontHead", alias: "T3X Heading", attr: "data-t3x-fh", title: "Headings" }),
@@ -442,7 +406,6 @@
     Object.freeze({ id: "prompts", key: "fontPrompts", alias: "T3X Prompts", attr: "data-t3x-fprompts", title: "Your prompts" }),
     Object.freeze({ id: "main", key: "fontMain", alias: "T3X Main", attr: "data-t3x-fm", title: "Replies" }),
     Object.freeze({ id: "quotes", key: "fontQuotes", alias: "T3X Quotes", attr: "data-t3x-fq", title: "Quotes" }),
-    Object.freeze({ id: "footer", key: "fontFooter", alias: "T3X Footer", attr: "data-t3x-ffooter", title: "Reply footer" }),
     Object.freeze({ id: "reasoning", key: "fontReasoning", alias: "T3X Reasoning", attr: "data-t3x-fr", title: "Reasoning" }),
     Object.freeze({ id: "plans", key: "fontPlans", alias: "T3X Plans", attr: "data-t3x-fp", title: "Plans" }),
     Object.freeze({ id: "questions", key: "fontQuestions", alias: "T3X Questions", attr: "data-t3x-fquestions", title: "Questions" }),
@@ -547,7 +510,6 @@
     Object.freeze(["main", "quotes", "reasoning", "plans", "questions"]),
     Object.freeze(["composer", "prompts"]),
     Object.freeze(["head", "threadtitles"]),
-    Object.freeze(["tables", "footer"]),
     Object.freeze(["links", "paths"]),
     Object.freeze(["sidebar", "tooltips", "interface", "usage"]),
   ]);
@@ -589,11 +551,6 @@
     if (MARKERS.includes(s.marker)) out.marker = s.marker;
     if (DETAILS_MODES.includes(s.detailsMode)) out.detailsMode = s.detailsMode;
     if (CHAT_WIDTH_LIMITS.some(([value]) => value === s.chatWidthLimit)) out.chatWidthLimit = s.chatWidthLimit;
-    if (FOOTER_TEAM.some(([v]) => v === s.footerTeam)) out.footerTeam = s.footerTeam;
-    if (FOOTER_MADE_MODES.some(([v]) => v === s.footerMade)) out.footerMade = s.footerMade;
-    if (FOOTER_MADE_GROUPS.some(([v]) => v === s.footerMadeGroup)) out.footerMadeGroup = s.footerMadeGroup;
-    if (FOOTER_MADE_BADGES.some(([v]) => v === s.footerMadeBadges)) out.footerMadeBadges = s.footerMadeBadges;
-    if (FOOTER_MADE_PREVIEWS.some(([v]) => v === s.footerMadePreview)) out.footerMadePreview = s.footerMadePreview;
     if (OLDER_AFTER.some(([v]) => v === s.olderAfter)) out.olderAfter = s.olderAfter;
     if (CLAUDE_AG.some(([v]) => v === s.claudeAg)) out.claudeAg = s.claudeAg;
     if (TITLE_LINES.includes(s.titleLines)) out.titleLines = s.titleLines;
@@ -620,7 +577,7 @@
     }
     const migrated = { Composer: out.fontBody, Quotes: out.fontBody, Interface: out.fontMain,
       Plans: out.fontTargets.plantext ? out.fontMain : DEFAULTS.fontPlans };
-    for (const name of ["Composer", "Quotes", "Interface", "Plans", "Questions", "Reasoning", "Viz", "Footer", "Tables", "Links", "Paths", "Threadtitles", "Tooltips", "Usage", "Sidebar"]) {
+    for (const name of ["Composer", "Quotes", "Interface", "Plans", "Questions", "Reasoning", "Viz", "Tables", "Links", "Paths", "Threadtitles", "Tooltips", "Usage", "Sidebar"]) {
       const key = `font${name}`;
       out[key] = fontPick(s.fontSchema === 2 || Object.prototype.hasOwnProperty.call(s, key) ? s[key] : migrated[name]);
     }
@@ -2547,19 +2504,8 @@
   const needsHeaderPillText = (n) => `${n} need${n === 1 ? "s" : ""} you`;
   const needsHeaderAriaSuffix = (n) => `, ${n} thread${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} you`;
 
-  // ---------- reply footer: the team list and the Made so far list ----------
-  // T3 renders <details> as its own collapsible (open state in React, attribute
-  // data-markdown-details-open). Folding means clicking its summary button. The Made fold is the
-  // collapsible right after the three-column verdict card whose summary carries itemprop=made;
-  // the team fold is the collapsible after the card or after Made, without that hook. Nothing else
-  // is clicked, and no attribute is set on T3's elements.
-  const FOOTER_CARD = '.chat-markdown > hr:last-of-type + .chat-markdown-table-container:has([itemprop~="settle-yes"], [itemprop~="settle-no"]):has(thead th:nth-child(3))';
-  const FOOTER_MADE_WRAP = FOOTER_CARD + ' + div:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"])';
-  const FOOTER_MADE = FOOTER_MADE_WRAP + ' > [data-markdown-details]';
-  const FOOTER_DETAILS = ':is(' + FOOTER_CARD + ', ' + FOOTER_MADE_WRAP + ') + div:has(> [data-markdown-details]):not(:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"])) > [data-markdown-details]';
-  const footerControls = new WeakMap();
-  let footerControlsActive = true; // Old direct listeners become inert on loader replacement.
-  let suppressShelfCommit = false; // Declared before __T3X_TEST__ early-return so teardown-splice harnesses avoid TDZ.
+  // ---------- shared state and React readers ----------
+  let suppressShelfCommit = false;
   let needsTipEl = null;
   let needsTipOwner = null;
   const needsNodes = new Map(); // li -> { pill, threadId }
@@ -2571,137 +2517,6 @@
   let readErrorToast = null;
   let pendingErrTimer = 0;
   const lastMsgNodes = new Map(); // li -> { el, threadId, sig, mode, pad, hasPos }
-  // Capture before T3's delegated handlers: preventing activation keeps the panel mounted
-  // and its summary focused. A closed list must still accept our restoration click.
-  function footerControl(el, btn, mode) {
-    let state = footerControls.get(btn);
-    if (!state) {
-      state = { mode };
-      const guard = (event) => {
-        if (!footerControlsActive || state.mode !== "always-show" || el.getAttribute("data-markdown-details-open") !== "true") return;
-        if (event.type !== "click" && event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      };
-      for (const type of ["click", "keydown", "keyup"]) btn.addEventListener(type, guard, true);
-      footerControls.set(btn, state);
-    }
-    state.mode = mode;
-  }
-  /** start-folded: fold each footer list once, the first time it's seen open (remembered in
-   *  `seen`, a WeakSet), so Andy's own clicks are never undone. always-show: open any folded
-   *  footer list on every pass, including saved settings and newly rendered replies. Returns how many it clicked. */
-  function footerPass(root, mode, seen) {
-    let clicks = 0;
-    for (const el of root.querySelectorAll(FOOTER_DETAILS)) {
-      const open = el.getAttribute("data-markdown-details-open") === "true";
-      const btn = el.querySelector(":scope > [data-markdown-details-summary]");
-      if (btn) footerControl(el, btn, mode);
-      if (mode === "start-folded") {
-        if (seen.has(el)) continue;
-        seen.add(el);
-        if (open && btn) {
-          btn.click();
-          clicks++;
-        }
-      } else if (mode === "always-show" && !open && btn) {
-        btn.click();
-        clicks++;
-      }
-    }
-    return clicks;
-  }
-
-  // Session memory for the Made list. Keys are thread id + message id. Our own clicks are
-  // untrusted, so they never land in `choices`. A missing timeline or thread id fails closed.
-  // `held` marks a list we opened in which he then clicked a link: it stays ours (not a choice),
-  // and only the width test is waived for it, so it still folds once a newer reply arrives.
-  const madeSession = {
-    choices: new Map(), auto: new Set(), held: new Set(), settling: new Set(), settleNode: new Map(),
-    pendingEl: new WeakMap(), gesture: new WeakMap(), linkWired: new WeakSet(),
-  };
-  let madeBag = madeSession;
-  const madeControls = new WeakMap();
-  const MADE_SUMMARY = ":scope > [data-markdown-details-summary]";
-
-  function madeOpen(el) {
-    return el.getAttribute("data-markdown-details-open") === "true";
-  }
-  function madeSummary(el) {
-    return el.querySelector ? el.querySelector(MADE_SUMMARY) : null;
-  }
-  /** The count only when the summary has a finished "Made so far · N:" (legacy) or
-   *  "Made so far · N item(s) · [newest ]<day> <Mon>[ <YYYY>] · <h:mm AM/PM>" (v4).
-   *  A half-written summary or an open content block with zero rendered table rows counts as unknown. */
-  function madeCount(el) {
-    const btn = madeSummary(el);
-    const text = btn && btn.textContent != null ? String(btn.textContent) : "";
-    const m = /Made so far\s*·\s*(\d+)(?:\s*:|\s+items?\s*·\s*(?:newest\s+)?\d{1,2}\s+[A-Z][a-z]{2}(?:\s+\d{4})?\s*·\s*\d{1,2}:\d{2}\s*[AP]M\b)/.exec(text);
-    if (!m) return null;
-    try {
-      const content = el && el.querySelector ? el.querySelector("[data-markdown-details-content]") : null;
-      if (content && content.querySelector && !content.querySelector("table tr")) return null;
-    } catch {}
-    return Number(m[1]);
-  }
-  function madeMessageId(el) {
-    try {
-      const row = el && el.closest ? el.closest('[data-message-role="assistant"]') : null;
-      if (!row || row.getAttribute("data-message-role") !== "assistant") return null;
-      const id = row.getAttribute("data-message-id");
-      return id ? String(id) : null;
-    } catch {
-      return null;
-    }
-  }
-  function madeThreadId(bag) {
-    try {
-      if (bag && typeof bag.threadIdOf === "function") {
-        const id = bag.threadIdOf();
-        return id ? String(id) : null;
-      }
-    } catch {
-      return null;
-    }
-    return bag && bag.threadId ? String(bag.threadId) : null;
-  }
-  function madeKey(bag, el) {
-    const threadId = madeThreadId(bag);
-    const messageId = madeMessageId(el);
-    return threadId && messageId ? threadId + "\0" + messageId : null;
-  }
-  function isTimelineRow(item) {
-    return !!item && typeof item === "object" && typeof item.kind === "string" && Object.prototype.hasOwnProperty.call(item, "id");
-  }
-  /** Last assistant message in T3's timeline array. Messages without a footer still count. Null when there is none. */
-  function newestAssistantId(data) {
-    if (!Array.isArray(data)) return null;
-    for (let i = data.length - 1; i >= 0; i--) {
-      const item = data[i];
-      const message = item && item.kind === "message" ? item.message : null;
-      if (message && message.role === "assistant" && message.id != null && message.id !== "") return String(message.id);
-    }
-    return null;
-  }
-  /** Walk up from a rendered row's React fiber to the virtual list whose `data` is the whole timeline. */
-  function timelineFromFiber(fiber, messageId) {
-    let withAssistant = null;
-    for (let f = fiber, hops = 0; f && hops < 400; f = f.return, hops++) {
-      const props = f.memoizedProps;
-      const data = props && props.data;
-      if (!Array.isArray(data) || typeof props.keyExtractor !== "function") continue;
-      if (!data.some(isTimelineRow)) continue;
-      const sample = data.find(isTimelineRow);
-      try {
-        if (sample && props.keyExtractor(sample) !== sample.id) continue;
-      } catch {
-        continue;
-      }
-      if (messageId && data.some((item) => item && item.kind === "message" && item.message && String(item.message.id) === String(messageId))) return data;
-      if (!withAssistant && data.some((item) => item && item.kind === "message" && item.message && item.message.role === "assistant")) withAssistant = data;
-    }
-    return messageId ? null : withAssistant;
-  }
   function reactFiber(node) {
     if (!node || typeof node !== "object") return null;
     let names;
@@ -2718,590 +2533,6 @@
       return null;
     }
   }
-  /** The list's `data`, or null when no mounted row exposes it. Never the DOM order. */
-  function readHostTimeline(root, fiberOf) {
-    const find = fiberOf || reactFiber;
-    const host = root && root.querySelector ? root.querySelector("[data-timeline-row-id], [data-timeline-root], [data-message-id]") : null;
-    if (!host) return null;
-    const fiber = find(host);
-    if (!fiber) return null;
-    let id = null;
-    try {
-      const row = host.closest ? host.closest("[data-message-id]") || host : host;
-      id = row.getAttribute ? row.getAttribute("data-message-id") : null;
-    } catch {
-      id = null;
-    }
-    return timelineFromFiber(fiber, id || null);
-  }
-  function hostNewestId(root, fiberOf) {
-    const data = readHostTimeline(root, fiberOf);
-    return Array.isArray(data) ? newestAssistantId(data) : null;
-  }
-  /** True when the t3x-lane content box is at least 30rem. Null when the container can't be measured. */
-  function laneIsWide(el, getStyle) {
-    if (!el || typeof getStyle !== "function") return null;
-    let node = el;
-    for (let hops = 0; node && node.nodeType === 1 && hops < 40; hops++) {
-      let cs;
-      try {
-        cs = getStyle(node) || {};
-      } catch {
-        return null;
-      }
-      const name = String(cs.containerName || "");
-      if (name.split(/\s+/).includes("t3x-lane")) {
-        const rem = parseFloat(cs.rem);
-        const content = Number(cs.contentWidth);
-        if (!Number.isFinite(rem) || rem <= 0 || !Number.isFinite(content)) return null;
-        return content / rem >= 30;
-      }
-      node = node.parentElement || node.parent || null;
-    }
-    return null;
-  }
-  /** Confirmed only for the string the Mac app's bridge returns. A promise result is unwrapped by readMacPlatform. */
-  function macAppOn(platform) {
-    return platform === "darwin";
-  }
-  async function readMacPlatform(bridge) {
-    try {
-      const get = bridge && bridge.getClientPlatform;
-      if (typeof get !== "function") return null;
-      const value = get.call(bridge);
-      return value && typeof value.then === "function" ? await value : value;
-    } catch {
-      return null;
-    }
-  }
-  function madeToggleEvent(event) {
-    if (!event) return false;
-    if (event.type === "click") return true;
-    if (event.type === "keydown" && event.key === "Enter") return true;
-    if (event.type === "keyup" && (event.key === " " || event.key === "Spacebar")) return true;
-    return false;
-  }
-  function madeActivation(event) {
-    if (!event) return false;
-    if (event.type !== "click" && event.type !== "keydown" && event.type !== "keyup") return false;
-    return event.type === "click" || event.key === "Enter" || event.key === " " || event.key === "Spacebar";
-  }
-  function noteMadeToggle(el, event, bag) {
-    if (!event || event.isTrusted !== true || !madeToggleEvent(event)) return;
-    const key = madeKey(bag, el);
-    if (!key) return;
-    const open = madeOpen(el);
-    const prev = bag.gesture.get(el);
-    if (prev && prev.key === key && prev.open === open) return;
-    bag.gesture.set(el, { key, open });
-    bag.choices.set(key, open ? "closed" : "open");
-    bag.settling.add(key);
-    bag.settleNode.set(key, el);
-    bag.auto.delete(key);
-    if (bag.held) bag.held.delete(key);
-    bag.pendingEl.delete(el);
-  }
-  /** Hold an auto-opened short list open after Andy interacts with an item (direct link click, Float button, or ⌥-click). */
-  function holdMadeFromEl(el, bag) {
-    if (!el || !bag) return false;
-    const key = madeKey(bag, el);
-    if (!key || !bag.auto || !bag.auto.has(key) || !madeOpen(el)) return false;
-    bag.held = bag.held || new Set();
-    bag.held.add(key);
-    // He clicked inside the open list, so our open click has landed: retire it. Without this,
-    // the same node redrawn closed before the next pass would never reopen. A fold-back still
-    // in flight (false) stays recorded, so the next pass can't queue a second toggle.
-    if (bag.pendingEl && bag.pendingEl.get(el) === true) bag.pendingEl.delete(el);
-    return true;
-  }
-  /** A trusted click on a link in the list's rows. Only a list we opened ourselves is held;
-   *  a list he opened or closed already has his choice, and that stays as it is. */
-  function noteMadeLink(el, event, bag) {
-    if (!event || event.isTrusted !== true || event.type !== "click") return;
-    const target = event.target;
-    const link = target && target.closest ? target.closest("a") : null;
-    if (!link) return;
-    try {
-      if (el.contains && !el.contains(link)) return;
-    } catch {
-      return;
-    }
-    const btn = madeSummary(el);
-    if (btn && btn.contains && btn.contains(link)) return;
-    holdMadeFromEl(el, bag);
-  }
-  function madeControl(el, btn, mode) {
-    let rec = madeControls.get(btn);
-    if (!rec) {
-      rec = { mode };
-      const onSummary = (event) => {
-        if (!footerControlsActive) return;
-        if (rec.mode === "always-open" && madeOpen(el)) {
-          if (!madeActivation(event)) return;
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          return;
-        }
-        noteMadeToggle(el, event, madeBag);
-      };
-      for (const type of ["click", "keydown", "keyup"]) btn.addEventListener(type, onSummary, true);
-      madeControls.set(btn, rec);
-    }
-    rec.mode = mode;
-    if (madeSession.linkWired.has(el)) return;
-    if (el.addEventListener) {
-      el.addEventListener("click", (event) => {
-        if (!footerControlsActive) return;
-        noteMadeLink(el, event, madeBag);
-      }, true);
-      madeSession.linkWired.add(el);
-    }
-  }
-  function madeEligible(el, bag, count, key) {
-    if (count === null || count > 5 || !key) return false;
-    const messageId = key.slice(key.indexOf("\0") + 1);
-    if (bag.newestId == null || messageId !== String(bag.newestId)) return false;
-    if (bag.held && bag.held.has(key)) return true;
-    let wide = null;
-    try {
-      wide = typeof bag.laneWide === "function" ? bag.laneWide(el) : bag.laneWide;
-    } catch {
-      wide = null;
-    }
-    return wide === true;
-  }
-  function madeClick(el, btn, bag, want) {
-    if (!btn || madeCount(el) === null) return 0;
-    if (bag.pendingEl.get(el) === want) return 0;
-    btn.click();
-    bag.pendingEl.set(el, want);
-    return 1;
-  }
-  /** Open or fold Made lists. Returns how many summaries it clicked. hide is CSS only.
-   *  A stored choice (except always-open and hide) wins. open-short opens five or fewer on the
-   *  newest assistant reply in a lane of at least 30rem, and folds that opening back once when
-   *  any of those stops holding; a held list (a link click in one we opened) skips the lane test.
-   *  Never clicks while the count isn't a finished "· N:". */
-  function madePass(root, mode, state) {
-    const bag = state || madeSession;
-    madeBag = bag;
-    bag.choices = bag.choices || new Map();
-    bag.auto = bag.auto || new Set();
-    bag.held = bag.held || new Set();
-    bag.settling = bag.settling || new Set();
-    bag.settleNode = bag.settleNode || new Map();
-    bag.pendingEl = bag.pendingEl || new WeakMap();
-    bag.gesture = bag.gesture || new WeakMap();
-    bag.threadId = madeThreadId(bag);
-    let clicks = 0;
-    for (const el of root.querySelectorAll(FOOTER_MADE)) {
-      const btn = madeSummary(el);
-      if (btn) madeControl(el, btn, mode);
-      if (mode === "hide") continue;
-      const open = madeOpen(el);
-      const count = madeCount(el);
-      const key = madeKey(bag, el);
-      if (mode === "always-open") {
-        if (open) bag.pendingEl.delete(el);
-        else clicks += madeClick(el, btn, bag, true);
-        continue;
-      }
-      if (key && bag.choices.has(key)) {
-        const want = bag.choices.get(key) === "open";
-        if (open === want) {
-          bag.settling.delete(key);
-          bag.settleNode.delete(key);
-          bag.pendingEl.delete(el);
-          continue;
-        }
-        if (bag.settling.has(key) && bag.settleNode.get(key) === el) continue;
-        const restored = madeClick(el, btn, bag, want);
-        clicks += restored;
-        if (restored) bag.settling.delete(key);
-        continue;
-      }
-      if (mode !== "open-short" || !key) continue;
-      const eligible = madeEligible(el, bag, count, key);
-      if (bag.auto.has(key)) {
-        if (open) {
-          // One click. pendingEl stops a second click while the attribute is still open.
-          if (!eligible) clicks += madeClick(el, btn, bag, false);
-          // Our open has landed: retire it. A fold-back still in flight (false) stays recorded
-          // even when the list qualifies again, so nothing can queue a second toggle beside it;
-          // once it lands, the closed fold opens again below if it still qualifies.
-          else if (bag.pendingEl.get(el) === true) bag.pendingEl.delete(el);
-          continue;
-        }
-        // Keep the flag while our own open click has not landed.
-        if (bag.pendingEl.get(el) === true) continue;
-        // A closed fold with no in-flight open is no longer one we opened (our fold-back landed,
-        // or T3 redrew it closed). If it still qualifies, it opens again below, in this pass.
-        bag.pendingEl.delete(el);
-        bag.auto.delete(key);
-      }
-      if (eligible && !open) {
-        const opened = madeClick(el, btn, bag, true);
-        clicks += opened;
-        if (opened) bag.auto.add(key);
-      }
-    }
-    return clicks;
-  }
-
-  // ---------- Made so far v4 enhancements: hostname tailnet fallback, By day grouping, Floating mini-viewer ----------
-
-  const MADE_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const MADE_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  /** True only when href parses to an http(s) URL whose hostname ends in .ts.net (never matches path/query substrings). */
-  function isTailnetUrl(href, baseHref) {
-    if (!href || typeof href !== "string") return false;
-    try {
-      const u = new URL(href, baseHref || "http://localhost/");
-      return (u.protocol === "http:" || u.protocol === "https:") && u.hostname.toLowerCase().endsWith(".ts.net");
-    } catch {
-      return false;
-    }
-  }
-  /** Parse an ISO datetime into local-day heading + clock string, or null when invalid. */
-  function dayHeadingFor(isoDatetime, nowDate) {
-    if (!isoDatetime || typeof isoDatetime !== "string") return null;
-    const d = new Date(isoDatetime);
-    if (!Number.isFinite(d.getTime())) return null;
-    const now = nowDate instanceof Date ? nowDate : new Date();
-    const y = d.getFullYear(), m = d.getMonth(), day = d.getDate();
-    const key = `${y}-${String(m + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-    const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const row0 = new Date(y, m, day).getTime();
-    const diffDays = Math.round((today0 - row0) / 86400000);
-    const shortDate = `${day} ${MADE_MONTHS[m]}${y !== now.getFullYear() ? ` ${y}` : ""}`;
-    let label;
-    if (diffDays === 0) label = `Today · ${shortDate}`;
-    else if (diffDays === 1) label = `Yesterday · ${shortDate}`;
-    else if (diffDays > 1 && diffDays < 7 && y === now.getFullYear()) label = `${MADE_DAYS[d.getDay()]} · ${shortDate}`;
-    else label = shortDate;
-    const hh = d.getHours(), mm = d.getMinutes();
-    const clock = `${hh % 12 || 12}:${String(mm).padStart(2, "0")} ${hh >= 12 ? "PM" : "AM"}`;
-    return { key, label, clock };
-  }
-  /** Pure zero-overlap position for the shared body-level Float overlay (viewport coords).
-   *  Modes: narrow-band1 (phone <30rem), desktop-inline, desktop-col3-below, desktop-outside-right, desktop-col3-above. */
-  function computeFloatPos(rowRect, cellRect, col3Rect, whenRect, lastRect, btnW, btnH, narrow, extraRight, vw, vh, prevWhenRect) {
-    const clampX = (x) => Math.max(4, Math.min(x, Math.max(4, (vw || 9999) - btnW - 4)));
-    const clampY = (y) => Math.max(4, Math.min(y, Math.max(4, (vh || 9999) - btnH - 4)));
-    if (narrow) {
-      const left = clampX((rowRect.left || 0) + 74);
-      const top = clampY((rowRect.top || 0) + 6);
-      return { left: Math.round(left), top: Math.round(top), mode: "narrow-band1" };
-    }
-    const idealLeft = (lastRect.right || 0) + 8 + (extraRight || 0);
-    const maxInlineRight = (cellRect.right || 0) - 4;
-    if (idealLeft + btnW <= maxInlineRight) {
-      const top = (lastRect.top || 0) + ((lastRect.height || btnH) - btnH) / 2;
-      return { left: Math.round(clampX(idealLeft)), top: Math.round(clampY(top)), mode: "desktop-inline" };
-    }
-    const fbLeft = clampX((col3Rect.right || rowRect.right || 0) - btnW - 6);
-    const whenBottom = whenRect ? whenRect.bottom : (rowRect.top + 20);
-    const fitsBelowInsideRow = (whenBottom + 3 + btnH) <= ((rowRect.bottom || 0) - 1);
-    if (fitsBelowInsideRow) {
-      return { left: Math.round(fbLeft), top: Math.round(clampY(whenBottom + 3)), mode: "desktop-col3-below" };
-    }
-    // For short 1-line full-width rows, prefer the margin right of the table so adjacent rows' timestamps are never covered.
-    const outsideRight = (rowRect.right || 0) + 6;
-    if (outsideRight + btnW <= (vw || 9999) - 4) {
-      const midTop = (rowRect.top || 0) + (((rowRect.bottom || 0) - (rowRect.top || 0) - btnH) / 2);
-      return { left: Math.round(outsideRight), top: Math.round(clampY(midTop)), mode: "desktop-outside-right" };
-    }
-    const fbTopAbove = clampY((rowRect.top || 0) - btnH - 2);
-    let aboveLeft = fbLeft;
-    for (const obstacle of [prevWhenRect, whenRect]) {
-      if (!obstacle) continue;
-      const hitY = fbTopAbove < (obstacle.bottom || 0) && (fbTopAbove + btnH) > (obstacle.top || 0);
-      const hitX = aboveLeft < (obstacle.right || 0) && (aboveLeft + btnW) > (obstacle.left || 0);
-      if (hitX && hitY) {
-        const shifted = (obstacle.left || 0) - btnW - 6;
-        if (shifted >= 4) aboveLeft = clampX(shifted);
-      }
-    }
-    return { left: Math.round(aboveLeft), top: Math.round(fbTopAbove), mode: "desktop-col3-above" };
-  }
-  /** Shape checks for T3's Zustand preview stores (never depend on minified export names). */
-  function isMiniPlayerStore(x) {
-    if (!x || typeof x.getState !== "function") return false;
-    try {
-      const s = x.getState();
-      return Boolean(s && typeof s === "object" && s.byThreadKey && typeof s.byThreadKey === "object"
-        && typeof s.open === "function" && typeof s.close === "function"
-        && typeof s.move === "function" && typeof s.resize === "function");
-    } catch {
-      return false;
-    }
-  }
-  function isRightPanelStore(x) {
-    if (!x || typeof x.getState !== "function") return false;
-    try {
-      const s = x.getState();
-      return Boolean(s && typeof s === "object" && s.byThreadKey && typeof s.byThreadKey === "object"
-        && typeof s.openBrowser === "function" && typeof s.close === "function"
-        && typeof s.toggle === "function");
-    } catch {
-      return false;
-    }
-  }
-  function isBrowserSurfaceStore(x) {
-    if (!x || typeof x.getState !== "function" || typeof x.subscribe !== "function") return false;
-    try {
-      const s = x.getState();
-      return Boolean(s && typeof s === "object" && s.byTabId && typeof s.byTabId === "object"
-        && typeof s.claim === "function" && typeof s.present === "function"
-        && typeof s.presentContent === "function" && typeof s.release === "function");
-    } catch {
-      return false;
-    }
-  }
-  const MINI_STORE_ASSET_RE = /\/assets\/previewMiniPlayerStore-[^/?#]+\.js$/;
-  const RIGHT_STORE_ASSET_RE = /\/assets\/rightPanelStore-[^/?#]+\.js$/;
-  const MAIN_STORE_ASSET_RE = /\/assets\/main-[^/?#]+\.js$/;
-  /** Restrict dynamic store imports strictly to trusted same-origin host asset URLs (never foreign origins). */
-  function isTrustedAppAsset(candidateUrl, baseHref, pathRe) {
-    if (!candidateUrl || typeof candidateUrl !== "string") return false;
-    try {
-      const app = new URL(baseHref || "http://localhost/");
-      const parsed = new URL(candidateUrl, app.href);
-      if (!pathRe.test(parsed.pathname)) return false;
-      if (app.origin && app.origin !== "null") return parsed.origin === app.origin;
-      if (parsed.protocol !== app.protocol || parsed.host !== app.host) return false;
-      const appDir = app.pathname.replace(/[^/]*$/, "");
-      return parsed.pathname.startsWith(appDir);
-    } catch {
-      return false;
-    }
-  }
-  /** Discover T3's live previewMiniPlayerStore, rightPanelStore, and main browserSurfaceStore via same-origin Vite ESM URLs + shape checks. */
-  async function findMiniPlayerStores(opts = {}) {
-    if (opts.stores && (isMiniPlayerStore(opts.stores.miniPlayerStore) || isRightPanelStore(opts.stores.rightPanelStore) || isBrowserSurfaceStore(opts.stores.browserSurfaceStore))) {
-      return {
-        miniPlayerStore: isMiniPlayerStore(opts.stores.miniPlayerStore) ? opts.stores.miniPlayerStore : null,
-        rightPanelStore: isRightPanelStore(opts.stores.rightPanelStore) ? opts.stores.rightPanelStore : null,
-        browserSurfaceStore: isBrowserSurfaceStore(opts.stores.browserSurfaceStore) ? opts.stores.browserSurfaceStore : null,
-      };
-    }
-    const base = opts.baseHref || (typeof location !== "undefined" ? location.href : "http://localhost/");
-    const urls = [];
-    if (Array.isArray(opts.resourceUrls)) {
-      urls.push(...opts.resourceUrls);
-    } else if (typeof performance !== "undefined" && typeof performance.getEntriesByType === "function") {
-      try {
-        for (const e of performance.getEntriesByType("resource")) {
-          if (e && typeof e.name === "string") urls.push(e.name);
-        }
-      } catch {}
-    }
-    const doc = opts.doc || (typeof document !== "undefined" ? document : null);
-    if (doc && doc.querySelectorAll) {
-      for (const el of doc.querySelectorAll('link[rel="modulepreload"][href], script[type="module"][src]')) {
-        const raw = el.getAttribute("href") || el.getAttribute("src") || "";
-        if (!raw) continue;
-        try { urls.push(new URL(raw, base).href); } catch {}
-      }
-    }
-    const miniCandidate = opts.miniPlayerUrl && isTrustedAppAsset(opts.miniPlayerUrl, base, MINI_STORE_ASSET_RE)
-      ? opts.miniPlayerUrl
-      : urls.find((u) => isTrustedAppAsset(u, base, MINI_STORE_ASSET_RE)) || null;
-    const rightCandidate = opts.rightPanelUrl && isTrustedAppAsset(opts.rightPanelUrl, base, RIGHT_STORE_ASSET_RE)
-      ? opts.rightPanelUrl
-      : urls.find((u) => isTrustedAppAsset(u, base, RIGHT_STORE_ASSET_RE)) || null;
-    const mainCandidate = opts.mainAssetUrl && isTrustedAppAsset(opts.mainAssetUrl, base, MAIN_STORE_ASSET_RE)
-      ? opts.mainAssetUrl
-      : urls.find((u) => isTrustedAppAsset(u, base, MAIN_STORE_ASSET_RE)) || null;
-    const load = typeof opts.importModule === "function" ? opts.importModule : (u) => import(u);
-    const pick = (mod, check) => {
-      if (!mod || typeof mod !== "object") return null;
-      for (const v of Object.values(mod)) if (check(v)) return v;
-      return null;
-    };
-    let miniPlayerStore = null, rightPanelStore = null, browserSurfaceStore = null;
-    if (miniCandidate) {
-      try { miniPlayerStore = pick(await load(miniCandidate), isMiniPlayerStore); } catch {}
-    }
-    if (rightCandidate) {
-      try { rightPanelStore = pick(await load(rightCandidate), isRightPanelStore); } catch {}
-    }
-    if (mainCandidate) {
-      try { browserSurfaceStore = pick(await load(mainCandidate), isBrowserSurfaceStore); } catch {}
-    }
-    return { miniPlayerStore, rightPanelStore, browserSurfaceStore };
-  }
-  /** True once T3's docked PreviewPanel has presented a live non-zero rect AND measured content for the latest
-   *  serverEpoch of exact (threadRef, tabId). Rejects released (owner===null), already-fitted floating surfaces,
-   *  and stale serverEpoch entries whenever a newer epoch or updatedAt exists for that environment/tab. */
-  function hasMeasuredBrowserSurface(surfaceStore, threadRef, tabId, expectedEpoch) {
-    if (!isBrowserSurfaceStore(surfaceStore) || !threadRef || !threadRef.threadId || !tabId) return false;
-    try {
-      const by = surfaceStore.getState().byTabId;
-      if (!by || typeof by !== "object") return false;
-      const wantEnv = threadRef.environmentId ? String(threadRef.environmentId) : "";
-      const wantTid = String(threadRef.threadId);
-      const wantTab = String(tabId);
-      let maxNumericEnvEpoch = null;
-      const matches = [];
-      for (const [k, rec] of Object.entries(by)) {
-        if (!rec || typeof rec !== "object") continue;
-        if (k === wantTab) {
-          if (!wantEnv) matches.push({ epoch: null, updatedAt: Number(rec.updatedAt) || 0, rec });
-          continue;
-        }
-        let parsed;
-        try { parsed = JSON.parse(k); } catch { continue; }
-        if (!Array.isArray(parsed) || parsed.length < 4) continue;
-        if (String(parsed[0] || "") !== wantEnv) continue;
-        const ep = parsed[2];
-        if (typeof ep === "number" && Number.isFinite(ep)) {
-          if (maxNumericEnvEpoch === null || ep > maxNumericEnvEpoch) maxNumericEnvEpoch = ep;
-        }
-        if (String(parsed[1] || "") === wantTid && String(parsed[3] || "") === wantTab) {
-          matches.push({ epoch: ep, updatedAt: Number(rec.updatedAt) || 0, rec });
-        }
-      }
-      if (!matches.length) return false;
-      const isNumEp = (e) => typeof e === "number" && Number.isFinite(e);
-      const isLiveMeasured = (rec) => Boolean(
-        rec && rec.owner !== null && rec.fitSourceContent !== true
-        && rec.visible && rec.rect && rec.rect.width > 0 && rec.rect.height > 0
-        && rec.content && rec.content.width > 0 && rec.content.height > 0,
-      );
-      if (expectedEpoch !== undefined && expectedEpoch !== null) {
-        if (maxNumericEnvEpoch !== null && (!isNumEp(expectedEpoch) || expectedEpoch < maxNumericEnvEpoch)) return false;
-        const exact = matches.filter((m) => m.epoch === expectedEpoch);
-        if (!exact.length) return false;
-        const maxAt = exact.reduce((hi, m) => (m.updatedAt > hi ? m.updatedAt : hi), -Infinity);
-        // Fail closed across any same-timestamp ties so order of insertion can never flip the verdict.
-        return exact.filter((m) => m.updatedAt === maxAt).every((m) => isLiveMeasured(m.rec));
-      }
-      // Strict transitive lexicographic order: (hasNumericEpoch, numericEpoch, updatedAt) — invariant to key order.
-      matches.sort((a, b) => {
-        const at = isNumEp(a.epoch) ? 1 : 0;
-        const bt = isNumEp(b.epoch) ? 1 : 0;
-        if (at !== bt) return bt - at;
-        if (at === 1 && a.epoch !== b.epoch) return b.epoch - a.epoch;
-        return b.updatedAt - a.updatedAt;
-      });
-      const best = matches[0];
-      if (!best) return false;
-      const bestTier = isNumEp(best.epoch) ? 1 : 0;
-      if (maxNumericEnvEpoch !== null && (bestTier === 0 || best.epoch < maxNumericEnvEpoch)) return false;
-      // Fail closed across any tied top entries (same tier, epoch, and updatedAt).
-      const topTied = matches.filter((m) => (isNumEp(m.epoch) ? 1 : 0) === bestTier && (bestTier === 0 || m.epoch === best.epoch) && m.updatedAt === best.updatedAt);
-      return topTied.every((m) => isLiveMeasured(m.rec));
-    } catch {}
-    return false;
-  }
-  function isAlreadyFloatingTab(miniPlayerStore, threadRef, tabId) {
-    if (!isMiniPlayerStore(miniPlayerStore) || !threadRef || !threadRef.threadId || !tabId) return false;
-    try {
-      const by = miniPlayerStore.getState().byThreadKey;
-      if (!by || typeof by !== "object") return false;
-      const tid = String(threadRef.threadId);
-      const env = threadRef.environmentId ? String(threadRef.environmentId) : "";
-      const entry = env ? (by[`${env}:${tid}`] || null) : (by[tid] || null);
-      return Boolean(entry && entry.source && entry.source.kind === "browser" && entry.source.tabId === tabId);
-    } catch {
-      return false;
-    }
-  }
-  /** Read the active open browser preview tabId written by T3's openBrowser(threadRef, tabId) into rightPanelStore.
-   *  Requires an exact environmentId:threadId key whenever environmentId is present (never crosses environments). */
-  function activeBrowserTabIdFromRightPanel(rightPanelStore, threadRef) {
-    if (!isRightPanelStore(rightPanelStore) || !threadRef || !threadRef.threadId) return null;
-    try {
-      const by = rightPanelStore.getState().byThreadKey;
-      if (!by || typeof by !== "object") return null;
-      const tid = String(threadRef.threadId);
-      const env = threadRef.environmentId ? String(threadRef.environmentId) : "";
-      const entry = env ? (by[`${env}:${tid}`] || null) : (by[tid] || null);
-      if (!entry || !entry.isOpen) return null;
-      const activeId = typeof entry.activeSurfaceId === "string" ? entry.activeSurfaceId : "";
-      if (Array.isArray(entry.surfaces)) {
-        const surf = entry.surfaces.find((s) => s && s.id === activeId);
-        if (surf && surf.kind === "preview" && typeof surf.resourceId === "string" && surf.resourceId) return surf.resourceId;
-      }
-      if (activeId.startsWith("browser:") && activeId !== "browser:new") return activeId.slice("browser:".length);
-    } catch {}
-    return null;
-  }
-  /** Store-first Float: idempotently opens (threadRef, { kind: "browser", tabId }) in previewMiniPlayerStore
-   *  and closes the docked right panel via rightPanelStore.close(threadRef). */
-  function tryFloatViaStores(stores, threadRef, tabId) {
-    if (!stores || !isMiniPlayerStore(stores.miniPlayerStore) || !threadRef || !tabId) return false;
-    try {
-      stores.miniPlayerStore.getState().open(threadRef, { kind: "browser", tabId });
-      if (isRightPanelStore(stores.rightPanelStore)) {
-        try { stores.rightPanelStore.getState().close(threadRef); } catch {}
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  /** Walk React fibers by shape (never minified names) to locate ChatMarkdown preview context & optional file-link chip props. */
-  function findMarkdownPreviewCtx(node, fiberOf) {
-    const find = fiberOf || reactFiber;
-    let ctx = null, chip = null;
-    for (let cur = node, depth = 0; cur && depth < 8; cur = cur.parentElement, depth++) {
-      const start = find(cur);
-      if (!start) continue;
-      for (let f = start, hops = 0; f && hops < 250; f = f.return, hops++) {
-        const p = f.memoizedProps;
-        if (!p || typeof p !== "object") continue;
-        if (!chip && (typeof p.onOpenInBrowser === "function" || typeof p.onOpenMedia === "function")) {
-          chip = { onOpenInBrowser: p.onOpenInBrowser, onOpenMedia: p.onOpenMedia, targetPath: p.targetPath, threadRef: p.threadRef };
-        }
-        const v = p.value;
-        if (!ctx && v && typeof v === "object" && typeof v.openExternalLinkInPreview === "function" && v.threadRef && typeof v.threadRef.threadId === "string") {
-          ctx = v;
-        }
-        if (ctx && chip) break;
-      }
-      if (ctx) break;
-    }
-    return { ctx, chip };
-  }
-  /** Resolve how an anchor can open in T3's floating browser mini-viewer (or native media lightbox), or null when unsupported. */
-  function resolvePreviewTarget(anchor, fiberOf, baseHref) {
-    if (!anchor || anchor.nodeType !== 1) return null;
-    const rawHref = anchor.getAttribute ? (anchor.getAttribute("href") || "") : "";
-    const { ctx, chip } = findMarkdownPreviewCtx(anchor, fiberOf);
-    const canPreview = Boolean(ctx && typeof ctx.openExternalLinkInPreview === "function" && ctx.canOperatePreview !== false);
-    const threadRef = (chip && chip.threadRef) || (ctx && ctx.threadRef) || null;
-    if (/^https?:\/\//i.test(rawHref)) {
-      if (!canPreview) return null;
-      return { kind: "external", url: rawHref, threadRef, open: () => ctx.openExternalLinkInPreview(rawHref) };
-    }
-    if (chip && typeof chip.onOpenInBrowser === "function") {
-      if (!ctx || ctx.canOperatePreview === false) return null;
-      return { kind: "file-browser", path: chip.targetPath || rawHref, threadRef, open: () => chip.onOpenInBrowser() };
-    }
-    if (chip && typeof chip.onOpenMedia === "function") {
-      return { kind: "media-lightbox", path: chip.targetPath || rawHref, threadRef, open: () => chip.onOpenMedia() };
-    }
-    // Local audio/media row in Made so far with a trailing [phone] Tailscale mirror link: float that mirror!
-    const tr = anchor.closest ? anchor.closest("tr") : null;
-    if (tr && canPreview) {
-      const descLink = tr.querySelector ? tr.querySelector('[itemprop="made-desc"] a[href]') : null;
-      const mirrorHref = descLink && descLink.getAttribute ? descLink.getAttribute("href") : "";
-      if (mirrorHref && isTailnetUrl(mirrorHref, baseHref)) {
-        return { kind: "external", url: mirrorHref, threadRef, open: () => ctx.openExternalLinkInPreview(mirrorHref) };
-      }
-    }
-    return null;
-  }
-  function sameThreadRef(a, b) {
-    if (!a || !b) return false;
-    if (String(a.threadId || "") !== String(b.threadId || "")) return false;
-    const ea = a.environmentId ? String(a.environmentId) : "";
-    const eb = b.environmentId ? String(b.environmentId) : "";
-    if (ea || eb) return ea === eb;
-    return true;
-  }
   function reactProps(node) {
     if (!node || typeof node !== "object") return null;
     try {
@@ -3310,232 +2541,6 @@
       }
     } catch {}
     return null;
-  }
-  /** Enumerate committed PreviewPanel toolbar buttons owned by exact threadRef.
-   *  Requires threadRef and tabId on the SAME nearest owning preview fiber (matching Nightly's PreviewPanel props),
-   *  rejects conflicting child tabIds, and dispatches through the committed button (__reactProps$.onClick / btn.click). */
-  function listPreviewPanelFloatActions(doc, threadRef, tabId, fiberOf) {
-    if (!doc || !doc.querySelectorAll || !threadRef) return [];
-    const find = fiberOf || reactFiber;
-    const buttons = doc.querySelectorAll('button[aria-label="Float preview over chat"], button[aria-label="Close floating preview"]');
-    const out = [];
-    for (const btn of buttons) {
-      if (!btn || btn.isConnected === false) continue;
-      const start = find(btn);
-      if (!start) continue;
-      const domPipOn = btn.getAttribute("aria-label") === "Close floating preview" || btn.getAttribute("aria-pressed") === "true";
-      let ownerThreadRef = null, ownerTabId = null, fiberPipOn = false;
-      const seenTabIds = new Set();
-      for (let f = start, hops = 0; f && hops < 80; f = f.return, hops++) {
-        const p = f.memoizedProps;
-        if (!p || typeof p !== "object") continue;
-        if (typeof p.onPictureInPicture === "function" && p.pictureInPicture === true) fiberPipOn = true;
-        const fThread = p.threadRef && typeof p.threadRef === "object" && typeof p.threadRef.threadId === "string" ? p.threadRef : null;
-        if (fThread) {
-          // Stop at the nearest owning preview fiber: threadRef and tabId must belong to this exact instance.
-          ownerThreadRef = fThread;
-          ownerTabId = typeof p.tabId === "string" && p.tabId ? p.tabId : null;
-          if (typeof p.activeTabId === "string" && p.activeTabId) seenTabIds.add(p.activeTabId);
-          break;
-        }
-        if (typeof p.tabId === "string" && p.tabId) seenTabIds.add(p.tabId);
-        if (typeof p.activeTabId === "string" && p.activeTabId) seenTabIds.add(p.activeTabId);
-      }
-      if (!ownerThreadRef || !sameThreadRef(ownerThreadRef, threadRef)) continue;
-      let tabConflict = false;
-      for (const sid of seenTabIds) if (sid !== ownerTabId) { tabConflict = true; break; }
-      if (!ownerTabId || tabConflict) continue;
-      if (tabId && ownerTabId !== tabId) continue;
-      const disabled = Boolean(btn.disabled) || btn.getAttribute("aria-disabled") === "true";
-      out.push({
-        btn,
-        tabId: ownerTabId,
-        alreadyFloating: domPipOn || fiberPipOn,
-        disabled,
-        invoke: () => {
-          const rp = reactProps(btn);
-          if (rp && typeof rp.onClick === "function") return rp.onClick();
-          if (typeof btn.click === "function") return btn.click();
-          return undefined;
-        },
-      });
-    }
-    return out;
-  }
-  /** Inspect committed PreviewPanel toolbar buttons by fiber shape to find the exact float action for (threadRef, tabId).
-   *  When tabId is null (e.g. Nightly Success with value: undefined & undiscoverable rightPanelStore), recovers a unique
-   *  newly-committed preview for exact threadRef and fails closed when a pre-open snapshot has zero fresh matches. */
-  function findPreviewPanelFloatAction(doc, threadRef, tabId, fiberOf, prevSnapshot) {
-    const matches = listPreviewPanelFloatActions(doc, threadRef, tabId || null, fiberOf);
-    if (!matches.length) return null;
-    if (tabId) return matches.length === 1 ? matches[0] : null;
-    if (prevSnapshot && prevSnapshot.size > 0) {
-      const fresh = matches.filter((m) => !prevSnapshot.has(m.tabId ? `tab:${m.tabId}` : m.btn));
-      return fresh.length === 1 ? fresh[0] : null;
-    }
-    return matches.length === 1 ? matches[0] : null;
-  }
-  const madeDayCache = new WeakMap(); // table -> { sig, rows, dividers }
-  /** Enhance open v4 Made so far tables: hostname-parsed data-t3x-tailnet fallback & optional By day divider rows. */
-  function enhanceMadeLists(root, opts = {}) {
-    if (!root || !root.querySelectorAll) return;
-    const groupMode = opts.group === "day" ? "day" : "flat";
-    const baseHref = opts.baseHref || (typeof location !== "undefined" ? location.href : "http://localhost/");
-    const nowDate = opts.now instanceof Date ? opts.now : new Date();
-    const ownAttr = opts.ownAttr || "data-t3x";
-    let folds;
-    try {
-      folds = root.querySelectorAll(FOOTER_MADE);
-    } catch {
-      return;
-    }
-    for (const fold of folds) {
-      const tables = fold.querySelectorAll ? fold.querySelectorAll('table:has([itemprop~="made-pill"])') : [];
-      for (const tbl of tables) {
-        // 1. Hostname-parsed .ts.net fallback on primary col-2 links only (never nested [itemprop="made-desc"] a)
-        for (const a of tbl.querySelectorAll(':is(th, td):nth-child(2) > a')) {
-          const href = a.getAttribute("href") || "";
-          const next = a.nextElementSibling;
-          const hasExplicit = Boolean(next && (next.getAttribute("itemprop") || "").split(/\s+/).includes("made-tailnet"));
-          if (!hasExplicit && isTailnetUrl(href, baseHref)) a.setAttribute("data-t3x-tailnet", "1");
-          else a.removeAttribute("data-t3x-tailnet");
-        }
-        // 2. Optional By day grouping (inserted rows marked with ownAttr="made-day" for clean teardown/Flat restore)
-        const doc = tbl.ownerDocument || (typeof document !== "undefined" ? document : null);
-        if (groupMode !== "day") {
-          for (const hdr of tbl.querySelectorAll(`tr[${ownAttr}="made-day"]`)) hdr.remove();
-          for (const w of tbl.querySelectorAll('[itemprop="made-when"][data-t3x-clock]')) {
-            w.removeAttribute("data-t3x-clock");
-            if (w.getAttribute("data-t3x-title") === "1") { w.removeAttribute("title"); w.removeAttribute("data-t3x-title"); }
-          }
-          madeDayCache.delete(tbl);
-          continue;
-        }
-        const itemRows = [...tbl.querySelectorAll("thead > tr, tbody > tr")].filter((tr) => !tr.classList.contains("t3x-made-day"));
-        const dayKeyToday = `${nowDate.getFullYear()}-${nowDate.getMonth()}-${nowDate.getDate()}`;
-        const sig = dayKeyToday + "|" + itemRows.map((tr) => tr.querySelector('[itemprop="made-when"]')?.getAttribute("datetime") || "").join(",");
-        const cached = madeDayCache.get(tbl);
-        const cacheValid = Boolean(
-          cached &&
-          cached.sig === sig &&
-          cached.rows.length === itemRows.length &&
-          cached.rows.every((r, i) => r === itemRows[i]) &&
-          cached.dividers.every((d) => d.hdr.isConnected && d.hdr.nextElementSibling === d.beforeRow) &&
-          itemRows.every((tr) => {
-            const w = tr.querySelector('[itemprop="made-when"]');
-            return !w || !dayHeadingFor(w.getAttribute("datetime") || "", nowDate) || w.hasAttribute("data-t3x-clock");
-          }),
-        );
-        if (cacheValid) continue;
-        for (const hdr of tbl.querySelectorAll(`tr[${ownAttr}="made-day"]`)) hdr.remove();
-        let lastKey = null;
-        const dividers = [];
-        for (const tr of itemRows) {
-          const when = tr.querySelector('[itemprop="made-when"]');
-          const info = dayHeadingFor(when?.getAttribute("datetime") || "", nowDate);
-          if (!info) continue;
-          when.setAttribute("data-t3x-clock", info.clock);
-          if (!when.hasAttribute("title")) {
-            when.setAttribute("title", (when.textContent || "").trim());
-            when.setAttribute("data-t3x-title", "1");
-          }
-          if (info.key !== lastKey && doc) {
-            lastKey = info.key;
-            const hdr = doc.createElement("tr");
-            hdr.className = "t3x-made-day";
-            hdr.setAttribute(ownAttr, "made-day");
-            const cell = doc.createElement(tr.parentElement && tr.parentElement.tagName === "THEAD" ? "th" : "td");
-            cell.colSpan = 3;
-            cell.textContent = info.label;
-            hdr.append(cell);
-            tr.before(hdr);
-            dividers.push({ hdr, beforeRow: tr });
-          }
-        }
-        madeDayCache.set(tbl, { sig, rows: itemRows, dividers });
-      }
-    }
-  }
-
-  /** Positive opt-in classifier for footer folds and closing <sub> lines (sets data-t3x-footer-managed="1" on
-   *  <html> so CSS never defaults an unmarked fold or mixed-prose subscript to the Footer font, even on first paint
-   *  under arbitrary DOM/class/attribute mutations). Walks the exact DOM sibling chain from each verdict card and
-   *  stops at any intervening non-whitespace text node (which CSS + would otherwise skip):
-   *  (1) Stamps data-t3x-footer-made-fold="1" ONLY on a Made so far fold directly after the verdict card.
-   *  (2) Stamps data-t3x-footer-team-fold="1" ONLY on a non-Made fold directly after the verdict card or verified
-   *      Made so far fold whose summary is "Team" or "Team · …".
-   *  (3) Stamps data-t3x-footer-sub="1" ONLY on a closing bare <sub> or <p> holding a single <sub> (plus optional
-   *      trailing <br> hard breaks) directly after the footer (0, 1, or 2 verified folds) with no non-whitespace
-   *      intervening or sibling text. */
-  const FOOTER_MADE_FOLD = 'div:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"])';
-  const FOOTER_TEAM_FOLD = 'div:has(> [data-markdown-details]):not(:has(> [data-markdown-details] > [data-markdown-details-summary] [itemprop~="made"]))';
-  const FOOTER_BLOCK_TAGS = /^(?:ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|DD|DETAILS|DIALOG|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HGROUP|HR|LI|MAIN|MENU|NAV|OL|P|PRE|SEARCH|SECTION|TABLE|UL)$/i;
-  function isFooterBlockEl(el) {
-    if (FOOTER_BLOCK_TAGS.test(el.tagName || "")) return true;
-    const view = el.ownerDocument?.defaultView;
-    if (!view?.getComputedStyle || !el.isConnected) return false;
-    return /^(?:block|flex|grid|table|list-item|flow-root)$/i.test(view.getComputedStyle(el).display || "");
-  }
-  function hasLeadingText(el) {
-    for (let n = el.previousSibling; n && n.nodeType !== 1; n = n.previousSibling) {
-      if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return true;
-    }
-    return false;
-  }
-  function bareSubHasText(sub) {
-    if (hasLeadingText(sub)) return true;
-    for (let n = sub.nextSibling; n; n = n.nextSibling) {
-      if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return true;
-      if (n.nodeType === 1) {
-        if (n.tagName === "BR") continue;
-        return !isFooterBlockEl(n);
-      }
-    }
-    return false;
-  }
-  function isCleanFooterSubParagraph(p) {
-    const kids = p.children;
-    if (!kids.length || kids[0].tagName !== "SUB") return false;
-    for (let i = 1; i < kids.length; i++) if (kids[i].tagName !== "BR") return false;
-    for (let n = p.firstChild; n; n = n.nextSibling) {
-      if (n.nodeType === 3 && /\S/.test(n.nodeValue || "")) return false;
-    }
-    return true;
-  }
-  function markFooterMixedSubs(root) {
-    if (!root || !root.querySelectorAll) return;
-    const htmlEl = (root.ownerDocument || root).documentElement;
-    if (htmlEl && !htmlEl.hasAttribute("data-t3x-footer-managed")) htmlEl.setAttribute("data-t3x-footer-managed", "1");
-    let cards;
-    try { cards = root.querySelectorAll(FOOTER_CARD); } catch { return; }
-    const okMade = new Set(), okTeam = new Set(), okSub = new Set();
-    for (const card of cards) {
-      let cur = card;
-      let next = cur.nextElementSibling;
-      try {
-        if (next && next.tagName === "DIV" && !hasLeadingText(next) && next.matches(FOOTER_MADE_FOLD)) {
-          okMade.add(next);
-          cur = next;
-          next = cur.nextElementSibling;
-        }
-        if (next && next.tagName === "DIV" && !hasLeadingText(next) && next.matches(FOOTER_TEAM_FOLD)) {
-          const sum = next.querySelector(":scope > [data-markdown-details] > [data-markdown-details-summary], :scope > [data-markdown-details] > summary");
-          if (Boolean(sum) && /^Team(?:\s*·|\s*$)/i.test((sum.textContent || "").trim())) {
-            okTeam.add(next);
-            cur = next;
-            next = cur.nextElementSibling;
-          }
-        }
-      } catch { continue; }
-      if (next && !hasLeadingText(next)) {
-        if (next.tagName === "P" && isCleanFooterSubParagraph(next)) okSub.add(next);
-        else if (next.tagName === "SUB" && !bareSubHasText(next)) okSub.add(next);
-      }
-    }
-    for (const [attr, set] of [["data-t3x-footer-made-fold", okMade], ["data-t3x-footer-team-fold", okTeam], ["data-t3x-footer-sub", okSub]]) {
-      for (const el of root.querySelectorAll(`[${attr}]`)) if (!set.has(el)) el.removeAttribute(attr);
-      for (const el of set) if (!el.hasAttribute(attr)) el.setAttribute(attr, "1");
-    }
   }
 
   function fmtShortAge(atMs, nowMs = Date.now()) {
@@ -3583,7 +2588,7 @@
     return { mode: "after", dot: Boolean(text) };
   }
 
-  /** The <html> attributes for the CSS-only parts (the footer team and Made modes are always set). */
+  /** The <html> attributes for the CSS-only parts. */
   function rootAttrs(st, nativeTitles = false) {
     const out = {
       "data-t3x-tight": st.tighter ? "" : null,
@@ -3605,11 +2610,6 @@
       "data-t3x-last-msg": st.showLastMessageTime ? "" : null,
       "data-t3x-keep-sidebar": st.narrowAutoHide ? null : "",
       "data-t3x-marker": st.marker !== "off" ? st.marker : null,
-      "data-t3x-footer-team": st.footerTeam,
-      "data-t3x-footer-made": st.footerMade,
-      "data-t3x-footer-made-group": st.footerMadeGroup,
-      "data-t3x-footer-made-badges": st.footerMadeBadges,
-      "data-t3x-footer-made-preview": st.footerMadePreview,
       "data-t3x-details-float": st.detailsFloat ? "" : null,
       "data-t3x-details-mode": st.detailsFloat ? st.detailsMode : null,
       "data-t3x-chat-fit": st.chatAutoSize ? st.chatWidthLimit : null,
@@ -4255,7 +3255,7 @@
     FONT_GROUPS, normalizeCatalog, FONT_TEXT, BOLD_SAME_CHECKED, firstFamily, usageSentence, fontAbout, creditText, besideSpot, normId, fmtPct, fmtAge, fmtReset, fmtWhen,
     HUB_STALE_MS, fmtClockCompact, collectScoped, figureStale, hubCarrierStale, mergeHubClaude, withProjections, passed, future, exhausted, hubRead, hubAccountEval, hubChipCandidate, hubSummaryLine, hubTierLine, hubAccountTags, hubSourceText, effectiveClaudeRoute, windowForecast, fableForecastSuppressed, multiForecast,
     effectiveFontPick, resolveFontGraph, fontLinkWouldCycle, FONT_SIMILAR_GROUPS, similarFontAreas, usagePageHash, usageContainerMatches,
-    FOOTER_TEAM, FOOTER_MADE_MODES, FOOTER_MADE_GROUPS, FOOTER_MADE_BADGES, FOOTER_MADE_PREVIEWS, FOOTER_CARD, FOOTER_MADE, FOOTER_DETAILS, footerPass, madePass, madeCount, holdMadeFromEl, isTailnetUrl, dayHeadingFor, computeFloatPos, isMiniPlayerStore, isRightPanelStore, isBrowserSurfaceStore, findMiniPlayerStores, hasMeasuredBrowserSurface, isAlreadyFloatingTab, activeBrowserTabIdFromRightPanel, tryFloatViaStores, findMarkdownPreviewCtx, resolvePreviewTarget, findPreviewPanelFloatAction, enhanceMadeLists, markFooterMixedSubs, newestAssistantId, timelineFromFiber, readHostTimeline, hostNewestId, laneIsWide, macAppOn, readMacPlatform, rootAttrs, parseThreadItem, burnView, burnTargets, needsTargets, needsPillText, needsAriaLabel, needsHeaderPillText, needsHeaderAriaSuffix, gateLabel, windowBounds, paceOf, projectT3Config, labsFromT3, mergeLabs, labView, views, visibleLabs, CLAUDE_AG, glanceLabs, underLeft, underDrawn, mostConstrained, composerSummary, compactLabel, bTooltip, bGeometry,
+    rootAttrs, parseThreadItem, burnView, burnTargets, needsTargets, needsPillText, needsAriaLabel, needsHeaderPillText, needsHeaderAriaSuffix, gateLabel, windowBounds, paceOf, projectT3Config, labsFromT3, mergeLabs, labView, views, visibleLabs, CLAUDE_AG, glanceLabs, underLeft, underDrawn, mostConstrained, composerSummary, compactLabel, bTooltip, bGeometry,
     forecast, seriesSegments, mergeSeries, dGeometry, fmtClock, lowRefills, compactParts, composerLabel, labUsageFailedSince, antigravityUsageFailedSince, grokUsageFailedSince, toolGates, labsForMerge, labFailure, antigravityFailure, grokFailure, handoverGate, HANDOVER_REQUEST, chainLabel, contrast, STALE_MS, T3_STALE_MS,
     DETAILS_MODES, detailsCorridor, inRect,
     fmtShortAge, fmtLastMsgExact, fmtLastMsgTooltip, classifyLastMsgSlot,
@@ -4376,7 +3376,7 @@
 
   // ---------- <html> switches for the CSS-only parts ----------
 
-  const ROOT_ATTRS = ["data-t3x-title-fit", "data-t3x-selecting", "data-t3x-tight", "data-t3x-compact", "data-t3x-pinned-label", "data-t3x-fold", "data-t3x-older-open", "data-t3x-onerow", "data-t3x-title-lines", "data-t3x-gaps", "data-t3x-inline-icon", "data-t3x-project-full", "data-t3x-working", "data-t3x-result-groups", "data-t3x-fit", "data-t3x-snoozed-hat", "data-t3x-settled-done", "data-t3x-last-msg", "data-t3x-keep-sidebar", "data-t3x-marker", "data-t3x-footer-team", "data-t3x-footer-made", "data-t3x-footer-made-group", "data-t3x-footer-made-badges", "data-t3x-footer-made-preview", "data-t3x-mac-app", "data-t3x-fh", "data-t3x-fb", "data-t3x-fm", ...TARGETS.map((t) => `data-t3x-ft-${t}`)];
+  const ROOT_ATTRS = ["data-t3x-title-fit", "data-t3x-selecting", "data-t3x-tight", "data-t3x-compact", "data-t3x-pinned-label", "data-t3x-fold", "data-t3x-older-open", "data-t3x-onerow", "data-t3x-title-lines", "data-t3x-gaps", "data-t3x-inline-icon", "data-t3x-project-full", "data-t3x-working", "data-t3x-result-groups", "data-t3x-fit", "data-t3x-snoozed-hat", "data-t3x-settled-done", "data-t3x-last-msg", "data-t3x-keep-sidebar", "data-t3x-marker", "data-t3x-fh", "data-t3x-fb", "data-t3x-fm", ...TARGETS.map((t) => `data-t3x-ft-${t}`)];
   // T3 owns wrapping for the rest of the window's lifetime once a customizable row appears.
   let nativeTitles = false;
   function applyRootAttrs() {
@@ -4441,7 +3441,6 @@
     }
     return reached;
   }
-  const footerSeen = new WeakSet(); // footer team lists already handled in start-folded mode
 
   // Dynamic values live in one owned <style> (never on T3's own elements).
   const dyn = h("style", { [OWN]: "dyn", id: "t3x-dyn" });
@@ -8679,22 +7678,14 @@
       }
       return null;
     };
+    // Older replies (up to mid-December 2026) end in a three-column table whose header holds the verdict.
     const isVerdictCard = (el) => {
-      if (!el) return false;
-      if (el.matches(FOOTER_CARD)) return true;
       const ths = el.querySelectorAll("thead th");
       if (ths.length < 3) return false;
-      const h0 = ths[0];
-      const verdict = '[itemprop~="settle-yes"], [itemprop~="settle-no"], [itemprop~="settle-read"]';
-      if (h0.matches(verdict) || h0.querySelector(verdict)) return true;
-      return /^[^\p{L}\p{N}]*(?:Done|(?:Not (?:yet )?)?Safe to settle|Don['’]?t settle yet|Do not settle yet|(?:Not )?Wrapped up|Read first|Settle (?:after|but) reading)\b/iu.test((h0.textContent || "").trim());
+      return Boolean(el.querySelector('[itemprop~="settle-yes"], [itemprop~="settle-no"], [itemprop~="settle-read"]'))
+        || /^[^\p{L}\p{N}]*(?:Done|(?:Not (?:yet )?)?Safe to settle|Don['’]?t settle yet|Do not settle yet|(?:Not )?Wrapped up|Read first|Settle (?:after|but) reading)\b/iu.test((ths[0].textContent || "").trim());
     };
-    const FOOTER_TABLE_CAND = ".chat-markdown > hr:last-of-type + .chat-markdown-table-container";
-    const findFooterCards = (root) => {
-      const fast = [...root.querySelectorAll(FOOTER_CARD)];
-      const all = [...root.querySelectorAll(FOOTER_TABLE_CAND)].filter((el) => fast.includes(el) || isVerdictCard(el));
-      return all.length ? all : fast;
-    };
+    const findFooterCards = (root) => [...root.querySelectorAll(".chat-markdown > hr:last-of-type + .chat-markdown-table-container")].filter(isVerdictCard);
     const findLeanNeedsHit = (root) => {
       const hrs = [...root.querySelectorAll(".chat-markdown > hr")];
       const hr = hrs[hrs.length - 1];
@@ -8710,7 +7701,7 @@
     };
     if (pendingNeedsScroll.replyId) {
       const msgEl = D.querySelector(`[data-message-id="${CSS.escape(pendingNeedsScroll.replyId)}"]`);
-      const card = msgEl ? (msgEl.querySelector(FOOTER_CARD) || findFooterCards(msgEl)[0] || null) : null;
+      const card = msgEl ? findFooterCards(msgEl)[0] || null : null;
       const hit = (card ? (findHit(card) || findDetailsHit(card)) : null) || (msgEl ? findLeanNeedsHit(msgEl) : null);
       if (hit && hit !== PENDING_FOLD) {
         hit.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -10154,474 +9145,10 @@
   listen(D, "wheel", () => { pendingHeaderReveal = null; pendingNeedsScroll = null; }, { passive: true });
   listen(D, "touchstart", () => { pendingHeaderReveal = null; pendingNeedsScroll = null; }, { passive: true });
 
-  function styleForLane(node) {
-    const view = node && node.ownerDocument && node.ownerDocument.defaultView;
-    if (!view || typeof view.getComputedStyle !== "function") return null;
-    const cs = view.getComputedStyle(node);
-    const root = view.getComputedStyle(node.ownerDocument.documentElement);
-    const padL = parseFloat(cs.paddingLeft) || 0;
-    const padR = parseFloat(cs.paddingRight) || 0;
-    const containerName = cs.containerName || (typeof cs.getPropertyValue === "function" ? cs.getPropertyValue("container-name") : "");
-    return { containerName, contentWidth: node.clientWidth - padL - padR, rem: parseFloat(root.fontSize) };
-  }
-  const laneWatchers = new WeakMap();
-  let madeResizePending = false;
-  function syncMadeHost() {
-    madeSession.threadIdOf = () => (route && route.kind === "thread" ? route.threadId : null);
-    madeSession.newestId = hostNewestId(D);
-    madeSession.laneWide = (el) => laneIsWide(el, styleForLane);
-  }
-  function rerunMade() {
-    if (madeResizePending || disposed || paused) return;
-    madeResizePending = true;
-    const kick = () => {
-      madeResizePending = false;
-      if (disposed || paused) return;
-      try {
-        syncMadeHost();
-        madePass(D, settings.footerMade, madeSession);
-        enhanceMadeLists(D, { group: settings.footerMadeGroup, ownAttr: OWN });
-      } catch (e) {
-        noteError("footer", e);
-      }
-    };
-    if (typeof requestAnimationFrame === "function") requestAnimationFrame(kick);
-    else kick();
-  }
-  function watchMadeLanes(root) {
-    if (typeof ResizeObserver !== "function") return;
-    for (const [lane, off] of watchedLanes) {
-      if (lane.isConnected) continue;
-      off();
-      watchedLanes.delete(lane);
-      laneWatchers.delete(lane);
-      const at = cleanups.indexOf(off);
-      if (at >= 0) cleanups.splice(at, 1);
-    }
-    let folds;
-    try {
-      folds = root.querySelectorAll(FOOTER_MADE);
-    } catch {
-      return;
-    }
-    for (const fold of folds) {
-      let node = fold;
-      for (let hops = 0; node && node.nodeType === 1 && hops < 40; hops++) {
-        const named = styleForLane(node);
-        const name = named && named.containerName || "";
-        if (String(name).split(/\s+/).includes("t3x-lane")) {
-          if (!laneWatchers.has(node)) {
-            const ro = new ResizeObserver(() => rerunMade());
-            ro.observe(node);
-            laneWatchers.set(node, ro);
-            const off = () => ro.disconnect();
-            cleanups.push(off);
-            watchedLanes.set(node, off);
-          }
-          break;
-        }
-        node = node.parentElement;
-      }
-    }
-  }
-  const watchedLanes = new Map();
-  let macToken = 0;
-  function syncMacApp() {
-    const token = ++macToken;
-    readMacPlatform(W.desktopBridge).then((platform) => {
-      if (disposed || token !== macToken) return;
-      if (macAppOn(platform)) D.documentElement.setAttribute("data-t3x-mac-app", "");
-      else D.documentElement.removeAttribute("data-t3x-mac-app");
-    }, () => {});
-  }
-
-  // ---------- Floating browser mini-viewer overlay & ⌥-click handler ----------
-  let floatSeq = 0;
-  let floatHideTimer = 0;
-  let floatBtn = null;
-  let floatActive = null; // { target, madeEl, row, anchor }
-  let activeFloatCancel = null;
-  let floatQueue = Promise.resolve();
-  let cachedMiniStores = null;
-  function cancelPendingFloat() {
-    floatSeq++;
-    const fn = activeFloatCancel;
-    activeFloatCancel = null;
-    if (fn) {
-      try { fn(); } catch {}
-    }
-  }
-  async function getMiniPlayerStores() {
-    if (cachedMiniStores?.miniPlayerStore) return cachedMiniStores;
-    const found = await findMiniPlayerStores({ doc: D, baseHref: location.href });
-    if (found.miniPlayerStore) cachedMiniStores = found;
-    return found;
-  }
-  function hideMadeFloat() {
-    clearTimeout(floatHideTimer);
-    floatHideTimer = 0;
-    if (floatActive?.row) floatActive.row.classList.remove("t3x-made-hover");
-    floatActive = null;
-    if (floatBtn) floatBtn.hidden = true;
-  }
-  function scheduleHideMadeFloat() {
-    clearTimeout(floatHideTimer);
-    floatHideTimer = setTimeout(guarded("made-float-hide", () => {
-      floatHideTimer = 0;
-      if (floatBtn && floatBtn.matches(":hover")) return;
-      hideMadeFloat();
-    }), 140);
-  }
-  function waitForBrowserSurface(surfaceStore, threadRef, tabId, seq, expectedEpoch) {
-    if (!isBrowserSurfaceStore(surfaceStore) || disposed || seq !== floatSeq) return Promise.resolve(false);
-    return new Promise((resolve) => {
-      let done = false;
-      let t = 0;
-      let raf1 = 0;
-      let raf2 = 0;
-      let unsub = null;
-      const finish = (ok) => {
-        if (done) return;
-        done = true;
-        if (activeFloatCancel === cancel) activeFloatCancel = null;
-        if (t) { clearTimeout(t); timers.delete(t); t = 0; }
-        if (raf1 && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(raf1); raf1 = 0; }
-        if (raf2 && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(raf2); raf2 = 0; }
-        if (typeof unsub === "function") { try { unsub(); } catch {} unsub = null; }
-        resolve(ok);
-      };
-      const cancel = () => finish(false);
-      activeFloatCancel = cancel;
-      const isReady = () => hasMeasuredBrowserSurface(surfaceStore, threadRef, tabId, expectedEpoch);
-      const scheduleFinish = () => {
-        if (done || raf1 || raf2) return;
-        if (typeof requestAnimationFrame !== "function") return finish(isReady());
-        raf1 = requestAnimationFrame(() => {
-          raf1 = 0;
-          if (done || disposed || seq !== floatSeq) return finish(false);
-          if (!isReady()) return; // measurement vanished before raf1 — stay subscribed until re-measured or deadline
-          raf2 = requestAnimationFrame(() => {
-            raf2 = 0;
-            if (done || disposed || seq !== floatSeq) return finish(false);
-            if (isReady()) finish(true);
-            // measurement vanished between raf1 and raf2 — stay subscribed until re-measured or deadline
-          });
-        });
-      };
-      // Always arm subscription + deadline timer on BOTH already-measured and pending paths so a
-      // throttled background rAF can never hang floatQueue and an unmeasured timeout fails closed.
-      try {
-        unsub = surfaceStore.subscribe(() => {
-          if (done || disposed || seq !== floatSeq) return finish(false);
-          if (isReady()) scheduleFinish();
-        });
-      } catch {
-        return finish(false);
-      }
-      t = setTimeout(() => finish(!disposed && seq === floatSeq && isReady()), 800);
-      timers.add(t);
-      if (isReady()) scheduleFinish();
-    });
-  }
-  function openInFloatingMiniViewer(target) {
-    if (!target || typeof target.open !== "function" || disposed) return Promise.resolve(false);
-    cancelPendingFloat();
-    const seq = floatSeq;
-    const run = async () => {
-      if (disposed || seq !== floatSeq) return false;
-      if (target.kind === "media-lightbox") {
-        try { await target.open(); } catch {}
-        return !disposed && seq === floatSeq;
-      }
-      const threadRef = target.threadRef;
-      if (!threadRef) return false;
-      const preFloatSnap = new Set(listPreviewPanelFloatActions(D, threadRef, null, reactFiber).map((m) => (m.tabId ? `tab:${m.tabId}` : m.btn)));
-      let res;
-      try {
-        res = await target.open();
-      } catch {
-        return false;
-      }
-      if (disposed || seq !== floatSeq) return false;
-      if (res && res._tag === "Failure") return false;
-      const isOk = Boolean(res && res._tag === "Success");
-
-      // 1. Discover T3's live Zustand stores (same-origin real ESM singletons) and resolve tabId.
-      //    Note: T3's openFileInPreview returns Exit.map(res, () => openBrowser(...)) -> { _tag: "Success", value: undefined },
-      //    having synchronously recorded activeSurfaceId: "browser:<tabId>" in rightPanelStore.
-      const stores = await getMiniPlayerStores();
-      if (disposed || seq !== floatSeq) return false;
-      const tabId = (isOk && typeof res.value?.tabId === "string" && res.value.tabId)
-        || (res && typeof res.tabId === "string" && res.tabId)
-        || (isOk ? activeBrowserTabIdFromRightPanel(stores.rightPanelStore, threadRef) : null);
-
-      // Store-first Float path: wait briefly for docked PreviewPanel's browserSurfaceStore rect+content measurement
-      // so Nightly's mini-player inherits the tall docked panel aspect ratio instead of falling back to 1280x800,
-      // then open previewMiniPlayerStore and close rightPanelStore.
-      if (tabId && isMiniPlayerStore(stores.miniPlayerStore)) {
-        if (!isAlreadyFloatingTab(stores.miniPlayerStore, threadRef, tabId) && isBrowserSurfaceStore(stores.browserSurfaceStore)) {
-          const ready = await waitForBrowserSurface(stores.browserSurfaceStore, threadRef, tabId, seq);
-          if (!ready || disposed || seq !== floatSeq) return false;
-        }
-        if (tryFloatViaStores(stores, threadRef, tabId)) return true;
-      }
-
-      // 2. Fallback: committed-DOM PreviewPanel toolbar button bound to exact threadRef (+ exact tabId when known,
-      //    or unique newly-committed preview on Nightly { _tag: "Success", value: undefined } when stores are absent).
-      if (!tabId && !isOk) return false;
-      const tryFloat = () => {
-        if (disposed || seq !== floatSeq) return false;
-        const found = findPreviewPanelFloatAction(D, threadRef, tabId, reactFiber, preFloatSnap);
-        if (!found) return false;
-        if (found.alreadyFloating) return true;
-        if (found.disabled) return false;
-        try { found.invoke(); } catch { return false; }
-        return true;
-      };
-      if (tryFloat()) return true;
-      return await new Promise((resolve) => {
-        let done = false;
-        let raf = 0;
-        let t = 0;
-        const finish = (ok) => {
-          if (done) return;
-          done = true;
-          if (activeFloatCancel === cancel) activeFloatCancel = null;
-          if (t) { clearTimeout(t); timers.delete(t); t = 0; }
-          if (raf && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(raf); raf = 0; }
-          mo.disconnect();
-          resolve(ok);
-        };
-        const cancel = () => finish(false);
-        activeFloatCancel = cancel;
-        const mo = new MutationObserver(() => {
-          if (disposed || seq !== floatSeq) return finish(false);
-          if (tryFloat()) finish(true);
-        });
-        if (D.body) mo.observe(D.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled", "aria-label", "aria-pressed"] });
-        t = setTimeout(() => finish(!disposed && seq === floatSeq && tryFloat()), 1200);
-        timers.add(t);
-        const tick = () => {
-          raf = 0;
-          if (done || disposed || seq !== floatSeq) return finish(false);
-          if (tryFloat()) return finish(true);
-          if (typeof requestAnimationFrame === "function") raf = requestAnimationFrame(tick);
-        };
-        if (typeof requestAnimationFrame === "function") raf = requestAnimationFrame(tick);
-      });
-    };
-    const p = floatQueue.catch(() => false).then(run);
-    floatQueue = p.catch(() => false);
-    return p;
-  }
-  function showMadeFloatFor(anchor, madeEl) {
-    if (disposed || settings.footerMadePreview !== "hover-alt") return hideMadeFloat();
-    const target = resolvePreviewTarget(anchor, reactFiber, location.href);
-    if (!target) return hideMadeFloat();
-    clearTimeout(floatHideTimer);
-    floatHideTimer = 0;
-    if (!floatBtn || !floatBtn.isConnected) {
-      floatBtn = h("button", {
-        type: "button",
-        [OWN]: "made-float",
-        class: "t3x-made-float",
-        title: "Open in floating mini-viewer · ⌥-click",
-        "aria-label": "Open in floating mini-viewer",
-        "aria-keyshortcuts": "Alt+Enter",
-        hidden: true,
-        onpointerenter: () => { clearTimeout(floatHideTimer); floatHideTimer = 0; },
-        onpointerleave: () => scheduleHideMadeFloat(),
-        onclick: (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          const cur = floatActive;
-          if (!cur) return;
-          const restoreFocus = D.activeElement === floatBtn && cur.anchor?.isConnected ? cur.anchor : null;
-          if (cur.madeEl && e.isTrusted) holdMadeFromEl(cur.madeEl, madeSession);
-          hideMadeFloat();
-          if (restoreFocus) { try { restoreFocus.focus(); } catch {} }
-          openInFloatingMiniViewer(cur.target);
-        },
-      }, "⧉ Float");
-      D.body.append(floatBtn);
-    }
-    const prevRow = floatActive?.row;
-    const row = madeEl ? anchor.closest("tr") : null;
-    if (prevRow && prevRow !== row) prevRow.classList.remove("t3x-made-hover");
-    floatActive = { target, madeEl, row, anchor };
-    floatBtn.textContent = target.kind === "media-lightbox" ? "⧉ View" : "⧉ Float";
-    floatBtn.hidden = false;
-    const btnW = floatBtn.offsetWidth || 56, btnH = floatBtn.offsetHeight || 20;
-    let pos;
-    if (row && madeEl && row.querySelector('[itemprop~="made-pill"]')) {
-      row.classList.add("t3x-made-hover");
-      const cell = row.querySelector(":is(th, td):nth-child(2)");
-      const col3 = row.querySelector(":is(th, td):nth-child(3)");
-      const when = col3 ? col3.querySelector('[itemprop="made-when"]') : null;
-      const tbl = row.closest("table");
-      let prevWhenRect = null;
-      if (tbl) {
-        const rows = [...tbl.querySelectorAll("thead > tr, tbody > tr")].filter((r) => !r.classList.contains("t3x-made-day"));
-        const idx = rows.indexOf(row);
-        const prevWhen = idx > 0 ? rows[idx - 1].querySelector('[itemprop="made-when"]') : null;
-        if (prevWhen) prevWhenRect = prevWhen.getBoundingClientRect();
-      }
-      const primary = cell ? (cell.querySelector(":scope > a") || anchor) : anchor;
-      const next = primary.nextElementSibling;
-      const tailEl = next && (next.getAttribute("itemprop") || "").split(/\s+/).includes("made-tailnet") ? next : primary;
-      let lastRect;
-      try {
-        const range = D.createRange();
-        range.selectNodeContents(tailEl);
-        const rects = range.getClientRects();
-        lastRect = rects[rects.length - 1] || tailEl.getBoundingClientRect();
-      } catch {
-        lastRect = tailEl.getBoundingClientRect();
-      }
-      const extraRight = tailEl === primary && primary.hasAttribute("data-t3x-tailnet") ? 50 : 0;
-      const wide = laneIsWide(madeEl, styleForLane);
-      const narrow = wide === false || row.getBoundingClientRect().width < 480;
-      pos = computeFloatPos(
-        row.getBoundingClientRect(),
-        (cell || row).getBoundingClientRect(),
-        (col3 || row).getBoundingClientRect(),
-        when ? when.getBoundingClientRect() : null,
-        lastRect, btnW, btnH, narrow, extraRight, innerWidth, innerHeight, prevWhenRect,
-      );
-    } else {
-      const r = anchor.getBoundingClientRect();
-      pos = {
-        left: Math.round(Math.max(4, Math.min(r.right + 6, innerWidth - btnW - 4))),
-        top: Math.round(Math.max(4, Math.min(r.top + (r.height - btnH) / 2, innerHeight - btnH - 4))),
-      };
-    }
-    floatBtn.style.left = `${pos.left}px`;
-    floatBtn.style.top = `${pos.top}px`;
-  }
-  function findHoverTarget(targetEl) {
-    if (!targetEl || targetEl.nodeType !== 1) return null;
-    if (floatBtn && (targetEl === floatBtn || floatBtn.contains(targetEl))) return "keep";
-    const madeEl = targetEl.closest ? targetEl.closest(FOOTER_MADE) : null;
-    if (madeEl) {
-      const tr = targetEl.closest("tr");
-      if (!tr || tr.classList.contains("t3x-made-day")) return null;
-      const a = targetEl.closest("a[href]") || tr.querySelector(":is(th, td):nth-child(2) > a[href]") || tr.querySelector('[itemprop="made-desc"] a[href]');
-      return a ? { anchor: a, madeEl } : null;
-    }
-    if (settings.footerMadePreviewAll) {
-      const a = targetEl.closest ? targetEl.closest(".chat-markdown a[href]") : null;
-      if (a) return { anchor: a, madeEl: null };
-    }
-    return null;
-  }
-  listen(D, "pointerover", (e) => {
-    if (disposed || settings.footerMadePreview !== "hover-alt") return;
-    const hit = findHoverTarget(e.target);
-    if (hit === "keep") return;
-    if (!hit) { if (floatActive) scheduleHideMadeFloat(); return; }
-    showMadeFloatFor(hit.anchor, hit.madeEl);
-  });
-  listen(D, "focusin", (e) => {
-    if (disposed || settings.footerMadePreview !== "hover-alt") return;
-    const hit = findHoverTarget(e.target);
-    if (hit === "keep") return;
-    if (!hit) { hideMadeFloat(); return; }
-    showMadeFloatFor(hit.anchor, hit.madeEl);
-  });
-  listen(D, "scroll", () => { if (floatActive) hideMadeFloat(); }, true);
-  listen(W, "resize", () => { if (floatActive) hideMadeFloat(); });
-  // Capture-phase ⌥-click and Direct-click interception (blocks Chromium Alt-download and Electron openExternal)
-  listen(D, "click", (e) => {
-    if (disposed || settings.footerMadePreview === "off") return;
-    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
-    const a = e.target && e.target.closest ? e.target.closest(".chat-markdown a[href]") : null;
-    if (!a) return;
-    const madeEl = a.closest(FOOTER_MADE);
-    if (!madeEl && !settings.footerMadePreviewAll) return;
-    if (madeEl && madeSummary(madeEl)?.contains(a)) return;
-    const isAlt = Boolean(e.altKey);
-    const isDirect = !isAlt && settings.footerMadePreview === "direct";
-    if (!isAlt && !isDirect) return;
-    const target = resolvePreviewTarget(a, reactFiber, location.href);
-    if (!target) return;
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    if (madeEl && e.isTrusted) holdMadeFromEl(madeEl, madeSession);
-    hideMadeFloat();
-    openInFloatingMiniViewer(target);
-  }, true);
-  function nextFocusableAfter(anchor) {
-    const sel = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-    const all = [...D.querySelectorAll(sel)].filter((el) => el !== floatBtn && !el.hidden && el.offsetParent !== null);
-    const idx = all.indexOf(anchor);
-    return idx >= 0 && idx + 1 < all.length ? all[idx + 1] : null;
-  }
-  listen(D, "keydown", (e) => {
-    if (disposed) return;
-    if (e.key === "Escape" && floatActive) {
-      const back = D.activeElement === floatBtn && floatActive.anchor?.isConnected ? floatActive.anchor : null;
-      hideMadeFloat();
-      if (back) { try { back.focus(); } catch {} }
-      return;
-    }
-    // Natural Tab-order bridge to/from the shared body-level Float button (without mutating React DOM).
-    if (e.key === "Tab" && !e.altKey && !e.ctrlKey && !e.metaKey && floatBtn && !floatBtn.hidden && floatActive?.anchor?.isConnected) {
-      if (!e.shiftKey && e.target === floatActive.anchor) {
-        e.preventDefault();
-        floatBtn.focus();
-        return;
-      }
-      if (e.target === floatBtn) {
-        if (e.shiftKey) {
-          e.preventDefault();
-          floatActive.anchor.focus();
-          return;
-        }
-        const next = nextFocusableAfter(floatActive.anchor);
-        if (next) {
-          e.preventDefault();
-          hideMadeFloat();
-          next.focus();
-          return;
-        }
-      }
-    }
-    if (settings.footerMadePreview === "off" || !e.altKey || e.key !== "Enter") return;
-    const a = e.target && e.target.closest ? e.target.closest(".chat-markdown a[href]") : null;
-    if (!a) return;
-    const madeEl = a.closest(FOOTER_MADE);
-    if (!madeEl && !settings.footerMadePreviewAll) return;
-    if (madeEl && madeSummary(madeEl)?.contains(a)) return;
-    const target = resolvePreviewTarget(a, reactFiber, location.href);
-    if (!target) return;
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    if (madeEl && e.isTrusted) holdMadeFromEl(madeEl, madeSession);
-    hideMadeFloat();
-    openInFloatingMiniViewer(target);
-  }, true);
-  cleanups.push(() => { cancelPendingFloat(); cachedMiniStores = null; hideMadeFloat(); });
-
   const ORDER = ["panel", "bars", "header", "composer", "older"];
   const insertCounts = {};
-  let hadFooterLists = false;
   function ensure(opts) {
     if (paused || disposed) return;
-    try {
-      // Run one cleanup pass when the last old footer leaves the document.
-      const hasLists = Boolean(D.querySelector('[itemprop~="settle-yes"], [itemprop~="settle-no"]'));
-      if (hasLists || hadFooterLists || watchedLanes.size) {
-        footerPass(D, settings.footerTeam, footerSeen);
-        syncMadeHost();
-        madePass(D, settings.footerMade, madeSession);
-        enhanceMadeLists(D, { group: settings.footerMadeGroup, ownAttr: OWN });
-        markFooterMixedSubs(D);
-        watchMadeLanes(D);
-      }
-      hadFooterLists = hasLists;
-    } catch (e) {
-      noteError("footer", e);
-    }
     const now = Date.now();
     const all = currentViews(now), vs = glanceLabs(all, settings.claudeAg);
     for (const name of ORDER) {
@@ -10814,7 +9341,6 @@
     questions: { key: "fontQuestions", alias: "T3X Questions", attr: "data-t3x-fquestions" },
     reasoning: { key: "fontReasoning", alias: "T3X Reasoning", attr: "data-t3x-fr" },
     viz: { key: "fontViz", alias: "T3X Viz", attr: "data-t3x-fv" },
-    footer: { key: "fontFooter", alias: "T3X Footer", attr: "data-t3x-ffooter" },
     tables: { key: "fontTables", alias: "T3X Tables", attr: "data-t3x-ftables" },
     links: { key: "fontLinks", alias: "T3X Links", attr: "data-t3x-flinks" },
     paths: { key: "fontPaths", alias: "T3X Paths", attr: "data-t3x-fpaths" },
@@ -11394,17 +9920,16 @@
   const FONT_AREAS = [
     {id:"prompts",group:"Your text",label:"Your sent prompts",scope:"Messages you have already sent. The message composer has its own font.",sample:"Can you explain this with a small example? 123"},
     {id:"composer",group:"Your text",label:"Message composer",scope:"The message you type before sending. Sent prompts are a separate area.",sample:"Write your next message here 123",targets:[["composer","Composer text"]]},
-    {id:"main",group:"Assistant replies",label:"Replies",scope:"Ordinary assistant reply prose. Headings, quotes, tables, links, file paths, reasoning, plans, questions and the footer have their own choices.",sample:"Here is the explanation, with a small example. 123",targets:[["replies","Reply prose"]]},
+    {id:"main",group:"Assistant replies",label:"Replies",scope:"Ordinary assistant reply prose. Headings, quotes, tables, links, file paths, reasoning, plans and questions have their own choices.",sample:"Here is the explanation, with a small example. 123",targets:[["replies","Reply prose"]]},
     {id:"head",group:"Assistant replies",label:"Reply headings, project & add-on labels",scope:"Reply headings h1–h6, project headings and add-on labels, selected below. Headings inside quotes, reasoning, plans and questions follow those areas.",sample:"A clearer plan for the next step 123",targets:[["headings","Headings in replies"],["projects","Project headings"],["pills","Add-on labels"]]},
     {id:"quotes",group:"Assistant replies",label:"Quotes in replies",scope:"Quoted passages and their headings inside replies.",sample:"“Keep the explanation close to the example.” 123",targets:[["quotes","Quotes in replies"]]},
-    {id:"tables",group:"Assistant replies",label:"Tables in replies",scope:"Text in ordinary assistant tables. The reply footer and its team list use Reply footer instead.",sample:"Step     Owner     Time\nReview   Sol       10 min"},
+    {id:"tables",group:"Assistant replies",label:"Tables in replies",scope:"Text in assistant tables.",sample:"Step     Owner     Time\nReview   Sol       10 min"},
     {id:"links",group:"Assistant replies",label:"Links in replies",scope:"Ordinary text links in assistant replies. Recognized file links use File paths. Buttons and other controls keep T3’s font.",sample:"Read the supporting source 123"},
     {id:"paths",group:"Assistant replies",label:"File paths",scope:"Recognized file links, workspace breadcrumbs and context-chip text. This takes precedence over Links; code blocks keep T3’s technical font.",sample:"src/components/FontSettings.tsx 123"},
     {id:"reasoning",group:"Assistant replies",label:"Expanded reasoning",scope:"Expanded reasoning prose and its headings. Collapsed work rows and tool output stay native.",sample:"First, consider what changes when the input grows. 123"},
     {id:"plans",group:"Assistant replies",label:"Proposed plans",scope:"Proposed plan prose and its headings. Plan controls stay native.",sample:"Review the example, then check the result. 123"},
     {id:"questions",group:"Assistant replies",label:"Questions & saved answers",scope:"Question text, its option labels and descriptions, and saved-answer prose. The card header, number shortcuts and input controls stay native.",sample:"Which result would be most useful to you? 123"},
     {id:"viz",group:"Assistant replies",label:"Visualizations & diagrams",scope:"Compatible native HTML visualizations and diagrams when the native bridge is active. Authored styles, images, canvas, math and foreign app cards may keep their own fonts. Expanded diagrams use bundled faces; Mac faces use a fresh layout in T3’s font.",sample:"Input → Process → Result 123"},
-    {id:"footer",group:"Assistant replies",label:"Reply footer",scope:"The recognized verdict and plan table, immediate team list and small usage line at the end of an assistant reply. Ordinary tables are separate.",sample:"Done   Review the example\nSol · 10 min · planned 10"},
     {id:"threadtitles",group:"App & interface",label:"Thread titles",scope:"Native thread-title text and grouping thread titles. Project headings and sidebar metadata are separate.",sample:"Visualization font sections 123"},
     {id:"sidebar",group:"App & interface",label:"Sidebar & status labels",scope:"Informational sidebar metadata, branch, machine, age, state, status and grouping notes. Excludes thread titles, project headings, icons and Group, Sort or Native controls.",sample:"Working · local branch · updated just now 123"},
     {id:"interface",group:"App & interface",label:"Settings text",scope:"Only the verified noninteractive text areas selected below. Some settings notes, theme headings, account prose and the diagnostics table are not covered. Menu items, buttons and other control labels keep T3’s font.",sample:"Choose how this workspace appears. 123",targets:INTERFACE_TARGETS.filter(([key])=>key!=="plantext")},
@@ -12273,28 +10798,6 @@
             radio("marker", "bar", settings.marker, "Bar + bold", (v) => change({ marker: v })),
             radio("marker", "outline", settings.marker, "Outline", (v) => change({ marker: v })),
             radio("marker", "off", settings.marker, "Off", (v) => change({ marker: v }))))),
-      h("section", {}, h("h3", { text: "Replies" }),
-        h("details", { class: "t3x-made-more t3x-old-lists", open: pop?.el.querySelector(".t3x-old-lists")?.open },
-          h("summary", { "data-focus": "old-lists", text: "Older reply lists" }),
-          h("div", { class: "t3x-note t3x-note-flush", text: "These settings only affect older footers with lists. Current replies use Status, Needs you and Meta." }),
-          h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: "Footer team list" }),
-            h("div", { class: "t3x-radios t3x-col t3x-indent", role: "radiogroup", "aria-label": "Footer team list" },
-              FOOTER_TEAM.map(([value, label]) => radio("footerTeam", value, settings.footerTeam, label, (v) => change({ footerTeam: v }))))),
-          h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: "Footer Made so far list" }),
-            h("div", { class: "t3x-radios t3x-col t3x-indent", role: "radiogroup", "aria-label": "Footer Made so far list" },
-              FOOTER_MADE_MODES.map(([value, label]) => radio("footerMade", value, settings.footerMade, label, (v) => change({ footerMade: v }))))),
-          h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: "Grouping" }),
-            h("div", { class: "t3x-radios t3x-indent", role: "radiogroup", "aria-label": "Made so far grouping" },
-              FOOTER_MADE_GROUPS.map(([value, label]) => radio("footerMadeGroup", value, settings.footerMadeGroup, label, (v) => change({ footerMadeGroup: v }))))),
-          h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: "Type badges" }),
-            h("div", { class: "t3x-radios t3x-indent", role: "radiogroup", "aria-label": "Made so far type badges" },
-              FOOTER_MADE_BADGES.map(([value, label]) => radio("footerMadeBadges", value, settings.footerMadeBadges, label, (v) => change({ footerMadeBadges: v })))))),
-        h("details", { class: "t3x-made-more", open: settings.footerMadeMoreOpen, ontoggle: (e) => { if (e.currentTarget.open !== settings.footerMadeMoreOpen) { settings = readSettings(JSON.stringify({ ...settings, footerMadeMoreOpen: e.currentTarget.open })); saveSettings(); } } },
-          h("summary", {}, h("span", { text: "Display & mini-viewer" })),
-          h("div", { class: "t3x-set" }, h("div", { class: "t3x-set-label", text: "Floating mini-viewer" }),
-            h("div", { class: "t3x-radios t3x-col t3x-indent", role: "radiogroup", "aria-label": "Made so far floating mini-viewer" },
-              FOOTER_MADE_PREVIEWS.map(([value, label]) => radio("footerMadePreview", value, settings.footerMadePreview, label, (v) => change({ footerMadePreview: v }))))),
-          sw("Also enable on all reply links", "footerMadePreviewAll", "Opt-in: hover Float button and ⌥-click on links outside Made so far too."))),
       h("section", {}, h("h3", { text: "Thread details" }),
         sw("Float over the chat", "detailsFloat", settings.chatAutoSize
           ? "Turn on to use the padlock and Auto-hide."
@@ -12347,7 +10850,6 @@
   }
   function change(patch, opts = {}) {
     const before = settings;
-    const wasTeam = settings.footerTeam;
     const prevSnoozed = settings.snoozedRule, prevSettled = settings.settledRule, prevFit = settings.fitSections, prevRg = settings.resultGroups;
     settings = patch === null ? readSettings("{}") : readSettings(JSON.stringify({ ...settings, ...patch }));
     resetChangedSectionLimits(before);
@@ -12375,17 +10877,8 @@
       clearShelfNativeMorePending();
     }
     pruneSizeBack();
-    if (settings.footerTeam === "always-show" && wasTeam !== "always-show") {
-      try {
-        footerPass(D, "always-show", footerSeen);
-      } catch (e) {
-        noteError("footer", e);
-      }
-    }
     saveSettings();
     applyRootAttrs();
-    try { enhanceMadeLists(D, { group: settings.footerMadeGroup, ownAttr: OWN }); } catch {}
-    if (settings.footerMadePreview !== "hover-alt") hideMadeFloat();
     if (patchTouchesFonts(patch)) applyFonts();
     if (settings.burnTells) fetchBurn();
     else burnData = null;
@@ -13408,8 +11901,6 @@
       }
       pruneSizeBack();
       applyRootAttrs();
-      try { enhanceMadeLists(D, { group: settings.footerMadeGroup, ownAttr: OWN }); } catch {}
-      if (settings.footerMadePreview !== "hover-alt") hideMadeFloat();
       applyFonts();
       if (pop?.kind === "panel" && !panelPointerDown) {
         suppressShelfCommit = true;
@@ -13729,36 +12220,11 @@
     ensure();
   });
   const rowText = (n) => Boolean(n?.parentElement?.closest('[data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"]'));
-  const footerText = (n) => Boolean(
-    n?.parentElement?.matches?.(".chat-markdown, .chat-markdown > p:has(> sub)") ||
-    n?.parentElement?.closest?.("[data-markdown-details-summary], [data-markdown-details] > summary")
-  );
-  const footerNodeRelevant = (n) => n?.nodeType === 1 && !isOwned(n) && (
-    Boolean(n.matches?.(".chat-markdown, [data-markdown-details], sub, p")) ||
-    Boolean(n.querySelector?.(".chat-markdown, [data-markdown-details], sub"))
-  );
   observer = new MutationObserver((records) => {
-    if (paused || disposed) return;
-    let footerDirty = false;
-    let shouldSchedule = false;
+    if (scheduled || paused || disposed) return;
     for (const r of records) {
       if (isOwned(r.target)) continue;
-      if (r.type === "attributes") {
-        if (r.target.nodeType === 1 && r.target.closest?.(".chat-markdown")) {
-          if (r.attributeName !== "class" || r.target.matches?.(".chat-markdown, .chat-markdown > div")) {
-            footerDirty = true;
-            shouldSchedule = true;
-          }
-        }
-        continue;
-      }
-      if (r.type === "characterData") {
-        const isFooter = footerText(r.target);
-        if (isFooter) footerDirty = true;
-        if (!rowText(r.target) && !isFooter) continue; // sidebar rows' text + footer mixed-sub / fold summaries
-        shouldSchedule = true;
-        continue;
-      }
+      if (r.type === "characterData" && !rowText(r.target)) continue; // of text edits, only the sidebar rows' count
       const nodes = [...r.addedNodes, ...r.removedNodes];
       // A native redraw can remove just ✦. Restore it through the usual throttled,
       // bounded mount pass. Ignore our own moves when the button is still attached.
@@ -13766,44 +12232,15 @@
         const panel = features.panel.node;
         if (!panel || panel.isConnected || !nodes.includes(panel)) continue;
       }
-      shouldSchedule = true;
-      if (!footerDirty) {
-        const targetEl = r.target.nodeType === 1 ? r.target : r.target.parentElement;
-        if (targetEl?.closest?.(".chat-markdown") || nodes.some(footerNodeRelevant)) footerDirty = true;
-      }
+      scheduled = true;
+      later(Math.max(0, 250 - (performance.now() - lastRun)), () => {
+        if (!disposed) rafId = requestAnimationFrame(run);
+      });
+      return;
     }
-    // Classify footer folds and closing <sub> lines synchronously in the observer microtask before first paint,
-    // even if the debounced full pass is already scheduled.
-    if (footerDirty) {
-      try { markFooterMixedSubs(D); } catch (e) { noteError("footer", e); }
-    }
-    if (!shouldSchedule || scheduled) return;
-    scheduled = true;
-    later(Math.max(0, 250 - (performance.now() - lastRun)), () => {
-      if (!disposed) rafId = requestAnimationFrame(run);
-    });
   });
-  observer.observe(D.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["itemprop", "class", "data-markdown-details", "data-markdown-details-summary"] });
+  observer.observe(D.body, { childList: true, subtree: true, characterData: true });
   cleanups.push(() => observer.disconnect());
-  // React writes data-markdown-details-open a tick after the click. Re-read then, so a stored
-  // choice is confirmed and an in-flight click is not repeated.
-  const madeAttrObserver = new MutationObserver((records) => {
-    for (const r of records) {
-      if (r.attributeName !== "data-markdown-details-open" || !r.target) continue;
-      let made = false;
-      try {
-        made = r.target.matches(FOOTER_MADE);
-      } catch {
-        made = true;
-      }
-      if (made) {
-        rerunMade();
-        return;
-      }
-    }
-  });
-  madeAttrObserver.observe(D.body, { subtree: true, attributes: true, attributeFilter: ["data-markdown-details-open"] });
-  cleanups.push(() => madeAttrObserver.disconnect());
 
   const shelfAttrObserver = new MutationObserver((records) => {
     if (paused || disposed) return;
@@ -13971,7 +12408,6 @@
   } catch {}
 
   W.t3xTeardown = () => {
-    footerControlsActive = false;
     suppressShelfCommit = true;
     teardownVisualization();
     disposed = true;
@@ -14022,15 +12458,6 @@
     for (const el of D.querySelectorAll("[data-t3x-showing]")) el.removeAttribute("data-t3x-showing");
     clearResultGroupsDom();
     for (const el of D.querySelectorAll("[data-t3x-older]")) el.removeAttribute("data-t3x-older");
-    for (const el of D.querySelectorAll("[data-t3x-tailnet]")) el.removeAttribute("data-t3x-tailnet");
-    for (const el of D.querySelectorAll("[data-t3x-clock]")) el.removeAttribute("data-t3x-clock");
-    D.documentElement.removeAttribute("data-t3x-footer-managed");
-    for (const el of D.querySelectorAll("[data-t3x-footer-made-fold]")) el.removeAttribute("data-t3x-footer-made-fold");
-    for (const el of D.querySelectorAll("[data-t3x-footer-team-fold]")) el.removeAttribute("data-t3x-footer-team-fold");
-    for (const el of D.querySelectorAll("[data-t3x-footer-sub]")) el.removeAttribute("data-t3x-footer-sub");
-    for (const el of D.querySelectorAll("table")) madeDayCache.delete(el);
-    for (const el of D.querySelectorAll('[data-t3x-title="1"]')) { el.removeAttribute("title"); el.removeAttribute("data-t3x-title"); }
-    for (const el of D.querySelectorAll(".t3x-made-hover")) el.classList.remove("t3x-made-hover");
     for (const role of Object.keys(ROLE)) {
       D.documentElement.removeAttribute(ROLE[role].attr);
       dropRoleFaces(role);
@@ -14046,7 +12473,6 @@
   // T3 may already have drawn the pop-over layout before this file arrived.
   if (!settings.narrowAutoHide && W.matchMedia?.t3xNative?.call(W, NARROW_SIDEBAR_QUERY).matches) refreshNarrowSidebar(D, reactFiber);
   applyRootAttrs();
-  syncMacApp();
   applyFonts();
   syncUsageMarker();
   updateMarkColor();

@@ -4,7 +4,7 @@
 
 Personal customizations for the sidebar (side panel) of **T3 Code (Nightly)** on macOS. Two parts, kept together because each needs the other:
 
-- **[`t3-extras/`](t3-extras/README.md)** — the add-ons themselves, behind a **✦** button in the sidebar's bottom row: usage meters for each AI lab (Claude, Codex, Gemini, Grok), thread "burn" tells, a Prepare handover button and handover chain pill, compact thread rows and other sidebar polish, an 18-area Fonts workspace, and the reply-footer card styling. Each add-on has its own switch. A small Node server on `127.0.0.1:8793` (loopback only, and every request must carry a token that only T3's own page has) serves them.
+- **[`t3-extras/`](t3-extras/README.md)** — the add-ons themselves, behind a **✦** button in the sidebar's bottom row: usage meters for each AI lab (Claude, Codex, Gemini, Grok), thread "burn" tells, a Prepare handover button and handover chain pill, compact thread rows and other sidebar polish, and a 17-area Fonts workspace. Each add-on has its own switch. A small Node server on `127.0.0.1:8793` (loopback only, and every request must carry a token that only T3's own page has) serves them.
 - **[`t3-sidebar-keeper/`](t3-sidebar-keeper/README.md)** — a LaunchAgent that puts two small changes back into T3's `app.asar` after every nightly update: the tiny signed loader that pulls in the add-ons, and first-click click-through.
 
 These are built for one person's Mac and T3 Nightly builds. They patch an Electron app in place, so read both READMEs before installing; nothing here is supported by the T3 Code project.
