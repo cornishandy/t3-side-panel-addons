@@ -26,7 +26,6 @@
   const HOUR = 3600e3;
   const DAY = 86400e3;
   const STALE_MS = 10 * MIN; // lab-usage readings
-  const HUB_STALE_MS = 15 * MIN;
   const T3_STALE_MS = 15 * MIN; // T3's own readings, by usageLimits.checkedAt
   const POLL_MS = 60e3;
   const SETTINGS_KEY = "t3x:settings:v1";
@@ -1257,7 +1256,6 @@
   function labsFromT3(projected, now) {
     const out = {};
     if (projected?.state !== "ok") return out;
-    const meta = { canonical: null, anyEnabled: false, hasClaudeProvider: false };
     for (const p of projected.providers) {
       const lim = p.limits;
       const listed = lim?.windows ?? [];
@@ -1325,78 +1323,10 @@
         // instances): keep a turned-on one, then one whose own long window has a reading, then the
         // instance named like the driver. Ties keep the first.
         const rank = (l) => (l.enabled !== false ? 8 : 0) + (l.hasMeter ? 4 : 0) + (l.canonical ? 2 : 0) + (l.retired ? 1 : 0);
-        if (id === "claude") {
-          meta.hasClaudeProvider = true;
-          if (p.enabled !== false) meta.anyEnabled = true;
-          if (p.canonical) meta.canonical = entry;
-        }
         if (!out[id] || rank(entry) > rank(out[id])) out[id] = entry;
       }
     }
-    Object.defineProperty(out, "_claudeHubMeta", { value: meta });
     return out;
-  }
-
-  function figureStale(at, now, limit) {
-    return !known(at) || now - at > limit;
-  }
-
-  function hubCarrierStale(hub, now, fails) {
-    return !hub || hub.offline || Boolean(fails?.labUsage) || figureStale(hub.checkedAt, now, STALE_MS);
-  }
-
-  // Keep each source independent until the week winner is known. Status belongs to the
-  // hub even when the freshest quota and the account's tier come from different sources.
-  function mergeHubClaude(info, t3labs, labs, opts) {
-    const { claudeHub: hub, claudeInstances: instances, now = Date.now(), fails = {} } = opts;
-    const meta = t3labs?._claudeHubMeta;
-    const disabled = instances?.known ? !instances.anyEnabled : (meta?.hasClaudeProvider ? !meta.anyEnabled : false);
-    const list = hub.accounts.length ? hub.accounts : hub.roster ?? [];
-    const direct = list.find((a) => a.direct);
-    const offline = Boolean(hub.offline);
-    const staleStatus = Boolean(opts.carrierStale) || hubCarrierStale(hub, now, fails);
-    const current = !offline && direct;
-    const candT3 = meta?.canonical;
-    const candLU = labs.find((l) => l.id === "claude" && !l.hubAccount);
-    const candHub = current && { source: "lab-usage", fetchedAt: direct.dataAt, live: true, windows: direct.windows, hubFigures: true };
-    const valid = [candT3, candLU, candHub].filter((c) => c?.windows?.some((w) => w.role === "long" && known(w.usedPct)));
-    const stale = (c) => {
-      if (c === candHub) return staleStatus || figureStale(c.fetchedAt, now, HUB_STALE_MS);
-      const t3 = c === candT3;
-      return c.live === false || Boolean(t3 ? fails.t3 : fails.labUsage) || figureStale(c.fetchedAt, now, t3 ? T3_STALE_MS : STALE_MS);
-    };
-    const winner = valid.sort((a, b) => Number(stale(a)) - Number(stale(b)) || (b.fetchedAt ?? -Infinity) - (a.fetchedAt ?? -Infinity))[0];
-    const luWeek = candLU?.windows?.find((w) => w.role === "long");
-    const luScoped = candLU?.verdict?.scoped ?? [];
-    const scoped = [...luScoped];
-    for (const s of current ? direct.scoped : []) {
-      if (!known(s.usedPct)) continue;
-      const i = scoped.findIndex((e) => e.model.toLowerCase() === s.model.toLowerCase());
-      if (candLU && i >= 0 && known(scoped[i].usedPct)) {
-        // Headers can refresh the week without refreshing a per-model reading.
-        const hubStale = staleStatus || figureStale(direct.usageDataAt, now, HUB_STALE_MS);
-        const luStale = stale(candLU);
-        const hubNewer = (direct.usageDataAt ?? -Infinity) > (candLU.fetchedAt ?? -Infinity);
-        if (hubStale === luStale ? !hubNewer : hubStale) continue;
-      }
-      const entry = { ...s, hubScoped: true, usageFetchedAt: direct.usageDataAt };
-      if (i < 0) scoped.push(entry);
-      else scoped[i] = entry;
-    }
-    const directLab = {
-      ...info, ...winner, enabled: !disabled, hasMeter: Boolean(winner), showUnknown: !winner,
-      windows: winner === candT3 && winner ? withProjections(winner.windows, candLU) : winner?.windows ?? [],
-      name: direct ? `Claude ${direct.label}` : info.name, shortName: direct?.label,
-      carrierAt: hub.checkedAt, usageFetchedAt: current ? direct.usageDataAt : null,
-      hub: { ...direct, direct: true, listed: Boolean(direct), offline }, hubStatusStale: staleStatus,
-      verdict: candLU?.verdict || scoped.length ? { ...candLU?.verdict, scoped } : null,
-      verdictWeek: luWeek, verdictAt: candLU?.fetchedAt ?? null, verdictLive: candLU?.live ?? false,
-    };
-    const peers = labs.filter((l) => l.hubAccount).map((lab) => ({
-      ...lab, hubFigures: true, showUnknown: !lab.hasMeter, hubStatusStale: staleStatus,
-    }));
-    const rows = [directLab, ...peers];
-    return disabled ? rows.map((v) => ({ ...v, enabled: false, hasMeter: false, showUnknown: false, noMeter: "turned off in T3", windows: [] })) : rows;
   }
 
   function withProjections(windows, source) {
@@ -1410,10 +1340,9 @@
 
   /** Every lab once: T3's numbers where it has them (they match T3's own UI), lab-usage's tier,
    *  gate and projections beside them; lab-usage's own numbers only when T3 has none. */
-  function mergeLabs(t3labs, serverLabs, opts = {}) {
+  function mergeLabs(t3labs, serverLabs) {
     const labs = Array.isArray(serverLabs) ? serverLabs : [];
-    return LABS.flatMap((info) => {
-      if (info.id === "claude" && opts.claudeHub) return mergeHubClaude(info, t3labs, labs, opts);
+    return LABS.map((info) => {
       const t = t3labs?.[info.id];
       const s = labs.find((l) => l && l.id === info.id);
       if (t?.hasMeter && t.enabled !== false) {
@@ -1477,9 +1406,9 @@
   }
   function scopedEntry(w, model, source, lab, now, fails) {
     const pace = paceOf(w, now);
-    const fetchedAt = w.hubScoped ? w.fetchedAt : source === "lab-usage" ? (lab.verdictAt ?? w.fetchedAt ?? null) : (w.fetchedAt ?? null);
+    const fetchedAt = source === "lab-usage" ? (lab.verdictAt ?? w.fetchedAt ?? null) : (w.fetchedAt ?? null);
     const age = known(fetchedAt) ? now - fetchedAt : null;
-    const stale = w.hubScoped ? figureStale(fetchedAt, now, HUB_STALE_MS) || Boolean(lab.hubStatusStale || fails.labUsage) : source === "lab-usage"
+    const stale = source === "lab-usage"
       ? age === null || age > STALE_MS || lab.verdictLive === false || Boolean(fails.labUsage)
       : age === null || age > T3_STALE_MS || w.live === false || Boolean(fails.t3);
     return {
@@ -1524,14 +1453,13 @@
         if (!unread.has(model)) unread.set(model, { model, name: modelName(model) });
         continue;
       }
-      const hubScoped = Boolean(s.hubScoped || lab.hubAccount);
       const w = {
-        hubScoped, id: `seven_day_${model}`,
+        id: `seven_day_${model}`,
         usedPct: s.usedPct,
-        resetsAt: hubScoped ? s.resetsAt ?? null : week?.resetsAt ?? null,
-        lengthSec: hubScoped ? long?.lengthSec ?? null : week?.lengthSec ?? null,
-        fetchedAt: hubScoped ? s.usageFetchedAt ?? lab.usageFetchedAt ?? null : lab.verdictAt ?? null,
-        live: hubScoped ? !lab.hubStatusStale : lab.verdictLive !== false,
+        resetsAt: known(s.resetsAt) ? s.resetsAt : (week?.resetsAt ?? null),
+        lengthSec: week?.lengthSec ?? null,
+        fetchedAt: lab.verdictAt ?? null,
+        live: lab.verdictLive !== false,
       };
       const entry = scopedEntry(w, model, "lab-usage", lab, now, fails);
       by.set(model, entry);
@@ -1540,8 +1468,7 @@
     const scoped = [...by.values()].sort((a, b) => a.name.localeCompare(b.name));
     const scopedNoReading = [...unread.values()].filter((e) => !by.has(e.model)).sort((a, b) => a.name.localeCompare(b.name));
     const fable = scoped.find((e) => e.model === "fable") ?? null;
-    if (lab.hub && fable) fable.hasStop = known(stopLeftOf(lab, now, fails));
-    const barScoped = lab.hub ? fable : scoped.slice().sort((a, b) => a.leftExact - b.leftExact || a.name.localeCompare(b.name))[0] ?? null;
+    const barScoped = scoped.slice().sort((a, b) => a.leftExact - b.leftExact || a.name.localeCompare(b.name))[0] ?? null;
     return { scoped, scopedNoReading, barScoped, fable };
   }
 
@@ -1557,10 +1484,9 @@
     if (!lab?.hasMeter) {
       const age = known(lab?.fetchedAt) ? now - lab.fetchedAt : null;
       const failed = sourceFailed(lab?.source, fails);
-      const limit = lab?.hubFigures ? HUB_STALE_MS : lab?.source === "t3" ? T3_STALE_MS : STALE_MS;
+      const limit = lab?.source === "t3" ? T3_STALE_MS : STALE_MS;
       return { ...lab, hasData: false, minLeft: null, age,
-        headersOnly: lab?.hub?.source === "headers" && !(lab.verdict?.scoped?.length || lab.windows?.some((w) => scopedModelOf(w.id))),
-        stale: age === null || age > limit || Boolean(failed) || lab?.live === false || Boolean(lab?.hubFigures && lab.hubStatusStale) };
+        stale: age === null || age > limit || Boolean(failed) || lab?.live === false };
     }
     let long = lab.windows.find((w) => w.role === "long") ?? null;
     if (long && known(long.projection) && !projectionFits(long, now, fails)) long = { ...long, ...NO_PROJECTION };
@@ -1570,12 +1496,12 @@
     if (!lp) return { ...lab, hasData: false };
     const age = known(lab.fetchedAt) ? now - lab.fetchedAt : null;
     const failed = sourceFailed(lab.source, fails);
-    const limit = lab.hubFigures ? HUB_STALE_MS : lab.source === "t3" ? T3_STALE_MS : STALE_MS;
-    const stale = age === null || age > limit || Boolean(failed) || lab.live === false || Boolean(lab.hubFigures && lab.hubStatusStale);
+    const limit = lab.source === "t3" ? T3_STALE_MS : STALE_MS;
+    const stale = age === null || age > limit || Boolean(failed) || lab.live === false;
     // T3's rule: once Claude's week or Codex's weekly limit is used up, a 5-hour window shows
     // as fully used, with no pace, until the weekly reset. Only for a reading that lists one:
     // Claude's has listed none since 13 Nov 2026, so its used-up week reads "0% left" alone.
-    const blocked = Boolean(short && (lab.hub || lab.id === "claude" || lab.id === "codex") && long.usedPct >= 100 && (!lab.hub || !passed(long.resetsAt, now)));
+    const blocked = Boolean(short && (lab.id === "claude" || lab.id === "codex") && long.usedPct >= 100);
     const sp = !short ? null : blocked ? { used: 100, left: 0, leftExact: 0, elapsed: null, timeLeft: null, timeLeftExact: null, pace: null, bounds: windowBounds(short) } : paceOf(short, now);
     const scopedPack = collectScoped(lab, long, now, fails);
     // A per-model limit at zero leaves the tightest-limit comparison. It never sets blocked.
@@ -1599,7 +1525,6 @@
       lp,
       sp: short ? sp : null,
       blocked,
-      headersOnly: Boolean(lab.hub?.source === "headers" && !scopedPack.scoped.length && !scopedPack.scopedNoReading.length),
       stale,
       age,
       epochStart,
@@ -1635,7 +1560,7 @@
   }
   /** The composer's lab: the one with the least left in any valid limit, short windows included. */
   function mostConstrained(vs) {
-    return vs.filter((v) => (v.hasData || v.chipLabel) && known(v.minLeft)).reduce((a, b) => (!a || b.minLeft < a.minLeft ? b : a), null);
+    return compactLabs(vs).filter((v) => known(v.minLeft)).reduce((a, b) => (!a || b.minLeft < a.minLeft ? b : a), null);
   }
 
   /** When a window is running low, its refill time goes into the compact places: the short window
@@ -1652,7 +1577,7 @@
   }
   /** "63% left · 5h 12% · refills 1:59 AM" as parts; rw = the "refills" words, dropped when narrow. */
   function compactParts(v, now) {
-    if (!v?.hasData) return v?.showUnknown ? [{ t: v.hubOffline ? `— · ${v.noMeter}` : "— · unavailable" }] : [];
+    if (!v?.hasData) return v?.showUnknown ? [{ t: "— · unavailable" }] : [];
     const parts = [{ t: `${fmtPct(v.lp.left)} left` }];
     if (v.short) parts.push({ t: ` · ${v.shortTag} ${v.blocked ? "blocked" : fmtPct(v.sp?.left)}` });
     for (const r of lowRefills(v)) {
@@ -1674,7 +1599,7 @@
   }
   function scopedPart(entry, stopLeft) {
     if (!entry) return null;
-    if (entry.leftExact <= 0) return part(`${entry.name} out`, entry.model === "fable" && entry.hasStop !== false);
+    if (entry.leftExact <= 0) return part(`${entry.name} out`, entry.model === "fable");
     const showLeft = entry.leftExact <= 15;
     const warn = entry.model === "fable" && known(stopLeft) && entry.leftExact <= stopLeft;
     return part(`${entry.name} ${fmtPct(entry.left)}${showLeft ? " left" : ""}`, warn);
@@ -1838,7 +1763,7 @@
   /** The short-window sidebar line: "63% · 5h 70%", plus the refill clock when one runs low.
    *  With a per-model reading, the one-line candidates; pass a width and a measurer to fit. */
   function shortBarText(v, now, px, measure) {
-    if (!v?.hasData) return v?.hubOffline ? `— · ${v.noMeter}` : v?.showUnknown ? "—" : "";
+    if (!v?.hasData) return v?.showUnknown ? "—" : "";
     return lineLayout(v, now, px, measure).text;
   }
   /** "63% left · 5h 70%" (+ refill times when low); narrow drops the "refills" words.
@@ -1862,171 +1787,12 @@
 
   // Keep the tightest measured limit, with explicit notices for missing quota readings.
   // Missing readings never enter the percentage comparison or its projections/history.
-  const passed = (at, now) => known(at) && at <= now;
-  const future = (at, now) => known(at) && at > now;
-  const exhausted = (w, now) => w?.usedPct >= 100 && !passed(w.resetsAt, now);
-
-  function hubAccountEval(v, now, opts = {}) {
-    const h = v.hub ?? {};
-    const statusStale = Boolean(opts.carrierStale || h.offline || v.hubStatusStale);
-    const cooling = future(h.cooldownUntil, now);
-    const elapsed = passed(h.cooldownUntil, now);
-    const unavailable = h.unavailable && !cooling && !elapsed && !h.cooling;
-    const unknownCooldown = h.cooling && !cooling;
-    const fableCooling = !statusStale && h.fableCooling && !passed(h.fableCooldownUntil, now);
-    const windows = [v.long, v.short].filter(Boolean);
-    const out = windows.filter((w) => exhausted(w, now));
-    const valid = v.hasData && windows.length && windows.every((w) => known(w.usedPct) && !passed(w.resetsAt, now))
-      && !(v.windows ?? []).some((w) => (w.role === "short" || w.role === "long") && !known(w.usedPct));
-    const left = valid ? Math.min(...windows.map((w) => 100 - clamp(w.usedPct, 0, 100))) : null;
-    const fresh = !statusStale && !v.stale;
-    const roomCause = Boolean(h.disabled || cooling || unavailable || out.length);
-    const veto = !h.direct && h.hasRoomField && h.room !== true;
-    let room = "unknown";
-    if (h.disabled || cooling || unavailable || out.length) {
-      if (!statusStale && (h.disabled || cooling || unavailable || fresh && out.length)) room = "out";
-    } else if (!elapsed && !unknownCooldown && !veto && left > 0) {
-      room = fresh ? "in" : "stale";
-    }
-    // A false verdict with a remaining exhausted window survives another window's reset.
-    // Without a remaining cause, neither false nor null can confirm usable room.
-    if (veto && !cooling && !unavailable && (h.room !== false || !roomCause)) room = "unknown";
-    if (h.offline || h.listed === false || v.enabled === false) room = "unknown";
-
-    const f = v.fable;
-    const fOut = Boolean(f && f.leftExact <= 0 && !passed(f.resetsAt, now));
-    const fVeto = !h.direct && h.hasFableRoomField && h.fableRoom !== true;
-    let fableRoom = "unknown";
-    if (room === "out") fableRoom = "out";
-    else if (!statusStale && !h.offline) {
-      if (fVeto) {
-        if (h.fableRoom === false && (future(h.fableCooldownUntil, now) || fOut)) fableRoom = "out";
-      } else if (fOut || fableCooling) fableRoom = "out";
-      else if (room === "in" && f && !f.stale && !passed(f.resetsAt, now) && !passed(h.fableCooldownUntil, now)) fableRoom = "in";
-    }
-
-    const recovery = [cooling ? h.cooldownUntil : null, ...out.map((w) => w.resetsAt)].filter(known);
-    const recoveryAt = room === "out" && !h.disabled && !unavailable && recovery.length && out.every((w) => known(w.resetsAt))
-      ? Math.max(...recovery) : null;
-    return {
-      view: v, label: h.label ?? v.name, disabled: v.enabled === false || Boolean(h.disabled && !statusStale),
-      room, fableRoom, left, recoveryAt, coolingBinds: cooling && recoveryAt === h.cooldownUntil,
-      cooling, unavailable, fableCooling, statusStale,
-      fableCoolingLabel: fableCooling && !cooling ? `Fable cooling${future(h.fableCooldownUntil, now) ? ` until ${fmtWhen(h.fableCooldownUntil)}` : ""}` : null,
-    };
-  }
-
-  const hubRead = (age) => known(age) ? `read ${fmtAge(age)}` : "read time unknown";
-  function hubSummaryLine(vs, now, opts = {}) {
-    const entries = vs.filter((v) => v.hub && v.hub.listed !== false).map((v) => hubAccountEval(v, now, opts)).filter((e) => !e.disabled);
-    const roomOn = [], supporting = [], missing = [];
-    function clause(key, noun, names) {
-      const named = entries.filter((e) => e[key] === "in");
-      const unknowns = entries.filter((e) => e[key] === "unknown" || e[key] === "stale");
-      for (const e of named.length ? named : unknowns.length ? unknowns : entries) {
-        const v = e.view;
-        const f = v.fable;
-        if (named.length) names.push(e.label);
-        if (unknowns.length && !named.length) {
-          if (v.stale && e.room !== "in" && known(v.age)) missing.push({ label: e.label, age: v.age });
-          if (key === "fableRoom" && f?.stale && !passed(f.resetsAt, now)) missing.push({ label: `${e.label} Fable`, age: f.age });
-        } else {
-          // When a status alone rules the account out, its evidence is the carrier.
-          // Otherwise the window or scoped reading that justified this clause owns its age.
-          const statusOut = e.cooling || e.unavailable || key === "fableRoom" && e.fableCooling;
-          const useFable = key === "fableRoom" && e.room !== "out";
-          const age = statusOut && known(v.carrierAt) ? now - v.carrierAt : useFable ? f?.age : v.age;
-          if (known(age)) supporting.push(age);
-        }
-      }
-      if (named.length) return `${noun} on ${names.join(", ")}`;
-      return unknowns.length || !entries.length ? `${noun} —` : `no ${noun}`;
-    }
-    const room = clause("room", "room", roomOn);
-    const fable = clause("fableRoom", "Fable room", []);
-    const oldest = missing.sort((a, b) => (b.age ?? -1) - (a.age ?? -1))[0];
-    const carrierAge = known(opts.claudeHub?.checkedAt) ? now - opts.claudeHub.checkedAt : null;
-    const tail = oldest ? `${oldest.label} ${hubRead(oldest.age)}` : hubRead(supporting.length ? Math.max(...supporting) : carrierAge);
-    return { roomOn, text: `Claude hub · ${room} · ${fable} · ${tail}` };
-  }
-
-  function hubTierLine(v, summary, now, fails = {}) {
-    const vd = v?.verdict;
-    if (!vd?.hubPool || !summary) return null;
-    const carrierAt = known(v.carrierAt) ? v.carrierAt : v.verdictAt;
-    const stale = figureStale(carrierAt, now, STALE_MS) || Boolean(v.hub?.offline) || Boolean(v.hubStatusStale)
-      || Boolean(fails.labUsage) || Boolean(vd.hubWithRoomUnmatched)
-      || (vd.hubWithRoom ?? []).some((name) => !summary.roomOn.includes(name));
-    const tier = vd.tier == null ? "tier unknown" : String(vd.tier).replace(/^(\d+)$/, "T$1");
-    const text = stale ? `${tier} (stale)` : vd.tierName ?? tier;
-    return { text: text + (!stale && vd.stops?.length ? ` · stops: ${vd.stops.join(", ")}` : ""), title: stale ? vd.tierName ?? "" : "" };
-  }
-
-  function hubAccountTags(v, instances, now) {
-    if (!v.hub || v.hubOffline || v.hub.listed === false) return [];
-    const h = v.hub;
-    const e = hubAccountEval(v, now);
-    const direct = h.direct && instances?.hasDirectEnabled;
-    const tag = h.disabled ? direct ? "direct · off in hub" : "off in hub" : direct ? "direct and hub" : "hub";
-    return [tag, !e.statusStale && e.cooling ? `cooling until ${fmtWhen(h.cooldownUntil)}` : !e.statusStale && e.unavailable ? "unavailable" : null,
-      v.headersOnly ? "headers only" : null].filter(Boolean);
-  }
-
-  function hubSourceText(v) {
-    if (!v.hubAccount || v.hubOffline || !v.hub.source) return null;
-    const headers = v.hub.source === "headers";
-    const fAge = v.fable?.age;
-    return `${headers ? "hub headers" : "hub usage API"} · ${hubRead(v.age)}${headers && v.fable ? ` · Fable ${hubRead(fAge)}` : ""}`;
-  }
-
-  function hubChipCandidate(vs, now, opts) {
-    const ultra = vs.find((v) => v.id === "claude");
-    if (!ultra || ultra.enabled === false) return null;
-    const direct = opts.route === "direct";
-    const entries = vs.filter((v) => v.hub && v.hub.listed !== false).map((v) => hubAccountEval(v, now, opts)).filter((e) => !e.disabled);
-    let chosen;
-    if (direct) {
-      if (!ultra.hasData) return ultra;
-      chosen = hubAccountEval(ultra, now, opts);
-    } else if (!opts.claudeHub.offline) {
-      for (const state of ["in", "stale"]) {
-        chosen = entries.filter((e) => e.room === state).sort((a, b) => b.left - a.left)[0];
-        if (chosen) break;
-      }
-      if (!chosen && entries.length && entries.every((e) => e.room === "out")) {
-        const e = entries.filter((e) => known(e.recoveryAt)).sort((a, b) => a.recoveryAt - b.recoveryAt)[0];
-        if (e) {
-          const clock = new Date(e.recoveryAt).toDateString() === new Date(now).toDateString() ? fmtTime(e.recoveryAt) : fmtWhen(e.recoveryAt);
-          const main = e.coolingBinds ? `${e.view.name} cooling · until ${clock}` : `${e.view.name} 0%`;
-          return { ...e.view, minLeft: 0, chipLabel: { main, refill: e.coolingBinds ? null : clock } };
-        }
-      }
-    }
-    if (!chosen) return { id: "claude-hub", name: "Claude hub", colour: ultra.colour, hasData: false, showUnknown: true, noMeter: "hub room unknown" };
-    const v = chosen.view;
-    const f = v.fable;
-    const fableAllowed = !chosen.fableCooling && (direct || !passed(v.hub?.fableCooldownUntil, now)
-      && (v.hub.direct || !v.hub.hasFableRoomField || v.hub.fableRoom === true || (f?.stale && v.hub.fableRoom === null)));
-    const useFable = f && f.leftExact > 0 && !passed(f.resetsAt, now) && fableAllowed;
-    const scoped = (v.scoped ?? []).filter((s) => s.model !== "fable" || useFable);
-    const limits = [v.lp.leftExact, ...(!v.blocked && v.sp ? [v.sp.leftExact] : []), ...scoped.filter((s) => s.leftExact > 0).map((s) => s.leftExact)];
-    const candidate = { ...v, scoped, minLeft: Math.min(...limits), stale: v.stale || !direct && chosen.room === "stale" };
-    const label = composerLabel(candidate, now);
-    if (candidate.minLeft > 0 && Math.round(candidate.minLeft) === 0) label.main = label.main.replace(/ 0%$/, " <1%");
-    if (label.scopedTight?.stale) candidate.stale = true;
-    return { ...candidate, chipLabel: label };
-  }
-
-  function composerSummary(vs, now, opts = {}) {
-    if (opts.claudeHub) {
-      const candidate = hubChipCandidate(vs, now, opts);
-      vs = vs.flatMap((v) => v.id === "claude" ? candidate ? [candidate] : [] : v.hubAccount ? [] : [v]);
-    }
-    const unknown = visibleLabs(vs).filter((v) => !v.hasData && !v.chipLabel);
+  function composerSummary(vs, now) {
+    const unknown = visibleLabs(vs).filter((v) => !v.hasData);
     const measured = mostConstrained(vs);
     const view = measured ?? unknown[0];
     if (!view) return null;
-    const c = measured ? measured.chipLabel ?? composerLabel(measured, now) : { main: `${view.name} —`, refill: null };
+    const c = measured ? composerLabel(measured, now) : { main: `${view.name} —`, refill: null };
     const extra = unknown.filter((v) => v !== view).map((v) => `${v.name} —`);
     const summary = { view, main: [c.main, ...extra].join(" · "), refill: c.refill, unknown };
     if (c.scopedTight) summary.scopedTight = c.scopedTight;
@@ -2058,12 +1824,6 @@
     if (lp.bounds?.assumed) out.push(`Pace assumed: ${v.name} doesn't report its window length.`);
     for (const e of v.scoped ?? []) out.push(`${e.name}: ${fmtPct(e.left)} left${known(e.resetsAt) ? `; resets ${fmtWhen(e.resetsAt)}` : ""}.`);
     for (const e of v.scopedNoReading ?? []) out.push(`${e.name}: no reading.`);
-    if (v.hub) {
-      const tags = hubAccountTags(v, null, now).filter((tag) => tag !== "hub");
-      if (tags.length) out.push(tags.join(" · ") + ".");
-      const from = hubSourceText(v);
-      if (from) out.push(from + ".");
-    }
     if (under) out.push(under);
     out.push(`Updated ${fmtAge(v.age)}${v.stale ? " (stale)" : ""}.`);
     return out.join(" ");
@@ -2083,15 +1843,12 @@
     const shown = (Array.isArray(vs) ? vs : []).filter((v) => v?.hasData && v.fable);
     if (!shown.length) return [];
     const lines = ["Strip: thick line = all models, thin line = Fable, both % used."];
-    const bars = shown.filter((v) => v.barScoped?.model === "fable");
-    if (!bars.length) return lines;
-    let thin = bars.every((bar) => resetsTogether(bar.long?.resetsAt, bar.fable.resetsAt))
+    const bar = shown.find((v) => v.barScoped?.model === "fable");
+    if (!bar) return lines;
+    let thin = resetsTogether(bar.long?.resetsAt, bar.fable.resetsAt)
       ? "Thin bar: Fable's own weekly limit, same refill."
       : "Thin bar: Fable's own weekly limit.";
-    for (const bar of bars.filter((v) => v.fable.leftExact > 0 && known(v.stopLeft))) {
-      thin += bars.length === 1 ? ` Tick: your rules stop ordinary Fable work at ${Math.round(bar.stopLeft)}% left.`
-        : ` Tick on ${bar.name}: your rules stop ordinary Fable work at ${Math.round(bar.stopLeft)}% left.`;
-    }
+    if (bar.fable.leftExact > 0 && known(bar.stopLeft)) thin += ` Tick: your rules stop ordinary Fable work at ${Math.round(bar.stopLeft)}% left.`;
     lines.push(thin);
     return lines;
   }
@@ -2104,7 +1861,7 @@
     const adj = longs.length === 1 ? (shown[0].longAdj) : longs.length ? shown.map((v) => v.longAdj).filter((a, i, all) => all.indexOf(a) === i).join(" or ") : "weekly";
     // The tank sentence only while a shown lab has a short window (Claude's plan has had none
     // since 13 Nov 2026): the legend never names a tank that isn't drawn.
-    const tank = shorts.length ? ` Tank level${shown.some((v) => v.hub) && shown.some((v) => !v.short) ? " (where shown)" : ""}: ${shorts.join(" or ")} remaining, a separate limit.` : "";
+    const tank = shorts.length ? ` Tank level: ${shorts.join(" or ")} remaining, a separate limit.` : "";
     return `Bar: ${unit} remaining. Needle position: even ${adj} pace.${tank}`;
   }
 
@@ -2226,57 +1983,17 @@
     }
     return { kind: "lasts", text: "Fable: estimated to last until reset at this pace." };
   }
-  function multiForecast(v) {
-    return Boolean(v.hub && v.short && [v.long, v.short].some((w) => known(w.projection)));
-  }
-
-  function windowForecast(v, w, now) {
-    if (passed(w.resetsAt, now)) return null;
-    const name = w === v.long ? v.longWord : v.shortWord;
-    if (exhausted(w, now)) return { kind: "limit", text: `${name}: limit reached; refills ${fmtWhen(w.resetsAt)}` };
-    const fc = w === v.long ? forecast(v, now) : forecast({
-      ...v, long: w, lp: v.sp, epochStart: v.sp?.bounds?.start, epochUnknown: false,
-    }, now);
-    return { kind: fc.state, crossing: fc.crossing, text: `${name}: ${fc.text[0].toLowerCase()}${fc.text.slice(1)}` };
-  }
-
-  function fableForecastSuppressed(v, now) {
-    if (!v?.hub) return false;
-    const e = hubAccountEval(v, now);
-    return exhausted(v.long, now) || e.fableCooling || (!v.hub.direct && !e.statusStale && e.cooling);
-  }
-
   /** Week line, plus a Fable line when Fable is at its stop, at zero, or projected to run out. */
   function forecastBlocks(v, now) {
     const week = forecast(v, now);
-    const multi = multiForecast(v);
-    let lines;
-    if (multi) {
-      const windows = exhausted(v.long, now) ? [v.long] : [v.long, v.short];
-      const rank = (l) => l.kind === "limit" ? 0 : l.kind === "out" ? 1 : 2;
-      lines = windows.map((w) => windowForecast(v, w, now)).filter(Boolean)
-        .sort((a, b) => rank(a) - rank(b) || (a.kind === "out" && b.kind === "out" ? a.crossing - b.crossing : 0));
-    } else {
-      lines = v.hub && passed(v.long?.resetsAt, now) ? [] : [{ kind: week.state, text: week.text }];
-    }
-    // Keep exhausted windows first, including when their readings have aged.
-    if (v.hub && v.stale) {
-      for (const line of lines) {
-        if (line.kind === "limit") line.kind = "stale";
-      }
-    }
+    const weekLine = { kind: week.state, text: week.text };
     const entry = v?.fable;
-    if (!entry || v.hub && passed(entry.resetsAt, now)) return { lines };
-    const suppressed = fableForecastSuppressed(v, now);
-    const fc = suppressed ? null : fableForecast(entry, now);
-    const atStop = known(v.stopLeft) && entry.leftExact <= v.stopLeft;
-    if (entry.leftExact <= 0 || !suppressed && (atStop || fc?.state === "out")) {
-      if (!multi && lines.length) lines[0].text = `All models: ${week.text[0].toLowerCase()}${week.text.slice(1)}`;
-      const line = fableForecastLine(entry, fc, now);
-      if (v.hub && entry.stale && entry.leftExact <= 0) line.kind = "stale";
-      lines.push(line);
-    }
-    return { lines };
+    if (!entry) return { lines: [weekLine] };
+    const fc = fableForecast(entry, now);
+    const atStop = known(v.stopLeft) && entry.leftExact > 0 && entry.leftExact <= v.stopLeft;
+    const alarm = entry.leftExact <= 0 || atStop || fc?.state === "out";
+    if (!alarm) return { lines: [weekLine] };
+    return { lines: [{ kind: week.state, text: `All models: ${week.text.charAt(0).toLowerCase()}${week.text.slice(1)}` }, fableForecastLine(entry, fc, now)] };
   }
   /** One popover row for a per-model limit. The about-clause uses that limit's own forecast. */
   function scopedRowText(entry, v, now) {
@@ -2285,7 +2002,7 @@
     if (entry.leftExact <= 0) return { lead: "0% left", rest: "100% used", second: null, warn: false };
     const lead = `${fmtPct(entry.left)} left`;
     let rest = `${used}% used`;
-    if (entry.leftExact <= 15 || entry.model === "fable" && fableForecastSuppressed(v, now)) rest += known(entry.resetsAt) ? ` · refills ${fmtWhen(entry.resetsAt)}` : "";
+    if (entry.leftExact <= 15) rest += known(entry.resetsAt) ? ` · refills ${fmtWhen(entry.resetsAt)}` : "";
     else {
       const fc = fableForecast(entry, now);
       if (fc && known(fc.endUsed) && (fc.state === "lasts" || fc.state === "out")) rest += ` · about ${Math.round(fc.endUsed)}% used at reset`;
@@ -2673,12 +2390,6 @@
   function labFailure(state, transportFailedAt) {
     if (!toolGates(state).labUsage) return null;
     return labUsageFailedSince(state?.usage, transportFailedAt);
-  }
-  function effectiveClaudeRoute(st, sent, live) {
-    if (sent?.kind !== "thread" || live?.kind !== "thread" || st?.claudeRoute !== "direct") return "hub";
-    const env = normId(sent.environmentId);
-    return env && sent.environmentId === live.environmentId && sent.threadId === live.threadId
-      && st.claudeRouteFor === sent.threadId && normId(st.claudeRouteEnv) === env ? "direct" : "hub";
   }
 
   function antigravityFailure(state, transportFailedAt) {
@@ -3158,20 +2869,14 @@
     return m && m.index > 0 ? m[1] : "";
   }
 
-  /** The Claude verdict line's parts (tier name, today's points, the hub's pooled Fable warning, stops). `tier` is the
-   *  hub tier line when one is shown (then the tier name and stops are left to it). "(stale)" marks a stale read or
-   *  a pooled tier held from a stale reading, once. The pooled Fable clause names its plan, from the pooled note
-   *  ("Fable pace (hub: Ultra 2): ..."), so a warning about a backup plan never reads as the direct account's. */
-  function claudeVerdictParts(vd, vFresh, tier) {
+  /** The Claude verdict line's parts (tier name, today's points, stops). */
+  function claudeVerdictParts(vd, vFresh) {
     if (!vd) return [];
     const has = (x) => x !== undefined && x !== null && Number.isFinite(Number(x));
     const today = vd.today && has(vd.today.share) ? `today ${has(vd.today.spent) ? Number(vd.today.spent).toFixed(1) : "—"} of ${Number(vd.today.share).toFixed(1)} points` : "";
     const name = String(vd.tierName ?? vd.tier ?? "tier unknown");
-    const stale = (!vFresh || vd.poolStale) && !/\(stale\)/.test(name) ? " (stale)" : "";
-    const plan = typeof vd.fablePaceNote === "string" ? /^Fable pace \(hub: ([^)]{1,40})\)/.exec(vd.fablePaceNote)?.[1] : null;
-    const clause = typeof vd.fablePaceClause === "string" ? vd.fablePaceClause.replace(/^\s*·\s*/, "").trim() : "";
-    return [tier ? "" : name + stale, today, clause ? (plan ? `${plan}: ${clause}` : clause) : "",
-      !tier && vd.stops?.length ? `stops: ${vd.stops.join(", ")}` : ""].filter(Boolean);
+    const stale = !vFresh && !/\(stale\)/.test(name) ? " (stale)" : "";
+    return [name + stale, today, vd.stops?.length ? `stops: ${vd.stops.join(", ")}` : ""].filter(Boolean);
   }
 
   // A native outline already contains the members of this section, including
@@ -3253,7 +2958,7 @@
     RESULT_GROUPS, RESULT_GROUP_IDS, RESULT_GROUP_RANK, WORKING_GRACE_MS, SECTION_ORDER_DEFAULT, SECTION_META, normalizeSectionOrder, sectionOrderIsDefault, moveSectionOrder, reorderSectionOrder, normalizeResultGroupOpen, classifyRowResultGroup, currentAsks, isFailureHold, workFailHeaderPillText, workFailHeaderAriaSuffix, resolveWorkingHysteresis,
     DEFAULTS, POP_KINDS, readSpots, spotFrom, clearSpot, LEGACY_PRESETS, INTERFACE_TARGETS, FONT_ROLES, HIST, bLegend, readSettings, fontVisible, fontUserHidden, fontListed, fontOptions, fontNeighbor, fontTags, T3_FONTS, parseRoute, hasDraft, widthPct, widthLines, screenBlock, storyBlock, fontMenuMark, fontMenuMarkAfterPill, hideFootCopy, fitSwapKeep,
     FONT_GROUPS, normalizeCatalog, FONT_TEXT, BOLD_SAME_CHECKED, firstFamily, usageSentence, fontAbout, creditText, besideSpot, normId, fmtPct, fmtAge, fmtReset, fmtWhen,
-    HUB_STALE_MS, fmtClockCompact, collectScoped, figureStale, hubCarrierStale, mergeHubClaude, withProjections, passed, future, exhausted, hubRead, hubAccountEval, hubChipCandidate, hubSummaryLine, hubTierLine, hubAccountTags, hubSourceText, effectiveClaudeRoute, windowForecast, fableForecastSuppressed, multiForecast,
+    fmtClockCompact, collectScoped, withProjections,
     effectiveFontPick, resolveFontGraph, fontLinkWouldCycle, FONT_SIMILAR_GROUPS, similarFontAreas, usagePageHash, usageContainerMatches,
     rootAttrs, parseThreadItem, burnView, burnTargets, needsTargets, needsPillText, needsAriaLabel, needsHeaderPillText, needsHeaderAriaSuffix, gateLabel, windowBounds, paceOf, projectT3Config, labsFromT3, mergeLabs, labView, views, visibleLabs, CLAUDE_AG, glanceLabs, underLeft, underDrawn, mostConstrained, composerSummary, compactLabel, bTooltip, bGeometry,
     forecast, seriesSegments, mergeSeries, dGeometry, fmtClock, lowRefills, compactParts, composerLabel, labUsageFailedSince, antigravityUsageFailedSince, grokUsageFailedSince, toolGates, labsForMerge, labFailure, antigravityFailure, grokFailure, handoverGate, HANDOVER_REQUEST, chainLabel, contrast, STALE_MS, T3_STALE_MS,
@@ -3544,19 +3249,17 @@
     if (disposed) return;
     if (inflight && !fresh && inflight.token === routeToken) return inflight.p;
     const token = routeToken; // changes on navigation and on teardown
-    const sentRoute = { ...route };
-    const thread = sentRoute.kind === "thread" ? sentRoute.threadId : "";
-    const env = sentRoute.kind === "thread" ? sentRoute.environmentId : "";
+    const thread = route.kind === "thread" ? route.threadId : "";
     const ctrl = new AbortController();
     requests.add(ctrl);
     const kill = setTimeout(() => ctrl.abort(), fresh ? 20e3 : 10e3);
     const current = () => !disposed && token === routeToken;
-    const p = fetch(api(`state?thread=${encodeURIComponent(thread)}&env=${encodeURIComponent(env)}${fresh ? "&fresh=1" : ""}`), { cache: "no-store", signal: ctrl.signal })
+    const p = fetch(api(`state?thread=${encodeURIComponent(thread)}${fresh ? "&fresh=1" : ""}`), { cache: "no-store", signal: ctrl.signal })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`state ${r.status}`))))
       .then((st) => {
         if (!current()) return; // a response for the previous thread, or for a torn-down copy
         const firstLocalView = st.localEnvironmentId && st.localEnvironmentId !== lastState?.localEnvironmentId;
-        lastState = { ...st, claudeRoute: effectiveClaudeRoute(st, sentRoute, parseRoute(location.hash)), receivedAt: Date.now() };
+        lastState = { ...st, receivedAt: Date.now() };
         if (firstLocalView) fetchSettle(true);
         render();
         readT3Cache();
@@ -3646,7 +3349,7 @@
     enteredAt = Date.now();
     routeToken++;
     fetchSettle(true);
-    if (lastState) lastState = { ...lastState, claudeRoute: "hub", claudeRouteFor: null, claudeRouteEnv: null, handover: { ...(lastState.handover ?? {}), chain: null } }; // clear on navigation
+    if (lastState) lastState = { ...lastState, handover: { ...(lastState.handover ?? {}), chain: null } }; // clear on navigation
     if (pop?.kind === "chain" || pop?.kind === "handover") closePopover();
     fetchState();
     return true;
@@ -3946,13 +3649,6 @@
 
   // ---------- the one model every usage place reads ----------
 
-  function hubOptions(now) {
-    const claudeHub = toolGates(lastState).labUsage ? lastState?.usage?.claudeHub : null;
-    return { claudeHub, route: effectiveClaudeRoute(lastState, route, parseRoute(location.hash)),
-      carrierStale: hubCarrierStale(claudeHub, now, { labUsage: labFailure(lastState, lastState?.transportFailedAt) })
-        || figureStale(lastState?.usage?.fetchedAt, now, STALE_MS) };
-  }
-
   function currentViews(now = Date.now()) {
     const fails = {
       labUsage: labFailure(lastState, lastState?.transportFailedAt ?? null),
@@ -3960,7 +3656,7 @@
       grok: grokFailure(lastState, lastState?.transportFailedAt ?? null),
       t3: t3.failedAt,
     };
-    return views(mergeLabs(t3.labs, labsForMerge(lastState), { now, fails, ...hubOptions(now), claudeInstances: lastState?.claudeInstances }), now, fails);
+    return views(mergeLabs(t3.labs, labsForMerge(lastState)), now, fails);
   }
 
   // ---------- B glyphs ----------
@@ -3975,11 +3671,9 @@
     if (g.fillW > 0) kids.push(s("rect", { class: "t3x-b-fill", x: 0, y: g.track.y, width: g.fillW, height: g.track.h, rx: g.track.r, fill: v.colour }));
     if (g.fable) {
       const f = g.fable;
-      const thin = [];
-      thin.push(s("rect", { class: "t3x-b-track", x: f.track.x, y: f.track.y, width: f.track.w, height: f.track.h, rx: f.track.r }));
-      if (f.zero) thin.push(s("rect", { class: v.hub && !known(v.stopLeft) ? "t3x-b-end" : "t3x-b-zero", x: f.zero.x, y: f.zero.y, width: f.zero.w, height: f.zero.h, rx: 1 }));
-      if (f.fillW > 0) thin.push(s("rect", { class: "t3x-b-fill", x: 0, y: f.track.y, width: f.fillW, height: f.track.h, rx: f.track.r, fill: v.colour }));
-      kids.push(s("g", { class: v.hub && v.barScoped?.stale ? "t3x-dim" : null }, thin));
+      kids.push(s("rect", { class: "t3x-b-track", x: f.track.x, y: f.track.y, width: f.track.w, height: f.track.h, rx: f.track.r }));
+      if (f.zero) kids.push(s("rect", { class: "t3x-b-zero", x: f.zero.x, y: f.zero.y, width: f.zero.w, height: f.zero.h, rx: 1 }));
+      if (f.fillW > 0) kids.push(s("rect", { class: "t3x-b-fill", x: 0, y: f.track.y, width: f.fillW, height: f.track.h, rx: f.track.r, fill: v.colour }));
     }
     if (g.stop) kids.push(s("line", { class: "t3x-b-stop", x1: g.stop.x, x2: g.stop.x, y1: g.stop.y1, y2: g.stop.y2 }));
     if (g.needle) kids.push(s("line", { class: "t3x-b-needle", x1: g.needle.x, x2: g.needle.x, y1: g.needle.y1, y2: g.needle.y2 }));
@@ -4248,13 +3942,8 @@
     const luFailed = labFailure(lastState, lastState?.transportFailedAt ?? null);
     const agFailed = antigravityFailure(lastState, lastState?.transportFailedAt ?? null);
     const grokFailed = grokFailure(lastState, lastState?.transportFailedAt ?? null);
-    const opts = typeof hubOptions === "function" ? hubOptions(now) : {};
-    const summary = opts.claudeHub ? hubSummaryLine(vs, now, opts) : null;
-    const tier = hubTierLine(vs.find((v) => v.id === "claude"), summary, now, { labUsage: luFailed });
     const heading = (v) => h("h3", {}, h("span", { class: "t3x-swatch", style: `background:${v.colour}` }), v.name,
-      hubAccountTags(v, lastState?.claudeInstances, now).map((tag) => h("span", {
-        class: tag === "unavailable" || tag.startsWith("cooling until") ? "t3x-hub-warn" : "t3x-hub-tag", text: tag,
-      })), v.stale ? h("span", { class: "t3x-tag", text: "stale" }) : null);
+      v.stale ? h("span", { class: "t3x-tag", text: "stale" }) : null);
     const width = 312;
     const section = (v) => {
       const fc = forecast(v, now);
@@ -4270,30 +3959,24 @@
             ? h("b", { text: `blocked by the ${v.longAdj} limit until ${fmtWhen(v.long.resetsAt)}` })
             : [h("b", { text: `${fmtPct(v.sp.left)} left` }), ` · even pace ${known(v.sp.timeLeft) ? `${v.sp.timeLeft}% left` : "—"} · ${fmtReset(v.short.resetsAt, now)}${v.sp.pace === "ahead" ? " · ahead of its clock" : ""}`])));
       }
-      const projectionLabel = multiForecast(v) ? "Week projection" : "Projection";
-      if (gates.labUsage && fc.source === "lab-usage") rows.push(h("div", { class: "t3x-row" }, h("span", { class: "t3x-row-name", text: projectionLabel }), h("span", { class: "t3x-row-val", text: `about ${Math.round(v.long.projection)}% used at reset (lab-usage, allowing for manual resets)` })));
-      else if (fc.source === "average") rows.push(h("div", { class: "t3x-row" }, h("span", { class: "t3x-row-name", text: projectionLabel }), h("span", { class: "t3x-row-val", text: `about ${Math.round(fc.endUsed)}% used at reset (average since the window started)` })));
-      const coolingLabel = v.hub && hubAccountEval(v, now).fableCoolingLabel;
-      const coolingWord = () => coolingLabel ? h("div", { class: "t3x-fable-cool", text: coolingLabel }) : null;
+      if (gates.labUsage && fc.source === "lab-usage") rows.push(h("div", { class: "t3x-row" }, h("span", { class: "t3x-row-name", text: "Projection" }), h("span", { class: "t3x-row-val", text: `about ${Math.round(v.long.projection)}% used at reset (lab-usage, allowing for manual resets)` })));
+      else if (fc.source === "average") rows.push(h("div", { class: "t3x-row" }, h("span", { class: "t3x-row-name", text: "Projection" }), h("span", { class: "t3x-row-val", text: `about ${Math.round(fc.endUsed)}% used at reset (average since the window started)` })));
       for (const e of v.scoped ?? []) {
         const row = scopedRowText(e, v, now);
-        rows.push(h("div", { class: `t3x-row${v.hub && e.stale ? " t3x-row-stale" : ""}` }, h("span", { class: "t3x-row-name", text: e.name }),
-          h("span", { class: "t3x-row-val" }, e.model === "fable" ? coolingWord() : null, h("b", { text: row.lead }), row.rest ? ` · ${row.rest}` : "",
+        rows.push(h("div", { class: "t3x-row" }, h("span", { class: "t3x-row-name", text: e.name }),
+          h("span", { class: "t3x-row-val" }, h("b", { text: row.lead }), row.rest ? ` · ${row.rest}` : "",
             row.second ? h("div", { text: row.second }) : null)));
       }
       for (const e of v.scopedNoReading ?? []) {
         rows.push(h("div", { class: "t3x-row" }, h("span", { class: "t3x-row-name", text: e.name }),
-          h("span", { class: "t3x-row-val" }, e.model === "fable" ? coolingWord() : null, `${e.name}: no reading`)));
-      }
-      if (v.headersOnly || coolingLabel && !v.fable && !v.scopedNoReading?.some((e) => e.model === "fable")) {
-        rows.push(h("div", { class: "t3x-row" }, h("span", { class: "t3x-row-name", text: "Fable" }), h("span", { class: "t3x-row-val" }, coolingWord(), "—")));
+          h("span", { class: "t3x-row-val", text: `${e.name}: no reading` })));
       }
       if (lp.bounds?.assumed) rows.push(h("div", { class: "t3x-muted", text: `Pace assumed: ${v.name} doesn't report its window length (taken as ${lp.bounds.assumed === "week" ? "7 days" : "the calendar month"} before the reset).` }));
       // Claude's tier and today's share; Codex's gate, level and resets (lab-usage), shown only from a fresh read.
       const vd = v.verdict;
       const vFresh = vd && v.verdictLive !== false && known(v.verdictAt) && now - v.verdictAt <= STALE_MS && !luFailed;
-      if (gates.labUsage && vd && v.id === "claude" && (!v.hub || vd.tier != null || vd.tierName || vd.today || vd.stops?.length)) {
-        const parts = claudeVerdictParts(vd, vFresh, tier);
+      if (gates.labUsage && vd && v.id === "claude") {
+        const parts = claudeVerdictParts(vd, vFresh);
         if (parts.length) rows.push(h("div", { class: "t3x-line", text: parts.join(" · ") }));
       }
       if (gates.labUsage && v.id === "codex") {
@@ -4317,7 +4000,7 @@
         dSvg(v, samples, now, width, 64, fableSamples),
         blocks.lines.map((line) => h("div", { class: `t3x-fc t3x-fc-${line.kind}`, text: line.text })),
         rows,
-        h("div", { class: "t3x-muted", text: hubSourceText(v) ?? `${v.source === "t3" ? "T3's reading" : v.source === "antigravity-usage" ? "Antigravity reading" : v.source === "grok-usage" ? "Grok reading" : "lab-usage's reading"} ${fmtAge(v.age)}` }));
+        h("div", { class: "t3x-muted", text: `${v.source === "t3" ? "T3's reading" : v.source === "antigravity-usage" ? "Antigravity reading" : v.source === "grok-usage" ? "Grok reading" : "lab-usage's reading"} ${fmtAge(v.age)}` }));
     };
     const withData = vs.filter((v) => v.hasData);
     const without = vs.filter((v) => !v.hasData && !v.showUnknown);
@@ -4329,8 +4012,6 @@
     return [
       h("header", { class: "t3x-pop-head" }, h("strong", { text: "Usage · This Mac" }),
         h("span", { class: "t3x-muted", text: t3.readAt ? `T3 cache read ${fmtAge(now - t3.readAt)}` : lu.fetchedAt ? `lab-usage updated ${fmtAge(now - lu.fetchedAt)}` : lu.antigravityFetchedAt ? `Antigravity updated ${fmtAge(now - lu.antigravityFetchedAt)}` : lu.grokFetchedAt ? `Grok updated ${fmtAge(now - lu.grokFetchedAt)}` : "not read yet" })),
-      summary ? h("div", { class: "t3x-hub-line", text: summary.text }) : null,
-      tier ? h("div", { class: "t3x-hub-tier", text: tier.text, title: tier.title }) : null,
       h("div", { class: "t3x-legend" }, h("div", { text: bLegend(withData) }), ...fableLegend(withData).filter((text) => text.startsWith("Thin bar")).map((text) => h("div", { text })), h("div", { text: `Strip: time across the window, height = % used. Dashed diagonal = even pace; solid = measured; faint dashes = estimated before logging; dots = projection; ✕ = estimated run-out.${withData.some((v) => v.short) ? ` Lane below: the ${[...new Set(withData.filter((v) => v.short).map((v) => v.shortWord))].join(" or ")} window at its real time, filled to its own % used.` : ""}` }),
         ...fableLegend(withData).filter((text) => !text.startsWith("Thin bar")).map((text) => h("div", { text }))),
       lastState?.transportFailedAt ? h("div", { class: "t3x-warn", text: `Couldn't reach the add-ons service ${fmtAge(now - lastState.transportFailedAt)}; its numbers are marked stale.` })
@@ -4341,10 +4022,10 @@
       withData.length ? null : h("div", { class: "t3x-muted", text: "No usage readings yet." }),
       visibleLabs(vs).map((v) => v.hasData ? section(v) : h("section", { class: `t3x-lab${v.stale ? " t3x-stale" : ""}` },
         heading(v),
-        h("div", { text: v.hubOffline ? `— · ${v.noMeter}` : "— · Usage unavailable" }),
-        v.hubOffline ? null : h("div", { class: "t3x-muted", text: v.noMeter }),
+        h("div", { text: "— · Usage unavailable" }),
+        h("div", { class: "t3x-muted", text: v.noMeter }),
         v.note ? h("div", { class: "t3x-muted", text: v.note }) : null,
-        v.hubOffline ? null : h("div", { class: "t3x-muted", text: hubSourceText(v) ?? (known(v.age) ? `T3 last checked ${fmtAge(v.age)}` : "Last check unknown") }))),
+        h("div", { class: "t3x-muted", text: known(v.age) ? `T3 last checked ${fmtAge(v.age)}` : "Last check unknown" }))),
       without.length ? h("section", { class: "t3x-lab" }, h("h3", { text: "No meter yet" }),
         h("div", { class: "t3x-muted", text: without.map((v) => `${v.name} (${v.noMeter ?? "no meter yet"})`).join(" · ") })) : null,
       h("div", { class: "t3x-muted t3x-foot", text: gates.labUsage ? "From T3's own saved quota readings (read only) and lab-usage --json --read-only (tier, gate, projections). Remaining is shown everywhere." : "From T3's own saved quota readings (read only). Remaining is shown everywhere." }),
@@ -4366,7 +4047,7 @@
     node.__t3xSig = key;
     return true;
   };
-  const viewKey = (v) => `${v.id}|${v.name}|${Boolean(v.hub)}|${v.hub?.cooldownUntil ?? ""}|${v.fable?.stale ?? ""}|${v.hasData}|${v.noMeter}|${!v.hasData ? v.fetchedAt : ""}|${v.lp?.leftExact?.toFixed(1)}|${v.lp?.timeLeftExact?.toFixed(1)}|${v.sp?.leftExact?.toFixed(1)}|${v.sp?.pace}|${v.blocked}|${v.stale}|${v.barScoped?.model ?? ""}|${(v.scoped ?? []).map((e) => `${e.model}:${e.left}:${e.leftExact.toFixed(1)}:${e.resetsAt ?? ""}`).join(",")}|${v.stopLeft ?? ""}|${(v.scopedNoReading ?? []).map((e) => e.model).join(",")}${v.under ? `>${viewKey(v.under)}` : ""}`;
+  const viewKey = (v) => `${v.id}|${v.name}|${v.hasData}|${v.noMeter}|${!v.hasData ? v.fetchedAt : ""}|${v.lp?.leftExact?.toFixed(1)}|${v.lp?.timeLeftExact?.toFixed(1)}|${v.sp?.leftExact?.toFixed(1)}|${v.sp?.pace}|${v.blocked}|${v.stale}|${v.barScoped?.model ?? ""}|${(v.scoped ?? []).map((e) => `${e.model}:${e.left}:${e.leftExact.toFixed(1)}:${e.resetsAt ?? ""}`).join(",")}|${v.stopLeft ?? ""}|${(v.scopedNoReading ?? []).map((e) => e.model).join(",")}${v.under ? `>${viewKey(v.under)}` : ""}`;
 
   const ADDON_LABELS = {
     oneRowTitles: "One-row titles", compactThreads: "Compact threads", marker: "Selected thread marker", foldOlder: "Older threads section",
@@ -4380,7 +4061,7 @@
       const view = settings.burnTells && burnData && isLocalThread() ? burnView(burnData.threads[route.threadId]) : null;
       return view?.chip ? view : null;
     },
-    meter: (vs, now, summary = composerSummary(vs, now, vs.some((v) => v.hub) ? hubOptions(now) : undefined)) => settings.usageComposer && summary,
+    meter: (vs, now, summary = composerSummary(vs, now)) => settings.usageComposer && summary,
     handover: () => settings.handoverButton && toolGates(lastState).handover,
     bars: () => settings.usageSidebar,
     older: (list, ages = activeRows(list).map(rowAge)) => !rgActiveForList(list) && settings.foldOlder && olderRows(ages, settings.olderAfter).some(Boolean),
@@ -4438,7 +4119,7 @@
       const labs = visibleLabs(vs);
       if (sig(usage, labs.map(viewKey).join(";"))) {
         usage.replaceChildren(...(labs.length
-          ? labs.map((v) => h("span", { class: v.hub ? "t3x-glyph t3x-glyph-hub" : "t3x-glyph" }, bSvg(v, 34, 14, "sm")))
+          ? labs.map((v) => h("span", { class: "t3x-glyph" }, bSvg(v, 34, 14, "sm")))
           : [h("span", { text: "Usage —" })]));
       }
       updateUsageTitles(usage.querySelectorAll(".t3x-glyph"), labs, now);
@@ -4469,7 +4150,7 @@
       btn.title = why ?? "Adds a handover request to the end of your message; you send it.";
       btn.setAttribute("aria-label", why ? `Prepare handover (unavailable: ${why})` : "Prepare handover: adds a request to the end of your message; you send it");
       const meters = node.querySelector(".t3x-meters");
-      const c = composerSummary(vs, now, vs.some((v) => v.hub) ? hubOptions(now) : undefined);
+      const c = composerSummary(vs, now);
       meters.hidden = !pieceVisible.meter(vs, now, c);
       if (!c) return;
       const v = c.view;
@@ -4507,11 +4188,8 @@
     return h("time", { datetime: new Date(at).toISOString(), title: `${label} resets ${full}`, text: clock });
   }
 
-  function sidebarMeter(v, now, compact) {
-    const label = v.shortName && v.name.endsWith(v.shortName)
-      ? [compact ? null : h("span", { class: "t3x-family", text: v.name.slice(0, -v.shortName.length) }), v.shortName]
-      : v.name;
-    const name = h("span", { class: "t3x-bar-label" }, h("span", { class: "t3x-lab-name" }, label));
+  function sidebarMeter(v, now) {
+    const name = h("span", { class: "t3x-bar-label" }, h("span", { class: "t3x-lab-name", text: v.name }));
     const row = h("span", { class: `t3x-bar${v.stale ? " t3x-dim" : ""}` }, name);
     if (!v.hasData) {
       row.append(h("span", { class: "t3x-unavailable", text: compactParts(v, now)[0]?.t ?? "—" }));
@@ -4545,7 +4223,7 @@
     if (model) {
       rail.style.setProperty("--t3x-model-left", model.leftExact + "%");
       rail.append(h("span", { class: `t3x-model-rail${model.stale ? " t3x-dim" : ""}` },
-        model.leftExact <= 0 ? h("span", { class: model.hasStop === false ? "t3x-model-end" : "t3x-model-end t3x-low" }) : null));
+        model.leftExact <= 0 ? h("span", { class: "t3x-model-end t3x-low" }) : null));
     }
     if (underDrawn(under)) {
       // An old Gemini reading already fades the whole row.
@@ -4589,10 +4267,10 @@
         viewKey(v), underLeft(v.under), v.long?.resetsAt, v.short?.resetsAt, v.long?.lengthSec,
         v.long?.resetsAt > now, v.short?.resetsAt > now, v.barScoped?.resetsAt > now,
         v.sp?.left, v.lp?.left, lowShort(v), lowScoped(v.barScoped), v.lp?.leftExact <= 15,
-        v.barScoped?.stale, v.barScoped?.hasStop, scopedPart(v.barScoped, v.stopLeft)?.low, v.shortName, v.colour, v.shortTag, v.longWord,
+        v.barScoped?.stale, scopedPart(v.barScoped, v.stopLeft)?.low, v.colour, v.shortTag, v.longWord,
       ].join("|")).join(";");
       if (sig(node, `${compact}#${key}`)) {
-        node.replaceChildren(...(labs.length ? labs.map((v) => sidebarMeter(v, now, compact))
+        node.replaceChildren(...(labs.length ? labs.map((v) => sidebarMeter(v, now))
           : [h("span", { class: "t3x-bar" }, h("span", { class: "t3x-bar-label", text: "Usage" }), h("span", { class: "t3x-unavailable", text: "—" }))]));
       }
       updateUsageTitles(node.querySelectorAll(".t3x-bar"), labs, now, true);

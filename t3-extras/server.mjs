@@ -12,7 +12,7 @@
  *   GET /fonts/<file>               bundled fonts and their licences, allowlisted names only
  *   GET /font-catalog               the font pickers' list (fonts.json, public fields only)
  *   GET /font-about                 "About this font" records (font-about.json, public fields only)
- *   GET /state?thread=<id>&env=<id>[&fresh=1] usage snapshot, Claude routing and the handover chain
+ *   GET /state?thread=<id>[&fresh=1] usage snapshot and the handover chain
  *   GET /history[?since=<ms>]       bounded usage history samples (usage-history.jsonl)
  *   GET /burn                       per-thread burn tiers (no titles, text or paths)
  *   GET /diag?...                   opt-in debug counts (localStorage t3x:diag); no user content
@@ -22,7 +22,6 @@
  * Every fresh lab-usage reading may add one history sample per lab/window (at most every 10 min).
  */
 
-import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -30,8 +29,8 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  PORT, guard, normId, usageView, labsFromView, antigravityView, antigravityLabsFromView, grokView, grokLabsFromView,
-  historySample, chainView, diagEntry, fontCatalogProjection, fontAboutProjection, sanitizeHubRoster, claudeInstancesFromSettings,
+  PORT, guard, usageView, labsFromView, antigravityView, antigravityLabsFromView, grokView, grokLabsFromView,
+  historySample, chainView, diagEntry, fontCatalogProjection, fontAboutProjection,
 } from "./lib.mjs";
 import { createHistory } from "./history.mjs";
 import { createBurn } from "./burn.mjs";
@@ -48,8 +47,6 @@ const HANDOVER_BIN = process.env.T3X_HANDOVER_BIN || path.join(os.homedir(), ".c
 const HANDOVER_STATE = process.env.T3X_HANDOVER_STATE || path.join(os.homedir(), ".local/share/handover/state.json");
 // T3's id for this Mac's environment: the add-ons offer handover only for threads that run here.
 const ENV_ID_FILE = process.env.T3X_ENV_ID_FILE || path.join(os.homedir(), ".t3/userdata/environment-id");
-const SETTINGS_FILE = process.env.T3X_SETTINGS || path.join(os.homedir(), ".t3/userdata/settings.json");
-const HUB_ROSTER_FILE = process.env.T3X_HUB_ROSTER || path.join(DIR, "hub-roster.json");
 const DIAG_LOG = path.join(DIR, "diag.log");
 const FONTS = JSON.parse(fs.readFileSync(path.join(DIR, "fonts.json"), "utf8"));
 const FONT_FILES = new Set(FONTS.files.map((f) => f.file));
@@ -295,50 +292,6 @@ let grokInflight = null;
 let lastActive = 0;
 const lastAttemptOf = (s) => Math.max(s.fetchedAt ?? 0, s.failedAt ?? 0);
 
-function readHubRoster() {
-  let fd;
-  try {
-    if (!fs.lstatSync(HUB_ROSTER_FILE).isFile()) return [];
-    fd = openPrivate(HUB_ROSTER_FILE, READ_ONLY);
-    const buf = Buffer.alloc(8193);
-    const bytesRead = fs.readSync(fd, buf, 0, 8193, 0);
-    if (bytesRead > 8192) return [];
-    return sanitizeHubRoster(JSON.parse(buf.toString("utf8", 0, bytesRead)));
-  } catch {
-    return [];
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
-  }
-}
-
-function saveHubRoster(hub, previous) {
-  if (!hub || hub.offline || hub.accounts.length === 0) return;
-  const accounts = sanitizeHubRoster(hub.accounts);
-  if (JSON.stringify(accounts) === JSON.stringify(previous)) return;
-  const tmp = `${HUB_ROSTER_FILE}.${crypto.randomUUID()}.tmp`;
-  let created = false;
-  try {
-    const existing = fs.lstatSync(HUB_ROSTER_FILE, { throwIfNoEntry: false });
-    if (existing && !existing.isFile()) return;
-    const fd = fs.openSync(tmp, "wx", 0o600);
-    created = true;
-    try {
-      fs.writeFileSync(fd, JSON.stringify({ accounts }));
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
-    fs.renameSync(tmp, HUB_ROSTER_FILE);
-    created = false;
-  } catch {
-    // A roster write failure must not discard the current usage reading.
-  } finally {
-    if (created) {
-      try { fs.unlinkSync(tmp); } catch {}
-    }
-  }
-}
-
 function executableFile(file) {
   try {
     const st = fs.statSync(file);
@@ -432,10 +385,7 @@ function refreshUsage() {
     }
     try {
       if (error) throw error;
-      const raw = JSON.parse(stdout);
-      const roster = raw?.claude_hub ? readHubRoster() : [];
-      const view = usageView(raw, fetchedAt, { roster });
-      saveHubRoster(view.claudeHub, roster);
+      const view = usageView(JSON.parse(stdout), fetchedAt);
       view.labs = labsFromView(view);
       usage = { fetchedAt, view, error: null, failedAt: null };
       logHistory(view, fetchedAt);
@@ -513,42 +463,21 @@ function refreshGrokUsage() {
 /** One sample per live lab/window, timed by when the lab measured it (not when we asked). */
 function logHistory(viewOrLabs, at) {
   try {
-    const view = Array.isArray(viewOrLabs) ? null : viewOrLabs;
-    const labs = Array.isArray(viewOrLabs) ? viewOrLabs : (view?.labs ?? []);
+    const labs = Array.isArray(viewOrLabs) ? viewOrLabs : (viewOrLabs?.labs ?? []);
     const samples = [];
-    const loggedDirectScoped = new Set();
     const fresh = (ts) => typeof ts === "number" && at - ts <= SAMPLE_MAX_AGE_MS;
-    function addWindows(id, windows) {
-      for (const w of windows) {
-        if (w.live && fresh(w.fetchedAt)) samples.push(historySample(id, w.role, w, w.fetchedAt));
-      }
-    }
-    function addScoped(id, scoped, ts, week) {
-      if (!fresh(ts)) return;
-      for (const s of scoped ?? []) {
-        const model = s.model.trim().toLowerCase();
-        if (id === "claude" && loggedDirectScoped.has(model)) continue;
-        const reading = week ? { usedPct: s.usedPct, resetsAt: week.resetsAt, lengthSec: week.lengthSec } : s;
-        const sample = historySample(id, `scoped:${model}`, reading, ts);
-        if (!sample) continue;
-        samples.push(sample);
-        if (id === "claude") loggedDirectScoped.add(model);
-      }
-    }
     for (const lab of labs) {
-      addWindows(lab.id, lab.windows);
-      if (lab.hubAccount) {
-        addScoped(lab.id, lab.verdict?.scoped, lab.usageFetchedAt);
-      } else {
-        const week = lab.windows.find((w) => w.role === "long");
-        if (week?.live) addScoped(lab.id, lab.verdict?.scoped, week.fetchedAt, week);
+      for (const w of lab.windows) {
+        if (w.live && fresh(w.fetchedAt)) samples.push(historySample(lab.id, w.role, w, w.fetchedAt));
       }
-    }
-    const hub = view?.claudeHub;
-    const direct = hub && !hub.offline ? hub.accounts.find((a) => a.direct) : null;
-    if (direct) {
-      if (!view.claude?.ok) addWindows("claude", direct.windows);
-      addScoped("claude", direct.scoped, direct.usageDataAt);
+      const week = lab.windows.find((w) => w.role === "long");
+      if (!week?.live || !fresh(week.fetchedAt)) continue;
+      for (const s of lab.verdict?.scoped ?? []) {
+        const model = String(s?.model ?? "").trim().toLowerCase();
+        if (!/^[a-z0-9]+$/.test(model)) continue;
+        const resetsAt = typeof s?.resetsAt === "number" ? s.resetsAt : week.resetsAt;
+        samples.push(historySample(lab.id, `scoped:${model}`, { usedPct: s.usedPct, resetsAt, lengthSec: week.lengthSec }, week.fetchedAt));
+      }
     }
     history.append(samples.filter(Boolean));
   } catch (error) {
@@ -650,41 +579,6 @@ function localEnvironmentId() {
   } catch {
     return null;
   }
-}
-
-let settings = { key: null, config: claudeInstancesFromSettings(null) };
-function claudeConfig() {
-  try {
-    const fd = fs.openSync(SETTINGS_FILE, fs.constants.O_RDONLY);
-    try {
-      const st = fs.fstatSync(fd);
-      const key = `${st.mtimeMs}:${st.ctimeMs}:${st.size}:${st.ino}`;
-      if (key !== settings.key) {
-        settings = { key, config: claudeInstancesFromSettings(JSON.parse(fs.readFileSync(fd, "utf8"))) };
-      }
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    settings = { key: null, config: claudeInstancesFromSettings(null) };
-  }
-  return settings.config;
-}
-
-async function claudeRouting(thread, environment, localEnvironment) {
-  const localEnvNorm = normId(localEnvironment);
-  const reqEnvNorm = normId(environment);
-  const local = Boolean(localEnvNorm) && Boolean(reqEnvNorm) && reqEnvNorm === localEnvNorm;
-  const lookup = local && thread && thread.length <= 300 && normId(thread);
-  const provider = lookup ? await burn.lookupThreadProvider(thread) : null;
-  const { byId, known, anyEnabled, hasDirectEnabled, allHub } = claudeConfig();
-  const direct = known && provider?.driver === "claudeAgent" && byId[provider.instanceId]?.usesHub === false;
-  return {
-    claudeRoute: direct ? "direct" : "hub",
-    claudeRouteFor: lookup ? thread : null,
-    claudeRouteEnv: local ? localEnvironment : null,
-    claudeInstances: { known, anyEnabled, hasDirectEnabled, allHub },
-  };
 }
 
 // Loaded on the first /grouping request, and only when grouping.mjs sits beside this file.
@@ -924,15 +818,12 @@ export function handler(req, res) {
     const fresh = url.searchParams.get("fresh") === "1";
     const tools = currentTools();
     const thread = url.searchParams.get("thread");
-    const localEnvironment = localEnvironmentId();
-    const routing = claudeRouting(thread, url.searchParams.get("env"), localEnvironment);
-    return Promise.all([usageFor(fresh, tools), routing]).then(([u, claude]) => {
+    return usageFor(fresh, tools).then((u) => {
       const st = tools.handover ? handoverState() : null;
       send(res, 200, JSON.stringify({
         t3Build: t3Build(),
         now: Date.now(),
-        localEnvironmentId: localEnvironment,
-        ...claude,
+        localEnvironmentId: localEnvironmentId(),
         usage: u,
         tools,
         handover: { mode: typeof st?.mode === "string" ? st.mode : null, chain: thread ? chainView(st, thread) : null },

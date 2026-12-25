@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { HISTORY, historySample, isValidSeriesLab, parseSample, compactSamples, boundedSamples } from "../lib.mjs";
+import { HISTORY, historySample, parseSample, compactSamples, boundedSamples } from "../lib.mjs";
 import { createHistory } from "../history.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-hist-"));
@@ -23,19 +23,6 @@ test("samples: known labs and roles only, numbers checked, overage kept", () => 
   assert.equal(parseSample('{"ts":1,"s":"codex:long","used":5}').s, "codex:long");
   assert.equal(parseSample("{oops"), null);
   assert.equal(parseSample(`{"ts":1,"s":"codex:long","used":5,"x":"${"a".repeat(300)}"}`), null, "over-long line refused");
-});
-
-test("Hub history uses bounded account series and excludes the offline sentinel", () => {
-  const sample = historySample("claude-ultra-2", "scoped:fable", w(22, null), NOW);
-  assert.equal(sample.s, "claude-ultra-2:scoped:fable");
-  assert.equal(sample.resetsAt, null);
-  assert.deepEqual(parseSample(JSON.stringify(sample)), sample);
-  assert.equal(isValidSeriesLab(`claude-${"a".repeat(24)}`), true);
-  for (const lab of ["claude-hub", "claude--x", "claude-A", "claude-a/b", `claude-${"a".repeat(25)}`, { toString: null }]) {
-    assert.equal(isValidSeriesLab(lab), false);
-    assert.equal(historySample(lab, "long", w(20), NOW), null);
-    assert.equal(parseSample(JSON.stringify({ ...sample, s: typeof lab === "string" ? `${lab}:long` : lab })), null);
-  }
 });
 
 test("compaction keeps 15 days and the caps, newest first", () => {

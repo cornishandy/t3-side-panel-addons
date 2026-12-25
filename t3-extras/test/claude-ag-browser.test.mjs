@@ -28,9 +28,9 @@ function state(ag = [0, 0], { gemini = true } = {}) {
     labs.push(lab("agclaude", "Claude AG", "#b8664c", "antigravity-usage",
       [win("awk", "long", ag[0], unused ? null : NOW + 3 * DAY), win("a5h", "short", ag[1], unused ? null : NOW + 3 * HOUR)]));
   }
-  return { localEnvironmentId: "local-env", claudeRoute: "hub", claudeInstances: { known: true, anyEnabled: true },
+  return { localEnvironmentId: "local-env",
     tools: { labUsage: true, handover: false, antigravityUsage: true, grokUsage: false },
-    usage: { fetchedAt: NOW - MIN, antigravityFetchedAt: NOW - MIN, claudeHub: null, labs } };
+    usage: { fetchedAt: NOW - MIN, antigravityFetchedAt: NOW - MIN, labs } };
 }
 const page = (settings) => `<!doctype html><html lang="en"><meta charset="utf-8"><link rel="stylesheet" href="/extras.css"><style>
 *,::before,::after{box-sizing:border-box}

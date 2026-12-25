@@ -1255,15 +1255,14 @@ test("sidebar shelf fold plan (A''): rows vs time mode, zero-match header anchor
   assert.equal(C.shelfScopeChanged(["a1"], ["b1"], "settled"), true, "disjoint singleton list clears expandedAll");
 });
 
-test("claudeVerdictParts preserves hub pooled Fable warning with plan name and stale marker", () => {
+test("claudeVerdictParts formats tier name, today's share, stops and stale marker", () => {
   const parts = plain(C.claudeVerdictParts(
-    { tierName: "Direct", fablePaceNote: "Fable pace (hub: Ultra 2): running high", fablePaceClause: " · running high" },
+    { tierName: "T0 normal", today: { spent: 9.0, share: 9.8 }, stops: ["Fable 90%"] },
     true,
-    null,
   ));
-  const stale = plain(C.claudeVerdictParts({ tierName: "Direct", poolStale: true, stops: ["Fable 90%"] }, true, null));
-  assert.deepEqual(parts, ["Direct", "Ultra 2: running high"]);
-  assert.deepEqual(stale, ["Direct (stale)", "stops: Fable 90%"]);
+  const stale = plain(C.claudeVerdictParts({ tierName: "T1 watch", stops: ["Fable 90%"] }, false));
+  assert.deepEqual(parts, ["T0 normal", "today 9.0 of 9.8 points", "stops: Fable 90%"]);
+  assert.deepEqual(stale, ["T1 watch (stale)", "stops: Fable 90%"]);
 });
 
 test("sidebar dynamic auto-fit (Option A): settings, Working priority, natural fit, protected rows, stable expand anchor, and merged shelf counts", () => {
@@ -1596,4 +1595,20 @@ test("leave never treats text, attached files, quoted replies or unreadable draf
   }
   assert.equal(C.hasDraft("{broken", "env", "thread"), true);
   assert.equal(C.hasDraft("{}", "env", "thread"), true);
+});
+
+test("scoped Fable reading keeps its own reset when different from the Claude week reset", () => {
+  const weekReset = NOW + 2 * DAY;
+  const fableReset = NOW + 5 * DAY;
+  const lab = {
+    id: "claude", name: "Claude", shortName: "Claude", colour: "#d97757", source: "lab-usage",
+    hasMeter: true, fetchedAt: NOW, live: true,
+    windows: [{ id: "cwk", role: "long", usedPct: 40, resetsAt: weekReset, lengthSec: 604800, fetchedAt: NOW, live: true }],
+    verdict: { ok: true, scoped: [{ model: "Fable", usedPct: 91, resetsAt: fableReset }] },
+    verdictAt: NOW, verdictLive: true,
+    verdictWeek: { resetsAt: weekReset, lengthSec: 604800 },
+  };
+  const v = plain(C.labView(lab, NOW, {}));
+  assert.equal(v.fable.resetsAt, fableReset);
+  assert.equal(v.long.resetsAt, weekReset);
 });

@@ -460,52 +460,52 @@ test("a stalled thread provider lookup returns unknown at the 500 ms deadline", 
   assert.equal(await result, null);
 });
 
-test("the Claude hub driver uses the default transcript root and a changed home invalidates its cached hit", async () => {
+test("an alternate Claude driver instance uses the default transcript root and a changed home invalidates its cached hit", async () => {
   const m = mini([
-    { thread: "hub", provider: "claude_hub", driver: "claudeAgent", native: U(51) },
+    { thread: "alt", provider: "claude_alt", driver: "claudeAgent", native: U(51) },
     { thread: "direct", provider: "claudeAgent", driver: null, native: U(52) },
   ]);
   const settings = path.join(m.home, ".t3/userdata/settings.json");
   const writeSettings = (homePath, version) => {
-    fs.writeFileSync(settings, JSON.stringify({ providerInstances: { claude_hub: { driver: "claudeAgent", homePath } } }));
+    fs.writeFileSync(settings, JSON.stringify({ providerInstances: { claude_alt: { driver: "claudeAgent", homePath } } }));
     fs.utimesSync(settings, new Date(NOW + version), new Date(NOW + version));
   };
   writeSettings("~/.claude", 0);
-  fs.writeFileSync(m.claude(51), cheapLine(51, 2, "hub-charge"));
+  fs.writeFileSync(m.claude(51), cheapLine(51, 2, "alt-charge"));
   fs.writeFileSync(m.claude(52), cheapLine(52, 3, "direct-charge"));
-  const hubFile = fs.realpathSync(m.claude(51));
+  const altFile = fs.realpathSync(m.claude(51));
   const directFile = fs.realpathSync(m.claude(52));
   await m.b.tick();
-  assert.equal(m.b._files.get(hubFile)?.events[0]?.cost, 2);
+  assert.equal(m.b._files.get(altFile)?.events[0]?.cost, 2);
   assert.equal(m.b._files.get(directFile)?.events[0]?.cost, 3, "null driver falls back to provider");
 
   writeSettings(path.join(m.home, ".claude-custom"), 1000);
   await m.b.tick();
-  assert.equal(m.b._files.has(hubFile), false);
+  assert.equal(m.b._files.has(altFile), false);
   assert.equal(m.b._files.has(directFile), true);
 
   writeSettings(path.join(m.home, ".claude"), 2000);
   await m.b.tick();
-  assert.equal(m.b._files.get(hubFile)?.events[0]?.cost, 2);
+  assert.equal(m.b._files.get(altFile)?.events[0]?.cost, 2);
 });
 
-test("nested Claude hub home settings determine whether the default root is used", async () => {
-  const m = mini([{ thread: "hub", provider: "claude_hub", driver: "claudeAgent", native: U(51) }]);
+test("nested Claude instance home settings determine whether the default root is used", async () => {
+  const m = mini([{ thread: "alt", provider: "claude_alt", driver: "claudeAgent", native: U(51) }]);
   const settings = path.join(m.home, ".t3/userdata/settings.json");
-  fs.writeFileSync(m.claude(51), cheapLine(51, 2, "hub-charge"));
-  const hubFile = fs.realpathSync(m.claude(51));
+  fs.writeFileSync(m.claude(51), cheapLine(51, 2, "alt-charge"));
+  const altFile = fs.realpathSync(m.claude(51));
   const cases = [
     { homePath: "~/.claude-custom", config: { homePath: "" }, expectedCost: 2 },
     { homePath: "~/.claude", config: { homePath: "~/.claude-custom" }, expectedCost: undefined },
     { homePath: "~/.claude", config: { homePath: null }, expectedCost: 2 },
   ];
   for (const [index, { homePath, config, expectedCost }] of cases.entries()) {
-    const claude_hub = { driver: "claudeAgent", homePath, config };
-    fs.writeFileSync(settings, JSON.stringify({ providerInstances: { claude_hub } }));
+    const claude_alt = { driver: "claudeAgent", homePath, config };
+    fs.writeFileSync(settings, JSON.stringify({ providerInstances: { claude_alt } }));
     const mtime = new Date(NOW + index * 1_000);
     fs.utimesSync(settings, mtime, mtime);
     await m.b.tick();
-    assert.equal(m.b._files.get(hubFile)?.events[0]?.cost, expectedCost);
+    assert.equal(m.b._files.get(altFile)?.events[0]?.cost, expectedCost);
   }
 });
 
