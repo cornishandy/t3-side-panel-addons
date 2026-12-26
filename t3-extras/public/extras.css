@@ -977,7 +977,7 @@ html[data-t3x-tight][data-t3x-settled-done] li[data-sidebar-section="settled"] [
 html[data-t3x-compact] li[data-thread-item] { padding-block: 2px; contain-intrinsic-size: auto 40px; }
 html[data-t3x-title-lines="3"] { --t3x-title-lines: 3; } /* "Lines at most: 3" (one-row titles off) */
 html[data-t3x-title-lines="unlimited"] { --t3x-title-lines: none; } /* Wrap the full title, without a line clamp. */
-html[data-t3x-compact] li[data-thread-item] + li[data-thread-item]:not(:has(> [data-testid="sidebar-row-outline"])) {
+html[data-t3x-compact] li[data-thread-item]:where(:not(:has(> [data-testid="sidebar-row-outline"]))) + li[data-thread-item]:where(:not(:has(> [data-testid="sidebar-row-outline"]))) {
   --t3x-thread-rule: color-mix(in oklab, var(--sidebar-foreground, currentColor) 22%, transparent);
   background: linear-gradient(var(--t3x-thread-rule), var(--t3x-thread-rule)) no-repeat;
   background-size: 25% 1px;
@@ -1250,8 +1250,10 @@ html.dark {
   --t3x-rg-line: 58%;
 }
 
-ul[data-t3x-rg-list] { display: flex; flex-direction: column; }
+ul[data-t3x-rg-list] { display: flex; flex-direction: column; reading-flow: flex-visual; }
 ul[data-t3x-rg-list] > li:is([data-testid="sidebar-working-header"], [data-testid="sidebar-snoozed-header"], [data-testid="sidebar-settled-header"]) { margin-top: 0 !important; }
+html[data-t3x-sort-groups][data-t3x-range-selecting] ul[data-t3x-group-reordered] > li { order: 0 !important; }
+html[data-t3x-sort-groups][data-t3x-range-selecting] ul[data-t3x-group-reordered] > li:is(.t3x-rg-hdr, .t3x-fit-more, .t3x-shelf-more, .t3x-older) { display: none !important; }
 html[data-t3x-result-groups]:not([data-t3x-selecting]) li[data-t3x-rg-collapsed] { display: none; }
 html[data-t3x-compact] ul[data-t3x-rg-list] > li[data-thread-item][data-t3x-rg-first] { background-image: none; }
 html[data-t3x-compact]:not([data-t3x-gaps]) ul[data-t3x-rg-list] > li[data-thread-item][data-t3x-rg-mid] {
@@ -1260,6 +1262,7 @@ html[data-t3x-compact]:not([data-t3x-gaps]) ul[data-t3x-rg-list] > li[data-threa
   background-size: 25% 1px;
   background-position: var(--sidebar-row-content-inset, .5rem) 0;
 }
+html[data-t3x-sort-groups][data-t3x-range-selecting] ul[data-t3x-group-reordered] > li[data-thread-item] { background-image: none !important; }
 
 .t3x-rg-hdr {
   list-style: none;
@@ -1441,7 +1444,7 @@ html[data-t3x-settled-done] .t3x-so-dot[data-sec-dot="settled"] { background: va
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .t3x-older-chev, .t3x-shelf-more-chev, .t3x-fit-chev, .t3x-rg-btn, .t3x-rg-chev { transition: none; }
+  .t3x-older-chev, .t3x-shelf-more-chev, .t3x-fit-chev, .t3x-rg-btn, .t3x-rg-chev, [data-t3x="group-age"] { transition: none; }
 }
 
 /* Closed native thread groups. The existing toggle and its menu keep the top
@@ -1462,14 +1465,47 @@ li:has(> [data-t3x="group-preview"]) > .absolute:has([data-sidebar-action-for]) 
 }
 /* Keep the separate pull-request count and the native touch/hover action. */
 button:has(> [data-t3x="group-total"]) > :is(.tabular-nums.min-w-3, .cnt) { display: none; }
+button[data-sidebar-row^="group:"] > :is(.tabular-nums.min-w-3, .cnt, [data-t3x="group-total"]) {
+  order: 4;
+}
 [data-t3x="group-total"] {
   font-size: .8125rem;
   font-weight: 450;
   font-variant-numeric: tabular-nums;
   opacity: .86;
 }
+[data-t3x="group-age"] {
+  flex: none;
+  order: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  font-size: .75rem;
+  font-weight: 400;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--sidebar-muted-foreground, var(--muted-foreground, currentColor));
+  white-space: nowrap;
+  transition: opacity .12s ease-out;
+}
+[data-t3x="group-age"][data-t3x-group-age-kind="wake"] {
+  color: var(--info-foreground, #60a5fa);
+}
+[data-t3x="group-age"] > svg {
+  width: .75rem;
+  height: .75rem;
+  flex: none;
+}
+[data-t3x-needs-hdr]:is([data-sidebar-row^="group:"]) > [data-t3x="group-age"],
+[data-t3x-work-fail-hdr]:is([data-sidebar-row^="group:"]) > [data-t3x="group-age"] {
+  order: 3;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-t3x="group-age"] { transition: none; }
+}
 @media (hover: hover) {
   li:has(> button:hover, [data-sidebar-action-for]:is(:hover,:focus-visible,[aria-expanded="true"])) [data-t3x="group-total"] { opacity: 0; }
+  li:has(> button[data-sidebar-row^="group:"]:hover, [data-sidebar-action-for]:is(:hover,:focus-visible,[aria-expanded="true"])) [data-t3x="group-age"] { opacity: 0; pointer-events: none; }
   li:has(> [data-t3x="group-preview"]:hover) > .absolute:has([data-sidebar-action-for]):not(:focus-within) { opacity: 0; pointer-events: none; }
 }
 [data-t3x="group-preview"] {
@@ -1593,7 +1629,7 @@ button:has(> [data-t3x="group-total"]) > :is(.tabular-nums.min-w-3, .cnt) { disp
  * it gets a small gap. Row heights and T3's nodes are unchanged; only a top margin. */
 
 html[data-t3x-gaps] li[data-thread-item] + li[data-thread-item] { background: none; }
-html[data-t3x-gaps] li[data-thread-item][data-t3x-gap] { margin-top: .625rem; }
+html[data-t3x-gaps] li[data-t3x-gap] { margin-top: .625rem; }
 
 /* ---------- long titles in drafts and search results ----------
  * T3 wraps the titles in its own rows (Settings → Appearance → Sidebar thread rows) but cuts these to one line. */
