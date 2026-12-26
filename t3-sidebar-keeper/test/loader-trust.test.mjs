@@ -67,7 +67,11 @@ async function runLoader(files) {
   try {
     vm.runInContext(inner, context);
     await Promise.all(pending);
-    await new Promise((r) => setTimeout(r, 80));
+    const deadline = Date.now() + 1000;
+    while (head.length < 2 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    if (head.length < 2) await new Promise((r) => setTimeout(r, 40));
     const script = head.find((n) => n.id === "t3x-js");
     if (script && script.textContent === FIXTURE) vm.runInContext(script.textContent, context);
     return { port, head, executed: context.fixturePayloadExecuted === true };

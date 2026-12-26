@@ -21,9 +21,12 @@ set -euo pipefail
 SRC="$(cd "$(dirname "$0")" && pwd)"
 LABEL="com.cornishandy.t3-sidebar-keeper"
 DOMAIN="gui/$(id -u)"
-EXTRAS_SRC="$(cd "$SRC/../t3-extras" && pwd)"
 FAIL_AT="${T3_KEEPER_INSTALL_FAIL_AT:-}"
 REAL_HOME="$HOME"
+
+node_version_ok() {
+  "$1" -e 'const [ma, mi] = process.versions.node.split(".").map(Number); process.exit((ma === 22 && mi >= 16) || ma >= 24 ? 0 : 1)'
+}
 
 if [[ -n "${T3_KEEPER_INSTALL_ROOT:-}" ]]; then
   ROOT="$T3_KEEPER_INSTALL_ROOT"
@@ -45,7 +48,7 @@ discover_node() {
   fi
   c="$(head -n 1 "$HOME_DIR/node-path" 2>/dev/null || true)"
   if [[ -n "$c" ]]; then
-    if [[ "$c" == /* && -x "$c" ]] && "$c" "$EXTRAS_SRC/node-probe.mjs" >/dev/null 2>&1; then
+    if [[ "$c" == /* && -x "$c" ]] && node_version_ok "$c" >/dev/null 2>&1; then
       echo "Keeping the Node binary this install already uses: $c (set T3X_NODE to change it)" >&2
       printf '%s\n' "$c"
       return
@@ -104,8 +107,8 @@ if [[ "$NODE" != /* || ! -x "$NODE" ]]; then
   echo "node must be an absolute executable path: $NODE" >&2
   exit 1
 fi
-if ! "$NODE" "$EXTRAS_SRC/node-probe.mjs"; then
-  echo "need Node 22.16+ or 24+ that can open sqlite, at $NODE" >&2
+if ! node_version_ok "$NODE"; then
+  echo "need Node 22.16+ or 24+ at $NODE" >&2
   exit 1
 fi
 warn_version_manager "$NODE"
@@ -180,6 +183,9 @@ stage_tree() {
   mkdir -p "$STAGE/vendor/acorn"
   install -m 700 "$SRC/keeper.mjs" "$STAGE/keeper.mjs"
   install -m 600 "$SRC/vendor/acorn/acorn.mjs" "$SRC/vendor/acorn/LICENSE" "$SRC/vendor/acorn/VERSION.txt" "$STAGE/vendor/acorn/"
+  write0600 "$STAGE/node-path" <<EOF
+$NODE
+EOF
   write_plist "$STAGE/agent.plist"
 }
 
@@ -198,12 +204,6 @@ if [[ "${1:-}" == "--rollback" ]]; then
   echo "Restored the retained code; saved settings were kept."
   exit 0
 fi
-
-mkdir -p "$HOME_DIR"
-chmod 700 "$HOME_DIR"
-write0600 "$HOME_DIR/node-path" <<EOF
-$NODE
-EOF
 
 stage_tree
 if [[ "$FAIL_AT" == "stage" ]]; then die "injected failure at stage"; fi

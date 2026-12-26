@@ -1,5 +1,11 @@
 .DS_Store
 node_modules/
 task-output/
-* 2.*
+* [0-9].*
 *.log
+*.tmp
+.install-next-*
+signing-key.pem
+loader-key.json
+*.sqlite*
+.env*

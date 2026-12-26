@@ -1,0 +1,14 @@
+{
+  "name": "t3-side-panel-addons",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Personal macOS sidebar add-ons service and app.asar keeper for T3 Code (Nightly)",
+  "scripts": {
+    "test:keeper": "cd t3-sidebar-keeper && node --test test/*.test.mjs",
+    "test:unit": "cd t3-extras && node -e 'const fs=require(\"node:fs\"),path=require(\"node:path\"),{spawnSync}=require(\"node:child_process\");const all=fs.readdirSync(\"test\").filter(f=>f.endsWith(\".test.mjs\")).filter(f=>f===\"install.test.mjs\"||(!/-browser\\.test\\.mjs$/.test(f)&&!/chrome-headless-shell|cdp-browser|remote-debugging/.test(fs.readFileSync(path.join(\"test\",f),\"utf8\"))));const fast=all.filter(f=>f!==\"needs.test.mjs\").map(f=>path.join(\"test\",f));let r=spawnSync(process.execPath,[\"--test\",...fast],{stdio:\"inherit\"});if(r.status)process.exit(r.status);if(all.includes(\"needs.test.mjs\")){r=spawnSync(process.execPath,[\"--test\",\"test/needs.test.mjs\"],{stdio:\"inherit\"});process.exit(r.status??1);}process.exit(0);'",
+    "test:browser": "cd t3-extras && node -e 'const fs=require(\"node:fs\"),path=require(\"node:path\"),{spawnSync}=require(\"node:child_process\");const files=fs.readdirSync(\"test\").filter(f=>f.endsWith(\".test.mjs\")).filter(f=>f!==\"install.test.mjs\"&&(/-browser\\.test\\.mjs$/.test(f)||/chrome-headless-shell|cdp-browser|remote-debugging/.test(fs.readFileSync(path.join(\"test\",f),\"utf8\"))));const r=spawnSync(process.execPath,[\"--test\",\"--test-concurrency=4\",...files.map(f=>path.join(\"test\",f))],{stdio:\"inherit\"});process.exit(r.status??1);'",
+    "test": "npm run test:keeper && npm run test:unit && npm run test:browser",
+    "check:syntax": "node -e 'const fs=require(\"node:fs\"),path=require(\"node:path\"),{execFileSync}=require(\"node:child_process\");const js=[...fs.readdirSync(\"t3-extras\").filter(f=>f.endsWith(\".mjs\")).map(f=>path.join(\"t3-extras\",f)),...fs.readdirSync(\"t3-extras/tools\").filter(f=>f.endsWith(\".mjs\")).map(f=>path.join(\"t3-extras/tools\",f)),\"t3-extras/public/extras.js\",...fs.readdirSync(\"t3-sidebar-keeper\").filter(f=>f.endsWith(\".mjs\")).map(f=>path.join(\"t3-sidebar-keeper\",f))];for(const f of js)execFileSync(process.execPath,[\"--check\",f],{stdio:\"inherit\"});for(const sh of [\"t3-extras/install.sh\",\"t3-sidebar-keeper/install.sh\"])execFileSync(\"/bin/bash\",[\"-n\",sh],{stdio:\"inherit\"});console.log(`syntax ok (${js.length} js, 2 sh)`);'",
+    "check:privacy": "gitleaks detect --no-git"
+  }
+}

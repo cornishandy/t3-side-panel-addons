@@ -16,8 +16,25 @@ export function lock(file) {
 export const unlock = fd => { if (fd) fs.closeSync(fd); };
 export function writeDurable(file, value) {
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flush: true });
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flush: true });
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+    throw error;
+  }
+}
+function copyAtomic(src, dest) {
+  const tmp = `${dest}.${process.pid}.tmp`;
+  try {
+    fs.copyFileSync(src, tmp);
+    const fd = fs.openSync(tmp, 'r+');
+    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.renameSync(tmp, dest);
+  } catch (error) {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+    throw error;
+  }
 }
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(import.meta.filename)) main();
 
@@ -26,7 +43,7 @@ function main() {
   const rollingBack = mode === 'rollback';
   const label = 'com.cornishandy.t3-sidebar-keeper';
   const testing = Boolean(process.env.T3_KEEPER_INSTALL_ROOT);
-  const items = ['keeper.mjs', 'vendor'];
+  const items = ['keeper.mjs', 'vendor', 'node-path'];
   const retired = ['reminders.mjs', 'proc-birth', 'T3 Restart Reminders.app']; // installed by keepers up to version 25
   const KEEP_ROLLBACKS = 2;
   const marker = path.join(home, 'install-in-progress.json');
@@ -66,13 +83,21 @@ function main() {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     for (const item of [...items, ...retired]) if (fs.existsSync(path.join(home, item))) fs.cpSync(path.join(home, item), path.join(dir, item), { recursive: true, preserveTimestamps: true });
     if (fs.existsSync(plist)) fs.copyFileSync(plist, path.join(dir, 'old.plist'));
+    writeDurable(path.join(dir, 'snapshot.json'), { schema: 2, hadNodePath: fs.existsSync(path.join(home, 'node-path')) });
   }
   function restore(dir) {
+    const preK3 = !fs.existsSync(path.join(dir, 'snapshot.json'));
     for (const item of [...items, ...retired]) {
+      const hasBackup = fs.existsSync(path.join(dir, item));
+      // Pre-K3 rollback snapshots did not capture node-path; keep the installed node-path instead of deleting it.
+      if (item === 'node-path' && !hasBackup && preK3) continue;
       fs.rmSync(path.join(home, item), { recursive: true, force: true });
-      if (fs.existsSync(path.join(dir, item))) fs.cpSync(path.join(dir, item), path.join(home, item), { recursive: true });
+      if (hasBackup) {
+        fs.cpSync(path.join(dir, item), path.join(home, item), { recursive: true });
+        if (item === 'node-path') fs.chmodSync(path.join(home, item), 0o600);
+      }
     }
-    if (fs.existsSync(path.join(dir, 'old.plist'))) fs.copyFileSync(path.join(dir, 'old.plist'), plist);
+    if (fs.existsSync(path.join(dir, 'old.plist'))) copyAtomic(path.join(dir, 'old.plist'), plist);
     else fs.rmSync(plist, { force: true });
   }
   // launchd opens keeper.log itself (stdout/stderr), so make it a regular 0600 file first.
@@ -126,12 +151,21 @@ function main() {
     writeDurable(marker, { phase: 'replacing', backup, pid: process.pid });
     touched = true;
     const replaced = rollingBack ? [...items, ...retired] : items; // an older copy may still need its own files
+    const preK3Rollback = rollingBack && !fs.existsSync(path.join(stage, 'snapshot.json'));
     for (const [index, item] of replaced.entries()) {
       const next = path.join(home, `.install-next-${index}`);
       fs.rmSync(next, { recursive: true, force: true });
       const present = fs.existsSync(path.join(stage, item));
       if (!present && !rollingBack) throw new Error(`Missing staged code: ${item}`);
-      if (present) fs.cpSync(path.join(stage, item), next, { recursive: true });
+      // Rolling back to a pre-K3 snapshot without node-path preserves the current node-path.
+      if (preK3Rollback && item === 'node-path' && !present) {
+        hit(`replace-${index + 1}`);
+        continue;
+      }
+      if (present) {
+        fs.cpSync(path.join(stage, item), next, { recursive: true });
+        if (item === 'node-path') fs.chmodSync(next, 0o600);
+      }
       // Every failure from here is caught, not only explicit test injections.
       fs.rmSync(path.join(home, item), { recursive: true, force: true });
       if (present) fs.renameSync(next, path.join(home, item));
@@ -139,7 +173,7 @@ function main() {
     }
     if (!rollingBack) for (const item of retired) fs.rmSync(path.join(home, item), { recursive: true, force: true });
     hit('replace');
-    if (fs.existsSync(path.join(stage, 'agent.plist'))) fs.copyFileSync(path.join(stage, 'agent.plist'), plist);
+    if (fs.existsSync(path.join(stage, 'agent.plist'))) copyAtomic(path.join(stage, 'agent.plist'), plist);
     else if (rollingBack) fs.rmSync(plist, { force: true });
     else throw new Error('Missing staged LaunchAgent');
     hit('plist');

@@ -14,8 +14,9 @@ What they can read or fake:
 - Thread IDs, including the current thread. The page polls `/state?thread=` about once a minute while T3 is visible (`POLL_MS` is 60 seconds), whether or not a switch is on.
 - Burn tiers from `/burn`.
 - Handover chain data, including the handoff file path, when `~/.claude/bin/handover` exists and its state file is present.
-- Thread titles and project labels from `/grouping` (`title`, `projectId`, `projectLabel`). The page uses that route for sidebar gap times. The installer does not copy `grouping.js` into T3, but the route still answers.
+- Thread gap/age timestamps from `/grouping` (a lightweight compatibility shim served from `thread-times`, returning timestamps only — the dead `grouping*.mjs` modules and their title/project payload have been retired).
 - Which threads need you, are being read or are held, from `/needs` and `/settle`, and the times of their last messages from `/thread-times`.
+- `/read-hold` can record a read-hold or trigger a manual Done check for a thread ID (see "What it writes" below).
 
 A fake listener can send fake numbers, tiers and chain labels. It cannot put code into T3. The loader checks a signature first and inserts nothing when the check fails. The one exception is replay: a fake listener can serve an older pair of `extras.js` and `extras.css` that this install really signed. That older pair is still the author's code, not an attacker's.
 
@@ -31,17 +32,21 @@ The keeper's loader embeds that public key and verifies the same JSON with `cryp
 
 If `loader-key.json` is missing but the private key is valid, the next install derives the public key. If the two files do not match, or the private key is a symlink, or it is not mode 0600 and owned by you, the installer refuses and does not write a new key. If the public key or the token is missing at patch time, the keeper takes its loader out, and status says to install t3-extras first.
 
-The signature is over `extras.js` and `extras.css` alone. If you later put `grouping.js` or `grouping.css` beside them, the service appends those bytes and the signature no longer matches, so the loader inserts nothing.
+The signature is over `extras.js` and `extras.css` alone. `install.sh` writes and fsyncs each signed triple into an immutable `public/releases/<ver>-<rand>/` folder and flips `public/active.json` with one atomic rename, so an interrupted install cannot serve a mismatched signature.
 
-## What the service reads
+## What the service reads and runs
 
 On this Mac, read only:
 
-- T3's state database `~/.t3/userdata/statev2.sqlite` and the environment id `~/.t3/userdata/environment-id`.
+- T3's state database `~/.t3/userdata/statev2.sqlite` (via `sql-worker-host.mjs` and its per-feature read-only SQLite workers) and the environment id `~/.t3/userdata/environment-id`.
 - T3's usage rates, settings and scan cache: `~/.t3/userdata/usage-model-rates.json`, `settings.json` and `usage-scan-cache-v5.json`. The scan cache is read, not deleted.
 - Transcripts for burn tells: `~/.claude/projects`, `~/.codex/sessions`, `~/.codex-t3-api/sessions` (the author-only Codex API tree) and `~/.grok/sessions`. A whole record is read into memory. Only usage fields are kept. Nothing from those files is sent off the Mac by this service.
-- Optional tools, only when the file is executable: `~/.claude/bin/lab-usage` (`T3X_LAB_USAGE`), `~/.claude/bin/antigravity-usage` (`T3X_ANTIGRAVITY_USAGE`), `~/.claude/bin/grok-usage` (`T3X_GROK_USAGE`), and `~/.claude/bin/handover` (`T3X_HANDOVER_BIN`). Handover state is `~/.local/share/handover/state.json`. A missing tool is not spawned and is not reported as a failure.
+- Optional read-only tools, only when the file is executable: `~/.claude/bin/lab-usage` (`T3X_LAB_USAGE`), `~/.claude/bin/antigravity-usage` (`T3X_ANTIGRAVITY_USAGE`), `~/.claude/bin/grok-usage` (`T3X_GROK_USAGE`), and `~/.claude/bin/handover` (`T3X_HANDOVER_BIN`). Handover state is `~/.local/share/handover/state.json`. A missing tool is not spawned and is not reported as a failure.
 - Inside T3's window, T3's own saved quota readings (IndexedDB `t3code:connection-runtime`), read only, and only if that database already exists.
+
+Active local action (not read-only):
+
+- When `/read-hold` records a Done or Leave transition and `~/Library/Caches/settle-sweep/venv/bin/python` + `~/Library/Caches/settle-sweep/sweep.py` exist, the service runs `sweep.py --event --check-done` (for manual Done) or `--apply` (on Leave), which updates T3 thread settlement state. If those files are absent, nothing is spawned.
 
 A missing transcript directory is no data, not an error.
 
@@ -51,7 +56,7 @@ Under `~/.local/share/t3-extras` (mode 0700): `usage-history.jsonl`, `diag.log`,
 
 `diag.log`, `usage-history.jsonl` and `keeper.log`, including rotation and compaction, are opened with `O_NOFOLLOW` and set to mode 0600 through the opened file. A symlink is not followed. launchd itself opens `server.log` and `keeper.log` for each job's output; before starting the job, its installer replaces a symlink there with a regular file and sets it to 0600. Parent directories are the protection for the other files; this note does not claim every file in those directories is mode 0600.
 
-Inside T3, the add-ons store `t3x:settings:v1`, `t3x:diag` and `t3x:reported-version` in localStorage, and samples in IndexedDB `t3x-usage-history` (never T3's database). The client removes `t3x:dev-until` only. Uninstall does not delete those.
+Inside T3, the add-ons store `t3x:settings:v1`, `t3x:diag`, `t3x:reported-version` and `t3x:working-fallback-open:v1` in localStorage, and samples in IndexedDB `t3x-usage-history` (never T3's database). The client removes `t3x:dev-until` only. Uninstall does not delete those.
 
 ## Network
 
@@ -63,7 +68,7 @@ The keeper edits `app.asar` in place. That invalidates the app's code signature.
 
 The loader and the other keeper edits run inside T3's renderer and main process, with the privileges that process already has. They are not a sandbox escape, and they are not a reduction of T3's privileges either.
 
-App Management, granted to the Node binary the installer prints, lets that binary change other apps. Any script you run with that same binary can too. A version manager can replace the file at that path; the installers warn and still use the path they found, without resolving it.
+App Management, granted only to the Node binary `t3-sidebar-keeper/install.sh` prints (`t3-extras` does not need App Management), lets that binary change other apps. Any script you run with that same binary can too. A version manager can replace the file at that path; the installers warn and still use the path they found, without resolving it.
 
 Apple silicon only.
 
@@ -85,4 +90,4 @@ Report a vulnerability privately, through GitHub private vulnerability reporting
 
 Git history is kept as it is. A gitleaks scan of this directory and of the git history found no credentials. If a real credential were in the history, deleting the line would not be enough. It would have to be revoked.
 
-Keeper tests that read `/Applications/T3 Code (Nightly).app` or `~/.local/share/t3-sidebar-keeper/backups` are local-only. They clone with `cp -c` and do not write those files.
+Keeper tests use a synthetic `app.asar` for unit tests plus 4 local-only smoke checks that clone `/Applications/T3 Code (Nightly).app` (and read `~/.local/share/t3-sidebar-keeper/backups` when present) via `COPYFILE_FICLONE`, never writing to those files.

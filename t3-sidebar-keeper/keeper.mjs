@@ -1,4 +1,4 @@
-#!/opt/homebrew/bin/node
+#!/usr/bin/env node
 /**
  * T3 sidebar keeper: puts two small changes back into T3 Code (Nightly) after every update,
  * without depending on the build's minified names.
@@ -51,21 +51,31 @@ const ASAR = process.env.T3_ASAR_PATH || path.join(APP, "Contents/Resources/app.
 const HOME = process.env.T3_KEEPER_HOME || path.join(os.homedir(), ".local/share/t3-sidebar-keeper");
 const IS_ENTRY = Boolean(process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)));
 // Take the code lease before importing replaceable siblings. The installer
-// leaves this permanent inode in place, marks maintenance, then takes the
-// same lock. A manually started keeper cannot import mixed code during it.
+// marks maintenance and takes the same lock before replacing files, so a
+// concurrent keeper cannot import mixed code during an update.
 let entryLease = null;
 if (IS_ENTRY) {
+  const arg = process.argv[2] ?? "--status";
+  const isAuto = arg === "--auto";
   const marker = path.join(HOME, "install-in-progress.json");
-  const busy = () => {
+  const busy = (message = "The keeper is being updated. Try again.") => {
     if (entryLease !== null) fs.closeSync(entryLease);
-    process.stdout.write(`${JSON.stringify({ ok: false, error: "busy", message: "The keeper is being updated. Try again." })}\n`);
+    process.stdout.write(`${JSON.stringify({ ok: false, error: "busy", message })}\n`);
     process.exit(75);
   };
   if (fs.existsSync(marker)) busy();
   fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
   entryLease = fs.openSync(path.join(HOME, "code.flock"), "a+", 0o600);
-  const locked = spawnSync("/usr/bin/lockf", ["-s", "-t", "0", "3"], { stdio: ["ignore", "pipe", "pipe", entryLease], timeout: 5000 });
-  if (locked.status === 75) busy();
+  const waitSec = isAuto ? "0" : "2";
+  const locked = spawnSync("/usr/bin/lockf", ["-s", "-t", waitSec, "3"], { stdio: ["ignore", "pipe", "pipe", entryLease], timeout: 5000 });
+  if (locked.status === 75) {
+    if (fs.existsSync(marker)) busy();
+    if (isAuto) {
+      fs.closeSync(entryLease);
+      process.exit(0);
+    }
+    busy("Another keeper run is active. Try again.");
+  }
   if (locked.status !== 0) {
     fs.closeSync(entryLease);
     throw new Error(`code lease failed (${locked.error?.code ?? locked.status})`);
@@ -76,7 +86,6 @@ const acorn = await import("./vendor/acorn/acorn.mjs");
 const STATE = path.join(HOME, "state.json");
 const DISABLED = path.join(HOME, "disabled.json");
 const BACKUPS = path.join(HOME, "backups");
-const LOCK = path.join(HOME, "keeper.lock");
 const USER_DATA = process.env.T3_USER_DATA_DIR || path.join(os.homedir(), "Library/Application Support/t3code-v2");
 const FRAMEWORK = path.join(APP, "Contents/Frameworks/Electron Framework.framework/Electron Framework");
 const KEEP_BACKUPS = 3;
@@ -231,15 +240,20 @@ function notify(message) {
 function writeFileDurable(file, data) {
   const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
   const tmp = `${file}.${process.pid}.tmp`;
-  const fd = fs.openSync(tmp, "w", 0o600);
   try {
-    writeAt(fd, buf, 0);
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
+    const fd = fs.openSync(tmp, "w", 0o600);
+    try {
+      writeAt(fd, buf, 0);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (!fs.readFileSync(tmp).equals(buf)) throw new Error(`${path.basename(file)} was not written completely`);
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+    throw error;
   }
-  if (!fs.readFileSync(tmp).equals(buf)) throw new Error(`${path.basename(file)} was not written completely`);
-  fs.renameSync(tmp, file);
 }
 
 function loadState() {
@@ -253,43 +267,6 @@ function loadState() {
 function saveState(state) {
   fs.mkdirSync(HOME, { recursive: true });
   writeFileDurable(STATE, JSON.stringify({ ...state, updatedAt: new Date().toISOString() }, null, 2));
-}
-
-function processStart(pid) {
-  try {
-    return execFileSync("/bin/ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8" }).trim();
-  } catch {
-    return null;
-  }
-}
-
-function withLock(fn) {
-  fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
-  const me = `${process.pid} ${processStart(process.pid)}`;
-  try {
-    fs.writeFileSync(LOCK, me, { flag: "wx" });
-  } catch {
-    const held = fs.readFileSync(LOCK, "utf8");
-    const [pid, ...start] = held.split(" ");
-    if (Number(pid) && processStart(Number(pid)) === start.join(" ")) {
-      log(`another keeper run (pid ${pid}) holds the lock; skipping`);
-      return 0;
-    }
-    // Stale (its owner is gone): remove it and take it with an exclusive create, so two runs can't both win.
-    fs.rmSync(LOCK, { force: true });
-    try {
-      fs.writeFileSync(LOCK, me, { flag: "wx" });
-    } catch {
-      log("another keeper run took over the stale lock; skipping");
-      return 0;
-    }
-  }
-  try {
-    removeStaleTemps();
-    return fn();
-  } finally {
-    if (fs.existsSync(LOCK) && fs.readFileSync(LOCK, "utf8") === me) fs.rmSync(LOCK, { force: true });
-  }
 }
 
 // ---------- app.asar ----------
@@ -469,8 +446,8 @@ function liveUpdate(fd, layout, items, hooks = {}) {
 function commitInPlace({ checked, version, layout, items, guard = () => true }) {
   const fuse = integrityFuse();
   if (fuse !== "off") throw new Error(`Electron asar integrity check is ${fuse}; patching would stop T3 starting`);
-  const free = fs.statfsSync(path.dirname(ASAR));
-  if (free.bavail * free.bsize < MIN_FREE_BYTES) throw new Error("less than 1 GB free disk space");
+  const statfs = fs.statfsSync(path.dirname(ASAR));
+  if (statfs.bavail * statfs.bsize < MIN_FREE_BYTES) throw new Error("less than 1 GB free on the app volume; refusing to patch");
   const fd = fs.openSync(ASAR, "r+");
   const written = [];
   try {
@@ -541,6 +518,9 @@ function commit({ checked, version, layout, items, guard = () => true, hooks = {
   const tmp = path.join(dir, `${TMP_PREFIX}${process.pid}`);
   let live = "skipped";
   let produced = null;
+  let placingSet = false;
+  let renamed = false;
+  const prevPlacing = loadState().placing ?? null;
   const oldFd = fs.openSync(ASAR, "r+");
   try {
     if (!sameFile(identityOfFd(oldFd), checked)) throw new Error("app.asar was replaced; will retry");
@@ -560,6 +540,7 @@ function commit({ checked, version, layout, items, guard = () => true, hooks = {
       fs.closeSync(tfd);
     }
     saveState({ ...loadState(), placing: { build: version, identity: produced } }); // first, so a crash after the switch can't lose which file is the keeper's own
+    placingSet = true;
     hooks.beforeRename?.();
     // Slow checks first (subprocesses), then the identity stat as the very last step before the switch.
     if (bundleVersion() !== version) throw new Error("T3 was updated meanwhile; will retry");
@@ -567,9 +548,18 @@ function commit({ checked, version, layout, items, guard = () => true, hooks = {
     hooks.afterGuard?.();
     if (!sameFile(asarIdentity(), checked)) throw new Error("app.asar was replaced; will retry");
     fs.renameSync(tmp, ASAR);
+    renamed = true;
     fsyncDir(dir);
     live = liveUpdate(oldFd, oldLayout, items, hooks);
   } finally {
+    if (placingSet && !renamed && produced) {
+      try {
+        const cur = loadState();
+        if (cur.placing && sameFile(cur.placing.identity, produced)) {
+          saveState({ ...cur, placing: prevPlacing });
+        }
+      } catch {}
+    }
     fs.closeSync(oldFd);
     fs.rmSync(tmp, { force: true });
   }
@@ -590,30 +580,65 @@ function bundleVersion() {
   return version;
 }
 
+let cachedFuse = null;
 /** Electron fuse wire v1: index 4 is EnableEmbeddedAsarIntegrityValidation. Patching with it on would stop T3 starting. */
 function integrityFuse() {
+  const st = fs.statSync(FRAMEWORK);
+  const key = `${st.ino}:${st.size}:${st.mtimeMs}`;
+  if (cachedFuse?.key === key) return cachedFuse.value;
   const buf = fs.readFileSync(FRAMEWORK);
   const at = buf.indexOf("dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX");
-  if (at < 0 || buf[at + 32] !== 1 || buf[at + 33] < 5) return "unknown";
-  return String.fromCharCode(buf[at + 34 + 4]) === "0" ? "off" : "on";
+  const value = at < 0 || buf[at + 32] !== 1 || buf[at + 33] < 5
+    ? "unknown"
+    : String.fromCharCode(buf[at + 34 + 4]) === "0" ? "off" : "on";
+  cachedFuse = { key, value };
+  return value;
 }
 
-function psField(pid, field) {
-  return execFileSync("/bin/ps", ["-p", String(pid), "-o", `${field}=`], { encoding: "utf8" }).trim();
+// T3's desktop process is the bare executable (helpers and servers have arguments). It serves the
+// windows' t3code://app files, so only its open copy decides what Shift-Cmd-R shows; T3's
+// helpers, servers and bridges also open app.asar, often a newer copy than the desktop's.
+const DESKTOP_EXE = `${APP}/Contents/MacOS/${path.basename(APP, ".app")}`;
+const APP_MACOS_PREFIX = `${APP}/Contents/MacOS/`;
+
+function t3Pids(desktopOnly = false) {
+  let out;
+  try {
+    out = execFileSync("/bin/ps", ["-axww", "-o", "pid=,args="], { encoding: "utf8" });
+  } catch {
+    return [];
+  }
+  const pids = [];
+  for (const line of out.split("\n")) {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    const args = m[2].trim();
+    if (!pid || pid === process.pid) continue;
+    if (desktopOnly ? args === DESKTOP_EXE : args.startsWith(APP_MACOS_PREFIX)) pids.push(pid);
+  }
+  return pids;
+}
+
+function t3Running() {
+  return t3Pids(true).length > 0;
 }
 
 /**
- * True only when a running T3 process (its own executable inside the app) has this exact
- * app.asar (same device and inode) open. Then this generation was launched, so Gatekeeper
- * has already scanned it. Version strings and dates are not trusted for this.
+ * True only when a matching running T3 process has this exact app.asar (same device and inode)
+ * open. Finds T3 PIDs via ps first so closed-T3 checks skip lsof entirely, then scopes lsof to
+ * those PIDs with consistent device + inode verification.
  */
-function launchedByT3(identity) {
+function t3HasAsar(identity, { desktopOnly = false } = {}) {
+  const pids = t3Pids(desktopOnly);
+  if (!pids.length) return false;
   let out;
   try {
-    out = execFileSync("/usr/sbin/lsof", ["-nP", "-F", "pDi", "--", ASAR], { encoding: "utf8" });
+    out = execFileSync("/usr/sbin/lsof", ["-nP", "-a", "-p", pids.join(","), "-F", "pDi", "--", ASAR], { encoding: "utf8" });
   } catch {
-    return false; // lsof exits 1 when nothing has the file open
+    return false; // lsof exits 1 when none of those processes have the file open
   }
+  const allowed = new Set(pids);
   let pid = null;
   let dev = null;
   for (const line of out.split("\n")) {
@@ -622,16 +647,19 @@ function launchedByT3(identity) {
     if (tag === "p") {
       pid = Number(value);
       dev = null;
+    } else if (tag === "f") {
+      dev = null;
     } else if (tag === "D") {
       dev = Number.parseInt(value, 16);
-    } else if (tag === "i" && pid && pid !== process.pid && Number(value) === identity.ino && dev === identity.dev) {
-      try {
-        if (psField(pid, "args").startsWith(`${APP}/Contents/MacOS/`)) return true;
-      } catch {}
+    } else if (tag === "i" && pid && allowed.has(pid) && Number(value) === identity.ino && dev === identity.dev) {
+      return true;
     }
   }
   return false;
 }
+
+const launchedByT3 = (identity) => t3HasAsar(identity, { desktopOnly: false });
+const desktopHasIt = (identity) => t3HasAsar(identity, { desktopOnly: true });
 
 // ---------- parsing ----------
 
@@ -932,39 +960,6 @@ function verifySidebar(asarPath, mode) {
   }
 }
 
-// T3's desktop process is the bare executable (helpers and servers have arguments). It serves the
-// windows' t3code://app files, so only its open copy decides what Shift-Cmd-R shows; T3's
-// helpers, servers and bridges also open app.asar, often a newer copy than the desktop's.
-const DESKTOP_EXE = `${APP}/Contents/MacOS/${path.basename(APP, ".app")}`;
-
-function t3Running() {
-  try {
-    return execFileSync("/bin/ps", ["-axo", "args="], { encoding: "utf8" }).split("\n").some((l) => l.trim() === DESKTOP_EXE);
-  } catch {
-    return false;
-  }
-}
-
-/** True only when T3's desktop process has this exact app.asar (same inode) open. */
-function desktopHasIt(identity) {
-  let out;
-  try {
-    out = execFileSync("/usr/sbin/lsof", ["-nP", "-F", "pi", "--", ASAR], { encoding: "utf8" });
-  } catch {
-    return false;
-  }
-  let pid = null;
-  for (const line of out.split("\n")) {
-    if (line[0] === "p") pid = Number(line.slice(1));
-    else if (line[0] === "i" && pid && pid !== process.pid && Number(line.slice(1)) === identity.ino) {
-      try {
-        if (psField(pid, "args").trim() === DESKTOP_EXE) return true;
-      } catch {}
-    }
-  }
-  return false;
-}
-
 /**
  * After a run: read the result back from disk and write applied.json (verified only when it matches).
  * live: "closed" (T3 not running), "reload" (the copy T3 has open has these bytes, so Shift-Cmd-R
@@ -1059,30 +1054,29 @@ function apply({ reason, checked = asarIdentity(), version = bundleVersion(), gu
 }
 
 function cmdRestore() {
-  return withLock(() => {
-    const version = bundleVersion();
-    const checked = asarIdentity();
-    // Only undo our own work: the file at the path must be exactly the one the keeper wrote.
-    const originals = Object.entries(ownOriginals(version, checked));
-    if (!originals.length) throw new Error("app.asar is not the file the keeper patched (T3 was updated or reinstalled); nothing to restore");
-    const fd = fs.openSync(ASAR, "r");
-    let layout;
-    let items;
-    try {
-      if (!sameFile(identityOfFd(fd), checked)) throw new Error("app.asar was replaced; try again");
-      layout = readLayout(fd);
-      items = originals.map(([rel, buf]) => ({ rel, buf, original: readEntry(fd, layout, rel), live: false }));
-    } finally {
-      fs.closeSync(fd);
-    }
-    const out = commit({ checked, version, layout, items });
-    // Keyed to the restored file, so --auto leaves it alone until T3's next update.
-    const target = sidebarTarget();
-    saveState({ keeperVersion: KEEPER_VERSION, loaderKey: loaderKeyId(), key: asarKey(out.produced), status: "restored", build: version, produced: null, sidebarKey: target.key });
-    // T3's original bytes: no add-ons loader and no mode, so nothing is verified for this build now.
-    writeSidebarReceipt({ target, version, state: "restored", reason: "the keeper's changes were removed with --restore; it re-applies them at the next T3 update" });
-    log(`restored original bytes for build ${version}; quit and reopen T3 to see it; the keeper re-patches at the next T3 update`);
-  });
+  removeStaleTemps();
+  const version = bundleVersion();
+  const checked = asarIdentity();
+  // Only undo our own work: the file at the path must be exactly the one the keeper wrote.
+  const originals = Object.entries(ownOriginals(version, checked));
+  if (!originals.length) throw new Error("app.asar is not the file the keeper patched (T3 was updated or reinstalled); nothing to restore");
+  const fd = fs.openSync(ASAR, "r");
+  let layout;
+  let items;
+  try {
+    if (!sameFile(identityOfFd(fd), checked)) throw new Error("app.asar was replaced; try again");
+    layout = readLayout(fd);
+    items = originals.map(([rel, buf]) => ({ rel, buf, original: readEntry(fd, layout, rel), live: false }));
+  } finally {
+    fs.closeSync(fd);
+  }
+  const out = commit({ checked, version, layout, items });
+  // Keyed to the restored file, so --auto leaves it alone until T3's next update.
+  const target = sidebarTarget();
+  saveState({ keeperVersion: KEEPER_VERSION, loaderKey: loaderKeyId(), key: asarKey(out.produced), status: "restored", build: version, produced: null, sidebarKey: target.key });
+  // T3's original bytes: no add-ons loader and no mode, so nothing is verified for this build now.
+  writeSidebarReceipt({ target, version, state: "restored", reason: "the keeper's changes were removed with --restore; it re-applies them at the next T3 update" });
+  log(`restored original bytes for build ${version}; quit and reopen T3 to see it; the keeper re-patches at the next T3 update`);
 }
 
 // ---------- commands ----------
@@ -1091,7 +1085,17 @@ function summary(results) {
   return Object.entries(results).map(([k, v]) => `${k}:${v.state}${v.error ? ` (${v.error})` : ""}`).join(", ");
 }
 
-const asarKey = (id = asarIdentity()) => `${id.dev}:${id.ino}:${id.size}:${id.birthtimeMs}:${id.mtimeMs}`;
+// Exclude dev (same as sameFile): APFS can change /Applications's device number across reboots.
+const asarKey = (id = asarIdentity()) => `${id.ino}:${id.size}:${id.birthtimeMs}:${id.mtimeMs}`;
+// Match both current 4-field keys and legacy 5-field keys ("dev:ino:size:birthtimeMs:mtimeMs")
+// so a --restore saved by an older keeper is never re-patched after upgrading.
+function sameAsarKey(saved, id = asarIdentity()) {
+  if (typeof saved !== "string" || !saved) return false;
+  const cur = asarKey(id);
+  if (saved === cur) return true;
+  const parts = saved.split(":");
+  return parts.length === 5 && parts.slice(1).join(":") === cur;
+}
 
 function cmdStatus() {
   const version = bundleVersion();
@@ -1124,7 +1128,11 @@ function cmdProbe() {
 function cmdDryRun() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3-keeper-dry-"));
   const copy = path.join(tmpDir, "app.asar");
-  execFileSync("/bin/cp", ["-c", ASAR, copy]);
+  try {
+    fs.copyFileSync(ASAR, copy, fs.constants.COPYFILE_FICLONE);
+  } catch {
+    fs.copyFileSync(ASAR, copy);
+  }
   try {
     const originals = ownOriginals(bundleVersion(), asarIdentity());
     const first = inspect(copy, null, { originals });
@@ -1166,10 +1174,9 @@ function recordApply(out, target = sidebarTarget()) {
 }
 
 function cmdApply() {
-  return withLock(() => {
-    const target = sidebarTarget();
-    return recordApply(apply({ reason: "manual", target }), target);
-  });
+  removeStaleTemps();
+  const target = sidebarTarget();
+  return recordApply(apply({ reason: "manual", target }), target);
 }
 
 /** --disable / --enable <unit>: record the switch, then apply it now if this build has had its first launch. */
@@ -1179,75 +1186,77 @@ function cmdSwitch(on) {
     console.error(`only extras can be switched ${on ? "on" : "off"} on its own; --restore undoes everything`);
     return 64;
   }
-  return withLock(() => {
-    const set = loadDisabled();
-    if (on) set.delete(unit);
-    else set.add(unit);
-    writeFileDurable(DISABLED, JSON.stringify({ disabled: [...set], updatedAt: new Date().toISOString() }, null, 2));
-    const identity = asarIdentity();
-    if (!launchedByT3(identity)) {
-      saveState({ ...loadState(), key: null }); // --auto applies it once T3 is running this build
-      console.log(`${unit} switched ${on ? "on" : "off"}; T3 isn't running this build, so the background job applies it after T3 starts`);
-      return 0;
-    }
-    const target = sidebarTarget();
-    const out = apply({ reason: `${on ? "enable" : "disable"} ${unit}`, checked: identity, guard: () => launchedByT3(identity), target });
-    console.log(`${unit} switched ${on ? "on" : "off"} (${out.results[unit].state}); press Shift-Cmd-R in T3 to see it`);
-    return recordApply(out, target);
-  });
+  removeStaleTemps();
+  const set = loadDisabled();
+  if (on) set.delete(unit);
+  else set.add(unit);
+  writeFileDurable(DISABLED, JSON.stringify({ disabled: [...set], updatedAt: new Date().toISOString() }, null, 2));
+  const identity = asarIdentity();
+  const version = bundleVersion();
+  const ours = isOwn(loadState(), version, identity);
+  if (!ours && !launchedByT3(identity)) {
+    saveState({ ...loadState(), key: null }); // --auto applies it once T3 is running this build
+    console.log(`${unit} switched ${on ? "on" : "off"}; T3 isn't running this build, so the background job applies it after T3 starts`);
+    return 0;
+  }
+  const target = sidebarTarget();
+  const out = apply({ reason: `${on ? "enable" : "disable"} ${unit}`, checked: identity, version, guard: () => ours || launchedByT3(identity), target });
+  console.log(`${unit} switched ${on ? "on" : "off"} (${out.results[unit].state}); press Shift-Cmd-R in T3 to see it`);
+  return recordApply(out, target);
 }
 
 function cmdAuto() {
   if (!fs.existsSync(ASAR)) return 0;
-  return withLock(() => {
-    const state = loadState();
-    const identity = asarIdentity();
-    const target = sidebarTarget(); // one snapshot of the request per pass; a newer one gets the next pass
-    if (state.key === asarKey(identity) && state.keeperVersion === KEEPER_VERSION && state.loaderKey === loaderKeyId() && state.sidebarKey === target.key) return 0; // this exact app.asar was handled, with this key and sidebar request
-    const version = bundleVersion();
-    // Gatekeeper scans a build at its first launch, so a build is patched only once T3 has opened it.
-    // The keeper's own output for this build has had that launch already, so a later change to it
-    // (a sidebar switch) may be written while T3 is closed.
-    const ours = isOwn(state, version, identity);
-    if (!ours && !launchedByT3(identity)) {
-      if (state.status !== "waiting-first-launch" || state.waitingFor !== version) {
-        log(`build ${version}: waiting for its first launch so Gatekeeper scans it unpatched`);
-        saveState({ ...state, key: null, build: version, status: "waiting-first-launch", waitingFor: version });
-      }
-      recordSidebarWaiting(target, version);
-      return 0;
+  const state = loadState();
+  const identity = asarIdentity();
+  const target = sidebarTarget(); // one snapshot of the request per pass; a newer one gets the next pass
+  if (sameAsarKey(state.key, identity) && state.keeperVersion === KEEPER_VERSION && state.loaderKey === loaderKeyId() && state.sidebarKey === target.key) return 0; // this exact app.asar was handled, with this key and sidebar request
+  removeStaleTemps();
+  const version = bundleVersion();
+  // Gatekeeper scans a build at its first launch, so a build is patched only once T3 has opened it.
+  // The keeper's own output for this build has had that launch already, so a later change to it
+  // (a sidebar switch) may be written while T3 is closed.
+  const ours = isOwn(state, version, identity);
+  if (!ours && !launchedByT3(identity)) {
+    if (state.status !== "waiting-first-launch" || state.waitingFor !== version) {
+      log(`build ${version}: waiting for its first launch so Gatekeeper scans it unpatched`);
+      saveState({ ...state, key: null, build: version, status: "waiting-first-launch", waitingFor: version });
     }
-    // After a failure on this same file and request, wait 10 minutes before trying again (planning
-    // parses ~13 MB). A new request (the app's Apply or Retry) tries again at once.
-    if (state.status === "error" && state.errorKey === asarKey(identity) && state.errorSidebarKey === target.key && Date.now() - (state.errorAt ?? 0) < 10 * 60 * 1000) return 0;
-    let out;
-    try {
-      fs.closeSync(fs.openSync(ASAR, "r+")); // cheap App Management check before the expensive part
-      out = apply({ reason: "auto", checked: identity, version, guard: () => ours || launchedByT3(identity), target });
-    } catch (error) {
-      const denied = error.code === "EPERM" || error.code === "EACCES";
-      log(`build ${version}: ${denied ? "macOS blocked the write (App Management not granted)" : error.message}`);
-      if (state.errorBuild !== version) {
-        notify(denied
-          ? "Can't re-apply the T3 sidebar fix: switch on node in System Settings > Privacy & Security > App Management (a Homebrew node update can switch it off)."
-          : `T3 sidebar fix failed on build ${version}: ${error.message}`);
-      }
-      saveState({ ...loadState(), key: null, build: version, status: "error", errorBuild: version, error: error.message, errorKey: asarKey(identity), errorSidebarKey: target.key, errorAt: Date.now() });
-      recordSidebar(target, version, null, error);
-      return 1;
-    }
-    recordApply(out, target);
-    const notice = noticeFor(out); // each wording once per build
-    if (notice && notice !== state.notice && notify(notice)) saveState({ ...loadState(), notice });
+    recordSidebarWaiting(target, version);
     return 0;
-  });
+  }
+  // After a failure on this same file and request, wait 10 minutes before trying again.
+  // A new request (the app's Apply or Retry) tries again at once.
+  if (state.status === "error" && sameAsarKey(state.errorKey, identity) && state.errorSidebarKey === target.key && Date.now() - (state.errorAt ?? 0) < 10 * 60 * 1000) return 0;
+  let out;
+  try {
+    fs.closeSync(fs.openSync(ASAR, "r+")); // cheap App Management check before the expensive part
+    out = apply({ reason: "auto", checked: identity, version, guard: () => ours || launchedByT3(identity), target });
+  } catch (error) {
+    const denied = error.code === "EPERM" || error.code === "EACCES";
+    log(`build ${version}: ${denied ? "macOS blocked the write (App Management not granted)" : error.message}`);
+    if (state.errorBuild !== version) {
+      notify(denied
+        ? "Can't re-apply the T3 sidebar fix: switch on node in System Settings > Privacy & Security > App Management (a Homebrew node update can switch it off)."
+        : `T3 sidebar fix failed on build ${version}: ${error.message}`);
+    }
+    const cur = loadState();
+    const placing = cur.placing && sameFile(cur.placing.identity, identity) ? cur.placing : null;
+    saveState({ ...cur, placing, key: null, build: version, status: "error", errorBuild: version, error: error.message, errorKey: asarKey(identity), errorSidebarKey: target.key, errorAt: Date.now() });
+    recordSidebar(target, version, null, error);
+    return 1;
+  }
+  recordApply(out, target);
+  const notice = noticeFor(out); // each wording once per build
+  if (notice && notice !== state.notice && notify(notice)) saveState({ ...loadState(), notice });
+  return 0;
 }
 
 // For the tests.
 export {
   APP, INDEX, DESKTOP_MAIN, EXTRAS_ID, TMP_PREFIX, sha, extrasBoot, readLoader, cspAllowsLoader, tighten, unitExtras, unitFirstClick, absorb,
-  readLayout, readEntry, writeEntries, asarIdentity, launchedByT3, desktopHasIt, removeStaleTemps, commitInPlace,
-  readSidebarRequest, sidebarTarget, writeSidebarReceipt, verifySidebar, recordSidebar, noticeFor, inspect, apply,
+  readLayout, readEntry, writeEntries, asarIdentity, asarKey, launchedByT3, desktopHasIt, removeStaleTemps, commitInPlace,
+  readSidebarRequest, sidebarTarget, writeSidebarReceipt, verifySidebar, recordSidebar, noticeFor, inspect, apply, writeFileDurable,
 };
 
 function rotateLog() {
