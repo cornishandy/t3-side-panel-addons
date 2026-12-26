@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { testOutDir, waitForExit } from "./helpers/cdp-browser.mjs";
 
 function newestHeadlessChrome() {
   const root = path.join(os.homedir(), ".t3/tools/chrome-headless-shell/mac-arm64");
@@ -17,7 +18,7 @@ function newestHeadlessChrome() {
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 const CHROME = newestHeadlessChrome();
-const OUT = path.join(os.homedir(), "Library/Caches/fable-usage-indicator/build");
+const OUT = testOutDir("fable");
 
 const THEMES = {
   dark: {
@@ -464,10 +465,7 @@ test("browser shots of the sidebar, one-line mode and popover", async () => {
     try { ws?.close(); } catch { /* already closed */ }
     chrome.kill("SIGTERM");
     server.close();
-    await Promise.race([
-      new Promise((resolve) => chrome.once("exit", resolve)),
-      new Promise((resolve) => setTimeout(resolve, 2000)),
-    ]);
+    await waitForExit(chrome, 2000);
     try { fs.rmSync(profile, { recursive: true, force: true }); } catch { /* the profile can outlive the process */ }
   }
 });

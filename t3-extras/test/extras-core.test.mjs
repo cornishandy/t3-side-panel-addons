@@ -81,23 +81,20 @@ test("interface fonts: every area opts in independently; old settings never enab
   assert.equal(new Set(areas).size, areas.length);
   for (const raw of [null, '{"font":"3A"}', '{"fontMain":{"family":"Kalam"}}']) {
     const s = C.readSettings(raw);
-    assert.equal(s.interfaceFontsOpen, false);
     for (const key of areas) {
       assert.equal(s.fontTargets[key], false, key);
       assert.equal(C.rootAttrs(s)[`data-t3x-ft-${key}`], null, key);
     }
   }
   for (const key of areas) {
-    const s = C.readSettings(JSON.stringify({ interfaceFontsOpen: true, fontTargets: { [key]: true } }));
-    assert.equal(s.interfaceFontsOpen, true);
+    const s = C.readSettings(JSON.stringify({ fontTargets: { [key]: true } }));
     assert.equal(s.fontMain.family, "off", "selections can be saved while the font is off");
     for (const other of areas) assert.equal(s.fontTargets[other], key === other);
     const again = C.readSettings(JSON.stringify(s));
     assert.equal(again.fontTargets[key], true);
     assert.equal(C.rootAttrs(again)[`data-t3x-ft-${key}`], "");
   }
-  const bad = C.readSettings('{"interfaceFontsOpen":"yes","fontTargets":{"settinglabels":"true","bogus":true}}');
-  assert.equal(bad.interfaceFontsOpen, false);
+  const bad = C.readSettings('{"fontTargets":{"settinglabels":"true","bogus":true}}');
   assert.equal(bad.fontTargets.settinglabels, false);
   assert.equal("bogus" in bad.fontTargets, false);
 });
@@ -295,7 +292,7 @@ const serverLabs = [
 
 test("merge: T3's numbers in the bars, lab-usage's projection and verdict beside them; every lab listed once", () => {
   const m = C.mergeLabs(t3labs(), serverLabs);
-  assert.deepEqual(plain(m.map((l) => l.id)), ["claude", "agclaude", "codex", "gemini", "grok", "opencode", "cursor", "pi", "muse"]);
+  assert.deepEqual(plain(m.map((l) => l.id)), ["claude", "agclaude", "codex", "gemini", "grok", "opencode", "cursor", "pi", "muse", "copilot"]);
   const lab = (labs, id) => labs.find((l) => l.id === id);
   const claude = m[0];
   assert.equal(claude.source, "t3");

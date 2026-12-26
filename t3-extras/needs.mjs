@@ -13,7 +13,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Worker } from "node:worker_threads";
+import { createSqlWorkerHost } from "./sql-worker-host.mjs";
+import { writeAtomicPrivate } from "./private-file.mjs";
 import { foldObservationsInto, projectDisplayThreads } from "./needs-core.mjs";
 
 function trimMapObj(obj, maxEntries) {
@@ -45,9 +46,7 @@ export function createNeeds(opts = {}) {
   const cap = Math.max(1, Math.min(3000, Number(opts.cap) || 2000));
   const workerUrl = opts.workerUrl ?? new URL("./needs-sql-worker.mjs", import.meta.url);
 
-  let worker = null;
-  let reqId = 0;
-  const waiting = new Map();
+  const workerHost = createSqlWorkerHost(workerUrl, { execArgv: [] });
   let inflight = null;
 
   // In-memory snapshot & incremental cache
@@ -60,6 +59,11 @@ export function createNeeds(opts = {}) {
   let lastOkAt = 0;
   let lastError = null;
   let lastStats = null;
+  let snapVersion = 0;
+  let cachedSnap = null;
+  let cachedSnapVer = -1;
+  let cachedSnapAt = 0;
+  let cachedSnapWakeAt = Infinity;
 
   // Persisted live observations & off-thread fingerprints (hashes & IDs only, never user text)
   const NEEDS_PARSER_VERSION = 6; // bump when parseNeedsFooter/SQL pre-filter recognizes new footer formats so stale cleanFps re-evaluate once
@@ -154,22 +158,12 @@ export function createNeeds(opts = {}) {
     if (!persistFile || !persistedDirty) return;
     const t = now();
     if (!force && t - lastSaveAt < 15_000) return;
-    const tmp = `${persistFile}.${process.pid}.tmp`;
     try {
-      const fd = fs.openSync(tmp, "wx", 0o600);
-      try {
-        fs.writeFileSync(fd, serializePersisted());
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
-      fs.renameSync(tmp, persistFile);
+      writeAtomicPrivate(persistFile, serializePersisted());
       // R5 S1 fix: only clear dirty flag and advance lastSaveAt after durable atomic rename succeeds
       persistedDirty = false;
       lastSaveAt = t;
-    } catch {
-      try { fs.unlinkSync(tmp); } catch {}
-    }
+    } catch {}
   }
 
   function foldObservations(liveCardLinks, quarantinedCards, msgObs, actionObs, svGaps, threadSvUpdates, nextSeq, hadGap, eligibleSet) {
@@ -187,61 +181,16 @@ export function createNeeds(opts = {}) {
     if (changed) persistedDirty = true;
   }
 
-  function getWorker() {
-    if (worker) return worker;
-    const child = new Worker(workerUrl, { execArgv: [] });
-    child.unref();
-    child.on("message", (m) => {
-      const w = waiting.get(m?.id);
-      if (w) {
-        waiting.delete(m.id);
-        w(m);
-      }
-    });
-    child.on("error", () => {});
-    child.on("exit", () => {
-      if (worker !== child) return;
-      worker = null;
-      for (const w of waiting.values()) w({ ok: false, error: "exit" });
-      waiting.clear();
-    });
-    worker = child;
-    return child;
-  }
-
   function queryWorker() {
-    const id = ++reqId;
-    return new Promise((resolve) => {
-      let settled = false;
-      const finish = (res) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        waiting.delete(id);
-        resolve(res);
-      };
-      const timer = setTimeout(() => {
-        const cur = worker;
-        worker = null;
-        cur?.terminate();
-        finish({ ok: false, error: "timeout" });
-      }, timeoutMs);
-      waiting.set(id, finish);
-      try {
-        getWorker().postMessage({
-          id,
-          file: statev2,
-          cap,
-          fingerprints,
-          persisted,
-          sinceSeq: persisted.lastSeq,
-          deadlineMs,
-          nowMs: now(),
-        });
-      } catch {
-        finish({ ok: false, error: "worker" });
-      }
-    });
+    return workerHost.request({
+      file: statev2,
+      cap,
+      fingerprints,
+      persisted,
+      sinceSeq: persisted.lastSeq,
+      deadlineMs,
+      nowMs: now(),
+    }, timeoutMs);
   }
 
   function tick() {
@@ -250,6 +199,7 @@ export function createNeeds(opts = {}) {
       .then((res) => {
         if (!res?.ok) {
           lastError = res?.error || "read";
+          snapVersion++;
           return snapshot();
         }
         lastError = null;
@@ -364,6 +314,7 @@ export function createNeeds(opts = {}) {
           log(`needs: ${res.stats.budgetSkipped} thread(s) exceeded per-thread budget (kept off)`);
         }
         savePersisted(Boolean(res.quarantinedCards?.length));
+        snapVersion++;
         return snapshot();
       })
       .finally(() => {
@@ -373,20 +324,33 @@ export function createNeeds(opts = {}) {
   }
 
   function snapshot() {
-    return {
+    const t = now();
+    if (cachedSnap && cachedSnapVer === snapVersion && t >= cachedSnapAt && t < cachedSnapWakeAt) {
+      return cachedSnap;
+    }
+    let nextWakeAt = Infinity;
+    for (const tid of Object.keys(rawThreads)) {
+      const suRaw = threadShelfMeta.get(tid)?.snoozedUntil;
+      const su = typeof suRaw === "number" ? suRaw : (typeof suRaw === "string" && suRaw ? Date.parse(suRaw) : NaN);
+      if (Number.isFinite(su) && su > t && su < nextWakeAt) nextWakeAt = su;
+    }
+    cachedSnapVer = snapVersion;
+    cachedSnapAt = t;
+    cachedSnapWakeAt = nextWakeAt;
+    cachedSnap = {
       ok: lastOkAt > 0 && !lastError,
       asOf: lastOkAt || null,
       error: lastError,
-      threads: projectDisplayThreads(rawThreads, threadShelfMeta, now()),
+      threads: projectDisplayThreads(rawThreads, threadShelfMeta, t),
       stats: lastStats,
     };
+    return cachedSnap;
   }
 
   function dispose() {
     savePersisted(true);
-    worker?.terminate();
-    worker = null;
+    workerHost.close();
   }
 
-  return { tick, snapshot, dispose, _persisted: () => persisted };
+  return { tick, snapshot, dispose, workerStats: () => ({ ...workerHost.stats(), lastError }), _persisted: () => persisted };
 }

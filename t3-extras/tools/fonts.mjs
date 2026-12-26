@@ -1,4 +1,4 @@
-#!/opt/homebrew/bin/node
+#!/usr/bin/env node
 /**
  * Maintainer tool for fonts.json (not run by install.sh or the service).
  *
@@ -11,14 +11,14 @@
  *       ~/Library/Caches/t3-extras-build-r2/ for `measure`. With --only, just those families are
  *       (re)pinned, at the commit fonts.json already pins unless --commit says otherwise; every
  *       other family keeps its file, URL and hash.
- *   node tools/fonts.mjs measure --dl <folder>
+ *   node tools/fonts.mjs measure [--dl <folder>]
  *       Measures every family the way the specimen board does (40 px canvas: sentence width,
  *       x-height, cap height) in T3's headless Chrome, and stores the results, the "narrow" and
  *       "tall" tags, a default size (x-height matched to T3's UI font, 80-200%; sizeClamped when
  *       the match needed more or less than that), xRatio (lower case as a whole % of capital
  *       height), widthVsSystem (the sentence at the default size against T3's built-in system font
- *       at 100%, signed whole %) and the catalog's xRatioMedian. The folder must hold every
- *       Google family's file.
+ *       at 100%, signed whole %) and the catalog's xRatioMedian. Each Google family's file is read
+ *       from --dl first, falling back to T3X_FONTS_DIR and ~/.local/share/t3-extras/fonts.
  *
  *   node tools/fonts.mjs about --from <writer's font-about.json>
  *       Writes font-about.json, the "About this font" records the service sends: the public fields
@@ -177,12 +177,34 @@ export function xRatioMedian(families) {
   return xs.length ? Math.round(median(xs)) : null;
 }
 
+/** Numeric sort for chrome-headless-shell version dirs, ignoring non-version entries like .DS_Store. */
+export function newestChromeVersion(entries) {
+  const versions = entries
+    .filter((v) => /^\d+(\.\d+)*$/.test(v))
+    .sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+  return versions[0] ?? null;
+}
+
+/** Find a pinned font file in --dl first, falling back to T3X_FONTS_DIR and ~/.local/share/t3-extras/fonts. */
+export function resolveFontFile(file, dl, { envDir = process.env.T3X_FONTS_DIR, homeDir = os.homedir() } = {}) {
+  const dirs = [dl, envDir, path.join(homeDir, ".local/share/t3-extras/fonts")].filter(Boolean);
+  for (const dir of dirs) {
+    const candidate = path.join(dir, file);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  throw new Error(`missing font file ${file} (checked ${dirs.join(", ")})`);
+}
+
 function measure() {
   const dl = arg("--dl");
-  if (!dl || !fs.existsSync(dl)) throw new Error("--dl <folder from pin> needed");
+  if (dl && !fs.existsSync(dl)) throw new Error(`--dl folder does not exist: ${dl}`);
+  const defaultFonts = path.join(os.homedir(), ".local/share/t3-extras/fonts");
+  if (!dl && !process.env.T3X_FONTS_DIR && !fs.existsSync(defaultFonts)) {
+    throw new Error("--dl <folder from pin> needed (or set T3X_FONTS_DIR)");
+  }
   const data = JSON.parse(fs.readFileSync(FONTS_JSON, "utf8"));
   const faces = data.families.map((f, i) => f.source === "google"
-    ? `@font-face{font-family:"M${i}";src:url(data:font/woff2;base64,${fs.readFileSync(path.join(dl, f.file)).toString("base64")}) format("woff2")}`
+    ? `@font-face{font-family:"M${i}";src:url(data:font/woff2;base64,${fs.readFileSync(resolveFontFile(f.file, dl)).toString("base64")}) format("woff2")}`
     : `@font-face{font-family:"M${i}";src:${f.local.map((n) => `local("${n}")`).join(",")}}`).join("\n");
   const page = `<!doctype html><meta charset="utf-8"><style>${faces}</style><pre id="out">pending</pre><script>
 const S=${JSON.stringify(SAMPLE)}, N=${data.families.length};
@@ -195,11 +217,20 @@ cv.font="40px monospace";const mono=cv.measureText(S).width;
 const rows=Array.from({length:N},(_, i)=>{const r=m('"M'+i+'", monospace');r.fallback=Math.abs(r.w-mono)<0.5;return r});
 document.getElementById("out").textContent=JSON.stringify({ui:m("-apple-system, BlinkMacSystemFont, system-ui, sans-serif"),rows});})();
 </script>`;
+  fs.mkdirSync(SCRATCH, { recursive: true });
   const tmp = fs.mkdtempSync(path.join(SCRATCH, "measure-"));
-  fs.writeFileSync(path.join(tmp, "measure.html"), page);
-  const chromeDir = path.join(os.homedir(), ".t3/tools/chrome-headless-shell/mac-arm64");
-  const chrome = path.join(chromeDir, fs.readdirSync(chromeDir).sort().at(-1), "chrome-headless-shell");
-  const dom = execFileSync(chrome, ["--headless", "--disable-gpu", "--virtual-time-budget=8000", "--dump-dom", `file://${tmp}/measure.html`], { encoding: "utf8", maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "ignore"] });
+  let dom;
+  let chrome;
+  try {
+    fs.writeFileSync(path.join(tmp, "measure.html"), page);
+    const chromeDir = path.join(os.homedir(), ".t3/tools/chrome-headless-shell/mac-arm64");
+    const ver = newestChromeVersion(fs.readdirSync(chromeDir));
+    if (!ver) throw new Error(`no chrome-headless-shell version found in ${chromeDir}`);
+    chrome = path.join(chromeDir, ver, "chrome-headless-shell");
+    dom = execFileSync(chrome, ["--headless", "--disable-gpu", "--virtual-time-budget=8000", "--dump-dom", `file://${tmp}/measure.html`], { encoding: "utf8", maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "ignore"] });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
   const json = /<pre id="out">([\s\S]*?)<\/pre>/.exec(dom)?.[1];
   const res = JSON.parse(json.replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
   const missing = data.families.filter((f, i) => res.rows[i].fallback).map((f) => f.name);
@@ -242,5 +273,5 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
   if (cmd === "pin") await pin();
   else if (cmd === "measure") measure();
   else if (cmd === "about") about();
-  else console.log("usage: tools/fonts.mjs pin [--commit sha] [--only names] | measure --dl <folder> | about --from <file>");
+  else console.log("usage: tools/fonts.mjs pin [--commit sha] [--only names] | measure [--dl <folder>] | about --from <file>");
 }

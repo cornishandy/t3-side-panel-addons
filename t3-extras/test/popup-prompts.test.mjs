@@ -55,14 +55,13 @@ test('Prompts migrate once and then survive Main and Composer changes independen
 });
 
 test('Adding prompts does not remigrate missing schema-2 roles or change existing settings', () => {
-  const value = read({ fontSchema: 2, fontMain: main, fontBody: { family: 'Caveat', size: 90 }, fontTargets: { plantext: true, mine: true }, marker: 'outline', printOnly: false, showPartly: true, interfaceFontsOpen: true });
+  const value = read({ fontSchema: 2, fontMain: main, fontBody: { family: 'Caveat', size: 90 }, fontTargets: { plantext: true, mine: true }, marker: 'outline', printOnly: false, showPartly: true });
   for (const key of ['fontComposer', 'fontQuotes', 'fontInterface', 'fontPlans', 'fontQuestions', 'fontReasoning', 'fontViz']) assert.deepEqual(value[key], off, key);
   assert.deepEqual(value.fontPrompts, main);
   assert.equal(value.fontSchema, 2);
   assert.equal(value.marker, 'outline');
   assert.equal(value.printOnly, false);
   assert.equal(value.showPartly, true);
-  assert.equal(value.interfaceFontsOpen, true);
 });
 
 test('All legacy presets preserve the independent role migration contract', () => {

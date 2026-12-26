@@ -16,6 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { waitForExit } from "./helpers/cdp-browser.mjs";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 function newestHeadlessChrome() {
@@ -757,10 +758,7 @@ test("shelf limits (A''): count + time modes, real CDP clicks, draft guards, pag
     clearTimeout(killTimer);
     try { ws?.close(); } catch {}
     chrome.kill("SIGKILL");
-    await new Promise((resolve) => {
-      if (chrome.exitCode != null || chrome.signalCode != null) resolve();
-      else { chrome.once("exit", resolve); setTimeout(resolve, 3000); }
-    });
+    await waitForExit(chrome);
     server.close();
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   }

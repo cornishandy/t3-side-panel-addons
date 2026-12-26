@@ -614,7 +614,7 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
                             ELSE '{}' END
                   ELSE NULL END AS payload_json
       FROM orchestration_events
-      WHERE (command_id, sequence) > (?, ?)
+      WHERE command_id IS NOT NULL AND (command_id, sequence) > (?, ?)
       ORDER BY command_id ASC, sequence ASC
       LIMIT ?
     `);
@@ -1091,8 +1091,16 @@ export function scanDatabase({ file, cap = 2000, fingerprints = {}, persisted = 
           snoozedUntil: thread.snoozed_until,
         }),
       };
-      const evalRemaining = Math.max(1, pollStopAt - Date.now());
-      const threadDeadlineAt = Date.now() + Math.min(900, evalRemaining);
+      const evalRemaining = pollStopAt - Date.now();
+      if (evalRemaining < Math.min(200, Math.max(20, Math.floor(deadlineMs * 0.25)))) {
+        saveAsstCache(true);
+        setBounded(streamResumeCache, resumeKey, { fp, dbMinSeq: inc.dbMinSeq, cursorSeq, rows: winEvents, winLim, streamDone: true }, 16);
+        delete nextFingerprints[tid];
+        partial = true;
+        if (touchedSet.has(tid) || Object.hasOwn(fingerprints, tid)) deferredTouched.push(tid);
+        continue;
+      }
+      const threadDeadlineAt = Date.now() + Math.min(900, Math.max(1, evalRemaining));
       let res;
       try {
         res = evaluateThread({

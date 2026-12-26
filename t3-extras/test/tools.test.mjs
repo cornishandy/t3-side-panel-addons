@@ -23,7 +23,7 @@ const RAW = {
 function copyServer(dir) {
   fs.mkdirSync(path.join(dir, "public"), { recursive: true });
   fs.mkdirSync(path.join(dir, "fonts"), { recursive: true });
-  for (const file of ["server.mjs", "lib.mjs", "history.mjs", "burn.mjs", "burn-core.mjs", "burn-sql-worker.mjs", "fonts.json", "payload.mjs", "private-file.mjs"]) {
+  for (const file of ["server.mjs", "lib.mjs", "history.mjs", "sql-worker-host.mjs", "burn.mjs", "burn-core.mjs", "burn-sql-worker.mjs", "fonts.json", "payload.mjs", "private-file.mjs"]) {
     fs.copyFileSync(path.join(SRC, file), path.join(dir, file));
   }
   fs.writeFileSync(path.join(dir, "public/extras.js"), "void 0;\n");
@@ -140,6 +140,35 @@ test("diag does not follow a symlink and a real diag file is mode 0600", async (
     assert.equal(fs.readFileSync(target, "utf8"), "keep\n");
     assert.equal(fs.lstatSync(target).mode & 0o777, 0o644);
     assert.equal(fs.lstatSync(path.join(dir, "diag.log")).isSymbolicLink(), true);
+  } finally {
+    started.child.kill();
+  }
+});
+
+test("currentTools respects T3X_TOOLS_TTL_MS cache and bypasses it on fresh=1", async () => {
+  const dir = path.join(tmp, "ttl");
+  copyServer(dir);
+  const handover = path.join(tmp, "ttl-handover");
+  fs.writeFileSync(handover, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const port = 22000 + Math.floor(Math.random() * 2000);
+  const started = start(dir, port, {
+    T3X_LAB_USAGE: path.join(tmp, "ttl-no-lab"),
+    T3X_HANDOVER_BIN: handover,
+    T3X_HANDOVER_STATE: path.join(tmp, "ttl-no-state.json"),
+    T3X_ENV_ID_FILE: path.join(tmp, "ttl-no-env"),
+    T3X_TOOLS_TTL_MS: "5000",
+  });
+  await started.ready;
+  try {
+    const first = JSON.parse((await get(port, "/state")).body);
+    assert.equal(first.tools.handover, true);
+    fs.rmSync(handover);
+    // Ordinary poll within 5s TTL uses cached tool status
+    const cached = JSON.parse((await get(port, "/state")).body);
+    assert.equal(cached.tools.handover, true);
+    // fresh=1 bypasses TTL and sees removal immediately
+    const fresh = JSON.parse((await get(port, "/state?fresh=1")).body);
+    assert.equal(fresh.tools.handover, false);
   } finally {
     started.child.kill();
   }

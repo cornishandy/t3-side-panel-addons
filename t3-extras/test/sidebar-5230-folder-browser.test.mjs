@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { waitForExit } from './helpers/cdp-browser.mjs';
 
 const SRC = fileURLToPath(new URL('..', import.meta.url));
 const CSS = process.env.T3X_TEST_EXTRAS_CSS || path.join(SRC, 'public/extras.css');
@@ -50,8 +51,7 @@ test('5230 folder rows get the selected thread marker in both styles', { timeout
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(PAGE);
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const tmp = path.join(SRC, 'task-output/tmp'); fs.mkdirSync(tmp, { recursive: true });
-  const profile = fs.mkdtempSync(path.join(tmp, 'sidebar-5230-'));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sidebar-5230-'));
   const chrome = spawn(chromePath, ['--headless', '--disable-gpu', `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank'], { stdio: 'ignore' });
   const timer = setTimeout(() => chrome.kill('SIGKILL'), 55_000);
   let ws;
@@ -100,9 +100,8 @@ test('5230 folder rows get the selected thread marker in both styles', { timeout
     });
   } finally {
     clearTimeout(timer); try { ws?.close(); } catch {}
-    const exited = chrome.exitCode !== null || chrome.signalCode !== null ? Promise.resolve() : new Promise(r => chrome.once('exit', r));
     chrome.kill('SIGKILL'); server.close();
-    await Promise.race([exited, new Promise(r => setTimeout(r, 3000))]);
+    await waitForExit(chrome);
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

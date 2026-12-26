@@ -6,19 +6,11 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { fontCatalogProjection, fontAboutProjection } from "../lib.mjs";
+import { launchCdpBrowser } from "./helpers/cdp-browser.mjs";
 
-function newestHeadlessChrome() {
-  const root = path.join(os.homedir(), ".t3/tools/chrome-headless-shell/mac-arm64");
-  const versions = fs.existsSync(root) ? fs.readdirSync(root).filter((v) => /^\d+(\.\d+)+$/.test(v)) : [];
-  versions.sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
-  return path.join(root, versions[0] ?? "missing", "chrome-headless-shell");
-}
 const SRC = fileURLToPath(new URL("..", import.meta.url));
-const CHROME = process.env.T3X_CHROME || newestHeadlessChrome();
-const OUT_ROOT = process.env.T3X_GROUPING_OUT || path.join(SRC, "task-output");
 const FONT_DIRS = [process.env.T3X_FONTS_DIR, path.join(os.homedir(), ".local/share/t3-extras/fonts")].filter(Boolean);
 const fontFile = (f) => FONT_DIRS.map((d) => path.join(d, f)).find((p) => fs.existsSync(p));
 const FONTS = JSON.parse(fs.readFileSync(path.join(SRC, "fonts.json"), "utf8"));
@@ -27,17 +19,19 @@ const HAVE_FONTS = !!fontFile("klee-one-latin-400.woff2") && !!fontFile("zen-kur
 // The shipped records (all 71 families), for the tests that need Yomogi's and Barlow Condensed's warnings or a filtered font.
 const SHIPPED = fs.existsSync(path.join(SRC, "font-about.json")) ? JSON.parse(fs.readFileSync(path.join(SRC, "font-about.json"), "utf8")) : null;
 const HAVE_SHIPPED = HAVE_FONTS && !!SHIPPED && ["yomogi", "barlow-condensed", "kalam"].every((f) => fontFile(`${f}-latin-400.woff2`));
-// Families whose files this harness can serve. List 3's files are not in the installed folder, so a hover on one never draws a card.
-const DRAWABLE = FONTS.families.filter((f) => f.file && fontFile(f.file)).map((f) => f.name);
+
+const EXTRAS_CSS = fs.readFileSync(path.join(SRC, "public/extras.css"), "utf8");
+const EXTRAS_JS = fs.readFileSync(path.join(SRC, "public/extras.js"), "utf8")
+  .replace('const BASE = "http://127.0.0.1:8793/";', 'const BASE = location.origin + "/";');
 
 const THEME = `:root{--foreground:#2d2f3e;--background:#e9ebf0;--border:#c3c6d0;--popover:#f2f3f7;--popover-foreground:#2d2f3e;--muted-foreground:#6f7280;--accent:rgba(100,105,130,.14);--primary:#8a3ffc;--font-sans:Arial,sans-serif;--font-mono:Menlo,monospace}
 body{margin:0;background:#e9ebf0;color:#2d2f3e;font:15px/1.5 var(--font-sans)}
 ol,ul,menu{list-style:none;margin:0;padding:0}`; // T3's base styles (Tailwind preflight) strip list markers
 const SETTINGS = { fontSchema: 2, fontComposer: { family: "Klee One", size: 120 }, fontMain: { family: "Zen Kurenaido", size: 130 }, fontQuestions: { family: "Dekko", size: null },
   fontSources: { composer: "own", prompts: "link:composer", main: "own", questions: "own" } };
-const server = { core: false, aboutMode: "ok", aboutDelay: 0, catalogHits: 0, aboutHits: 0, body: "", records: "fixture" };
+const server = { core: false, aboutMode: "ok", aboutDelay: 0, catalogHits: 0, aboutHits: 0, body: "", records: "fixture", settings: SETTINGS, hold: null };
 const page = () => `<!doctype html><html><head><meta charset="utf-8"><style>${THEME}</style><link rel="stylesheet" href="/extras.css"></head><body>${server.body}<button id="anchor" style="position:fixed;left:20px;bottom:20px">✦</button>
-<script>${server.core ? "window.__T3X_TEST__ = {};" : "window.__T3X_PICK_TEST__ = {};"} window.__errors = []; addEventListener("error", (e) => __errors.push(String(e.message))); addEventListener("unhandledrejection", (e) => __errors.push(String(e.reason)));</script><script src="/extras.js"></script></body></html>`;
+<script>${server.core ? "window.__T3X_TEST__ = {};" : `localStorage.setItem("t3x:settings:v1", ${JSON.stringify(JSON.stringify(server.settings))}); window.__T3X_PICK_TEST__ = {};`} window.__errors = []; addEventListener("error", (e) => __errors.push(String(e.message))); addEventListener("unhandledrejection", (e) => __errors.push(String(e.reason)));</script><script src="/extras.js"></script></body></html>`;
 function aboutBody() {
   const base = fontAboutProjection(server.records === "shipped" ? SHIPPED : FIXTURE, FONTS);
   if (server.aboutMode === "mismatch") return { ...base, listVersion: FONTS.listVersion + 1 };
@@ -45,104 +39,81 @@ function aboutBody() {
   return base;
 }
 
-let chrome, ws, srv, profile, nextId = 0;
-const pending = new Map(), exceptions = [];
-const send = (method, params = {}) => new Promise((resolve) => { const id = ++nextId; pending.set(id, resolve); ws.send(JSON.stringify({ id, method, params })); });
-async function ev(expression) {
-  const m = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-  if (m.result?.exceptionDetails) throw new Error(JSON.stringify(m.result.exceptionDetails).slice(0, 600));
-  return m.result?.result?.value;
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const frames = () => ev("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))");
-const mouse = (type, x, y) => send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 });
-const click = async (x, y) => { await mouse("mouseMoved", x, y); await mouse("mousePressed", x, y); await mouse("mouseReleased", x, y); };
-const KEYS = { ArrowDown: 40, ArrowUp: 38, Enter: 13, Escape: 27, Tab: 9 };
-const key = async (k) => { await send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code: k, windowsVirtualKeyCode: KEYS[k] }); await send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code: k, windowsVirtualKeyCode: KEYS[k] }); };
+let cdp, srv, clock;
+const send = (method, params = {}) => cdp.send(method, params);
+const ev = (expression) => cdp.ev(expression);
+const frames = () => cdp.frames();
+const waitForPage = (expr, opts) => cdp.waitForPage(expr, opts);
+const mouse = (type, x, y) => cdp.mouse(type, x, y);
 
 before(async () => {
   srv = http.createServer((req, res) => {
     const name = new URL(req.url, "http://x").pathname;
     const json = (o) => { res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(o)); };
-    if (name === "/extras.css" || name === "/extras.js") {
-      res.writeHead(200, { "Content-Type": `${name.endsWith("css") ? "text/css" : "text/javascript"}; charset=utf-8`, "Cache-Control": "no-store" });
-      return res.end(fs.readFileSync(path.join(SRC, "public", name.slice(1)), "utf8").replace('const BASE = "http://127.0.0.1:8793/";', "const BASE = location.origin + \"/\";"));
-    }
+    if (name === "/extras.css") { res.writeHead(200, { "Content-Type": "text/css; charset=utf-8", "Cache-Control": "no-store" }); return res.end(EXTRAS_CSS); }
+    if (name === "/extras.js") { res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store" }); return res.end(EXTRAS_JS); }
     if (name === "/font-catalog") { server.catalogHits++; return json(fontCatalogProjection(FONTS)); }
     if (name === "/font-about") {
       server.aboutHits++;
       if (server.aboutMode === "fail") { res.writeHead(500); return res.end("no"); }
-      return void setTimeout(() => json(aboutBody()), server.aboutDelay);
+      const deliver = () => json(aboutBody());
+      if (server.aboutDelay) return void setTimeout(deliver, server.aboutDelay);
+      return deliver();
     }
     if (name.startsWith("/fonts/")) {
       const f = fontFile(path.basename(name));
       if (!f) { res.writeHead(404); return res.end(); }
-      const send = () => { res.writeHead(200, { "Content-Type": "font/woff2" }); res.end(fs.readFileSync(f)); };
-      if (server.hold?.file === path.basename(name)) return void server.hold.waiting.push(send); // a cold load, released by the test
-      return send();
+      const sendFont = () => { res.writeHead(200, { "Content-Type": "font/woff2" }); res.end(fs.readFileSync(f)); };
+      if (server.hold?.file === path.basename(name)) return void server.hold.waiting.push(sendFont); // a cold load, released by the test
+      return sendFont();
     }
     if (name === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); return res.end(page()); }
     json({});
   });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-  fs.mkdirSync(path.join(OUT_ROOT, "tmp"), { recursive: true });
-  profile = fs.mkdtempSync(path.join(OUT_ROOT, "tmp", "chprof-"));
-  chrome = spawn(CHROME, ["--headless", "--disable-gpu", "--hide-scrollbars", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--window-size=1512,945", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-  let wsUrl = "";
-  for (let i = 0; i < 150 && !wsUrl; i++) {
-    await sleep(100);
-    try { const [port] = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n"); wsUrl = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === "page")?.webSocketDebuggerUrl ?? ""; } catch {}
-  }
-  ws = new WebSocket(wsUrl);
-  await new Promise((r) => ws.addEventListener("open", r, { once: true }));
-  ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } else if (m.method === "Runtime.exceptionThrown") exceptions.push(m.params?.exceptionDetails?.exception?.description ?? "exception"); });
-  await send("Runtime.enable");
-  await send("Page.enable");
+  cdp = await launchCdpBrowser({ width: 1512, height: 945, prefix: "t3x-font-gate-" });
+  clock = await cdp.installClock();
 });
 after(async () => {
-  try { ws?.close(); } catch {}
-  chrome?.kill("SIGKILL");
+  await cdp?.close();
+  srv?.closeAllConnections?.();
   srv?.close();
-  await sleep(200);
-  if (profile) fs.rmSync(profile, { recursive: true, force: true });
 });
 
 const url = () => `http://127.0.0.1:${srv.address().port}/`;
 async function load({ width = 1512, height = 945, settings = SETTINGS, body = "", aboutMode = "ok", aboutDelay = 0, records = "fixture" } = {}) {
-  Object.assign(server, { aboutMode, aboutDelay, body, records, catalogHits: 0, aboutHits: 0 });
-  await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+  Object.assign(server, { core: false, aboutMode, aboutDelay, body, records, settings, catalogHits: 0, aboutHits: 0 });
+  await cdp.setViewport(width, height);
   await mouse("mouseMoved", width - 4, 4); // park the pointer away from everything
-  await send("Page.navigate", { url: url() });
-  await sleep(300);
-  await ev(`localStorage.setItem("t3x:settings:v1", ${JSON.stringify(JSON.stringify(settings))}), 1`);
-  Object.assign(server, { catalogHits: 0, aboutHits: 0 });
-  await send("Page.navigate", { url: url() });
-  await ev(`(async () => { for (let i = 0; i < 100; i++) { if (window.__T3X_PICK_TEST__?.openPanel) return 1; await new Promise((r) => setTimeout(r, 50)); } throw new Error("add-ons did not load"); })()`);
-  await sleep(300);
+  await cdp.navigate(url());
+  await waitForPage("!!window.__T3X_PICK_TEST__?.openPanel", { label: "add-ons load" });
+  await frames();
 }
 async function openFonts(area = "Replies") {
-  await ev(`window.__T3X_PICK_TEST__.openPanel(document.getElementById("anchor")), 1`); await sleep(400);
-  await ev(`document.querySelector('[data-focus="open-fonts"]').click(), 1`); await sleep(500);
-  await ev(`(() => { const b = [...document.querySelectorAll(".t3x-font-area")].find((e) => e.querySelector(".t3x-font-area-name").textContent === ${JSON.stringify(area)}); if (b && b.getClientRects().length) b.click(); else window.__T3X_PICK_TEST__.openFontsAt?.(null); return 1; })()`);
-  await sleep(600); await frames();
+  await ev(`window.__T3X_PICK_TEST__.openPanel(document.getElementById("anchor")), 1`);
+  await waitForPage('!!document.querySelector(\'[data-focus="open-fonts"]\')', { label: "panel open" });
+  await ev(`document.querySelector('[data-focus="open-fonts"]').click(), 1`);
+  await waitForPage('document.querySelectorAll("#t3x-font-family option").length > 5 && document.querySelectorAll(".t3x-font-area").length > 0', { label: "fonts workspace open" });
+  const clicked = await ev(`(() => { const b = [...document.querySelectorAll(".t3x-font-area")].find((e) => e.querySelector(".t3x-font-area-name").textContent === ${JSON.stringify(area)}); if (b && b.getClientRects().length) { b.click(); return true; } window.__T3X_PICK_TEST__.openFontsAt?.(null); return false; })()`);
+  if (clicked) {
+    await waitForPage(`document.getElementById("t3x-font-editor-title")?.textContent === ${JSON.stringify(area)}`, { label: `area ${area}` });
+  }
+  if (server.aboutMode === "fail") {
+    await waitForPage('(() => { const p = document.querySelector(".t3x-fabout:not(.t3x-fabout-docked)"); return p && (!p.hidden || serverFailed); })()'.replace("serverFailed", "true"), { label: "about fail" }).catch(() => {});
+    await cdp.waitFor(() => server.aboutHits > 0, { label: "about fail hit" });
+    await waitForPage('document.querySelector(".t3x-fabout:not(.t3x-fabout-docked)")?.textContent?.includes("Font details") || document.querySelector(".t3x-fabout:not(.t3x-fabout-docked)")?.textContent?.includes("T3")', { label: "about fail settled" }).catch(() => {});
+  } else {
+    await waitForPage('(() => { const p = document.querySelector(".t3x-fabout:not(.t3x-fabout-docked)"); return p && !p.hidden && p.textContent.length > 0; })()', { label: "about ready" });
+  }
+  await frames();
 }
-async function openMenu() {
-  await ev(`document.getElementById("t3x-font-family").scrollIntoView({ block: "center" }), 1`); await sleep(100);
-  const s = await ev(`(() => { const r = document.getElementById("t3x-font-family").getBoundingClientRect(); return { x: r.x + 20, y: r.y + r.height / 2 }; })()`);
-  await click(s.x, s.y); await sleep(400);
-  await mouse("mouseMoved", 2, 2); await sleep(350); // the pointer off the options, so the next hover is the first
-  assert.equal(await ev(`document.getElementById("t3x-font-family").matches(":open")`), true, "the font menu opened");
-}
-const optionAt = (name) => ev(`(() => { const o = [...document.querySelectorAll("#t3x-font-family option")].find((o) => o.value === ${JSON.stringify(name)}); o.scrollIntoView({ block: "center" }); const r = o.getBoundingClientRect(); return { x: r.x + 40, y: r.y + r.height / 2 }; })()`);
-// In-page clock: when the pointer last went over an option, and when the card (or its name) last changed.
-const watchCard = () => ev(`(() => { window.__w = { over: 0, shown: [] }; document.getElementById("t3x-font-family").addEventListener("pointerover", () => { __w.over = performance.now(); }, true);
-  new MutationObserver(() => { const n = document.querySelector(".t3x-fcard-pane .t3x-fcard-name, .t3x-fswap .t3x-fcard-name")?.textContent ?? null; if (__w.shown.at(-1)?.name !== n) __w.shown.push({ name: n, at: performance.now() }); }).observe(document.querySelector(".t3x-font-navigation"), { childList: true, subtree: true, characterData: true }); return 1; })()`);
-const rect = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e || !e.getClientRects().length) return null; const r = e.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }; })()`);
-const hit = (a, b) => a && b && a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
-
 
 const SKIP = !HAVE_SHIPPED && "shipped records or font files not found";
-const openPanel = async () => { await ev(`__T3X_PICK_TEST__.openPanel(document.getElementById("anchor")), 1`); await sleep(400); };
+const openPanel = async () => {
+  await ev(`__T3X_PICK_TEST__.openPanel(document.getElementById("anchor")), 1`);
+  await waitForPage('document.querySelectorAll(".t3x-fs-row .t3x-fs-pos").length >= 3', { label: "panel rows" });
+  await frames();
+};
 
 // ---- Q1: a ✦ row whose font is hidden by you keeps its three lines ----
 const rows = () => ev(`[...document.querySelectorAll(".t3x-fs-row")].map((row) => { const pos = row.querySelector(".t3x-fs-pos"); return { label: row.querySelector(".t3x-fs-label").textContent, h: row.offsetHeight, meta: row.querySelector(".t3x-fs-meta").offsetHeight,
@@ -219,9 +190,9 @@ test("Q2: the closed menu's face ends with the hidden mark, as the open row does
 test("Q3: over every shipped font, pane widths 220/300/420 and heights 100 to 520, the swap never keeps Background after a dropped trait, or the score without every trait and Technical", { timeout: 300_000, skip: SKIP }, async () => {
   // extras.js with __T3X_TEST__ set only exposes its pure core and does not start the app, so this page is its own load.
   Object.assign(server, { core: true, records: "shipped", aboutMode: "ok", body: "" });
-  await send("Emulation.setDeviceMetricsOverride", { width: 1512, height: 945, deviceScaleFactor: 1, mobile: false });
-  await send("Page.navigate", { url: url() });
-  await ev(`(async () => { for (let i = 0; i < 100; i++) { if (window.__T3X_TEST__?.core) return 1; await new Promise((r) => setTimeout(r, 50)); } throw new Error("core did not load"); })()`);
+  await cdp.setViewport(1512, 945);
+  await cdp.navigate(url());
+  await waitForPage("!!window.__T3X_TEST__?.core", { label: "core load" });
   server.core = false;
   const res = await ev(`(async () => {
     const C = window.__T3X_TEST__.core;
@@ -277,9 +248,10 @@ test("Q4: docked, a failed details sentence is followed at once by the Hide this
   const dock = async (aboutMode, family) => {
     await load({ records: "shipped", aboutMode, body, settings: { ...SETTINGS, popMove: true, fontMain: { family, size: null } } });
     await openFonts();
-    await ev(`[...document.querySelectorAll(".t3x-font-workspace button")].find((x) => /Small card/.test(x.textContent)).click(), 1`); await sleep(900); await frames();
+    await ev(`[...document.querySelectorAll(".t3x-font-workspace button")].find((x) => /Small card/.test(x.textContent)).click(), 1`);
+    await waitForPage('document.querySelector(".t3x-font-workspace")?.dataset.mode === "dock" && !!document.querySelector(".t3x-font-docksentence")?.textContent', { label: `dock ${aboutMode} ${family}` });
+    await frames();
     assert.equal(await ev(`document.querySelector(".t3x-font-workspace").dataset.mode`), "dock");
-    await sleep(500); await frames();
     return ev(`(() => { const d = document.querySelector(".t3x-font-docksentence"), a = document.querySelector(".t3x-font-dockabout"), box = a.querySelector(".t3x-font-dockfoot"), foot = box.querySelector(".t3x-fabout-foot");
       return { shown: !!a.getClientRects().length, sentence: d.textContent, failed: d.classList.contains("t3x-font-docksentence-failed"), feet: box.querySelectorAll(".t3x-fabout-foot").length,
         directlyAfter: !!foot && d.nextElementSibling === box, footVisible: !!foot?.getClientRects().length, button: foot?.querySelector("button")?.textContent ?? null }; })()`);
@@ -299,11 +271,15 @@ const COMPOSER_AT = (top) => `<div data-testid="composer-editor" contenteditable
 const dockCover = () => ev(`(() => { const el = document.querySelector(".t3x-font-workspace"); if (!el) return null; const c = el.getBoundingClientRect(); const r = document.createRange(); r.selectNodeContents(document.getElementById("cp")); const t = r.getBoundingClientRect();
   return { mode: el.dataset.mode, coveredRows: Math.max(0, Math.round(Math.min(c.bottom, t.bottom) - Math.max(c.top, t.top))) * (c.left < t.right && t.left < c.right ? 1 : 0) }; })()`);
 async function pickComposerText() {
-  await ev(`window.__T3X_PICK_TEST__.startFontPick(), 1`); await sleep(900);
+  await ev(`window.__T3X_PICK_TEST__.startFontPick(), 1`);
+  await waitForPage('document.documentElement.hasAttribute("data-t3x-picking") && !document.body.textContent.includes("Reading this screen\'s fonts")', { label: "font pick ready" });
+  await frames();
   const p = await ev(`(() => { const r = document.createRange(); r.selectNodeContents(document.getElementById("cp")); const t = r.getClientRects()[0]; return { x: t.left + 30, y: t.top + t.height / 2 }; })()`);
-  await mouse("mouseMoved", p.x, p.y); await sleep(300);
+  await mouse("mouseMoved", p.x, p.y);
+  await frames();
   await mouse("mousePressed", p.x, p.y); await mouse("mouseReleased", p.x, p.y);
-  await sleep(2500); await frames();
+  await waitForPage('document.querySelector(".t3x-font-workspace")?.dataset.mode === "dock" && document.querySelector(".t3x-font-docksentence")?.classList.contains("t3x-font-docksentence-failed")', { label: "docked with failed sentence" });
+  await frames();
 }
 test("Q4 late: a pick places the card, then the failed sentence and foot arrive, and the card stays clear of that text", { timeout: 120_000, skip: SKIP }, async () => {
   await load({ width: 620, height: 1100, records: "shipped", aboutMode: "fail", body: COMPOSER_AT(600), settings: { ...SETTINGS, popMove: true, fontPicker: true } });
@@ -316,17 +292,23 @@ test("Q4 late: a pinned failed card stays inside the window when the window gets
   await load({ width: 620, height: 1100, records: "shipped", aboutMode: "fail", body: COMPOSER_AT(600), settings: { ...SETTINGS, popMove: true, fontPicker: true } });
   await pickComposerText();
   assert.equal((await dockCover())?.mode, "dock");
-  await send("Emulation.setDeviceMetricsOverride", { width: 620, height: 500, deviceScaleFactor: 1, mobile: false }); await sleep(1200); await frames();
+  await cdp.setViewport(620, 500);
+  await waitForPage('innerHeight === 500 && document.querySelector(\'.t3x-font-workspace[data-mode="dock"]\')?.getBoundingClientRect().bottom <= 500', { label: "shortened viewport dock fit" });
+  await frames();
   const r = await ev(`(() => { const el = document.querySelector('.t3x-font-workspace[data-mode="dock"]'); const bar = el?.querySelector('.t3x-font-dockbar'); return el ? { bottom: el.getBoundingClientRect().bottom, bar: bar ? bar.getBoundingClientRect().bottom : 0, vh: innerHeight } : null; })()`);
   assert.ok(r, "the card is still docked");
   assert.ok(r.bottom <= r.vh && r.bar <= r.vh, `card bottom ${r.bottom} / foot bar ${r.bar} past the ${r.vh} px window`);
 });
-test("Q4 late: details failed more than a minute ago, so a later pick places the card before the retry answers, and it stays clear", { timeout: 200_000, skip: SKIP }, async () => {
+test("Q4 late: details failed more than a minute ago, so a later pick places the card before the retry answers, and it stays clear", { timeout: 60_000, skip: SKIP }, async () => {
   await load({ width: 620, height: 1100, records: "shipped", aboutMode: "fail", body: COMPOSER_AT(600), settings: { ...SETTINGS, popMove: true, fontPicker: true } });
   await openFonts("Message composer");
-  await ev(`document.querySelector('[aria-label="Close Fonts"]').click(), 1`); await sleep(500);
-  await sleep(61_000);
+  const hitsAfterFirstFail = server.aboutHits;
+  assert.ok(hitsAfterFirstFail >= 1, "initial /font-about attempt failed");
+  await ev(`document.querySelector('[aria-label="Close Fonts"]').click(), 1`);
+  await waitForPage('!document.querySelector(".t3x-font-workspace")', { label: "Fonts closed" });
+  await clock.advance(61_000);
   await pickComposerText();
+  assert.ok(server.aboutHits > hitsAfterFirstFail, "retry fired once the 60 s cooldown elapsed");
   const end = await dockCover();
   assert.equal(end?.mode, "dock");
   assert.equal(end.coveredRows, 0, `the card covers ${end.coveredRows} px of the height of the composer text just picked`);

@@ -13,8 +13,8 @@ const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-extras-install-"));
 process.on("exit", () => fs.rmSync(scratch, { recursive: true, force: true }));
 
-function run(root, extra = {}, checkout = src) {
-  return spawnSync("/bin/bash", [path.join(checkout, "install.sh")], {
+function run(root, extra = {}, checkout = src, args = []) {
+  return spawnSync("/bin/bash", [path.join(checkout, "install.sh"), ...args], {
     encoding: "utf8",
     timeout: 60000,
     env: { ...process.env, HOME: root, T3X_EXTRAS_INSTALL_ROOT: root, T3X_NODE: process.execPath, ...extra },
@@ -30,9 +30,15 @@ test("a test-root install signs the served files and keeps the given node path",
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Installed under the test root/);
   assert.match(result.stderr, /version manager/);
+  assert.doesNotMatch(result.stdout + result.stderr, /App Management/, "only the keeper needs App Management");
   assert.doesNotMatch(result.stdout + result.stderr, /Loaded com\.cornishandy\.t3-extras on/);
   const home = path.join(root, ".local/share/t3-extras");
   assert.equal(fs.statSync(home).mode & 0o777, 0o700);
+  assert.equal(fs.existsSync(path.join(home, "sql-worker-host.mjs")), true);
+  for (const retired of ["grouping.mjs", "grouping-core.mjs", "grouping-sql-worker.mjs"]) {
+    assert.equal(fs.existsSync(path.join(home, retired)), false, `${retired} is retired`);
+  }
+  assert.deepEqual(fs.readdirSync(path.join(home, "public")).filter((n) => n.startsWith(".stage-")), []);
   assert.equal(fs.statSync(path.join(home, "signing-key.pem")).mode & 0o777, 0o600);
   assert.equal(fs.lstatSync(path.join(home, "signing-key.pem")).isSymbolicLink(), false);
   const spki = JSON.parse(fs.readFileSync(path.join(home, "loader-key.json"), "utf8")).spki;
@@ -54,12 +60,151 @@ test("a test-root install signs the served files and keeps the given node path",
   assert.equal(JSON.parse(fs.readFileSync(path.join(home, "loader-key.json"), "utf8")).spki, spki);
 
   const pem = fs.readFileSync(path.join(home, "signing-key.pem"));
+  const pubBefore = ["extras.js", "extras.css", "extras.sig"].map((n) => fs.readFileSync(path.join(home, "public", n)));
   fs.writeFileSync(path.join(home, "loader-key.json"), `${JSON.stringify({ spki: "AAAA" })}\n`, { mode: 0o600 });
   const refused = run(root, { T3X_NODE: link });
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /do not match/);
   assert.equal(fs.readFileSync(path.join(home, "signing-key.pem")).equals(pem), true);
   assert.equal(JSON.parse(fs.readFileSync(path.join(home, "loader-key.json"), "utf8")).spki, "AAAA");
+  assert.deepEqual(["extras.js", "extras.css", "extras.sig"].map((n) => fs.readFileSync(path.join(home, "public", n))), pubBefore, "failed sign leaves live public bundle untouched");
+  assert.deepEqual(fs.readdirSync(path.join(home, "public")).filter((n) => n.startsWith(".stage-")), []);
+});
+
+test("removes retired grouping modules, skips restart on public-only edits, replaces server.log symlinks, and --uninstall cleans up", () => {
+  const root = fs.mkdtempSync(path.join(scratch, "smart-"));
+  const checkout = path.join(root, "src-copy");
+  fs.cpSync(src, checkout, { recursive: true, filter: (file) => !["test", "tools", "task-output"].includes(path.basename(file)) });
+  const home = path.join(root, ".local/share/t3-extras");
+  const plist = path.join(root, "Library/LaunchAgents/com.cornishandy.t3-extras.plist");
+  const restartLog = path.join(root, "restarts.log");
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, "grouping.mjs"), "// old\n");
+  const target = path.join(root, "symlink-target.txt");
+  fs.writeFileSync(target, "keep\n", { mode: 0o644 });
+  fs.symlinkSync(target, path.join(home, "server.log"));
+
+  const first = run(root, { T3X_EXTRAS_RESTART_LOG: restartLog }, checkout);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(fs.existsSync(path.join(home, "grouping.mjs")), false, "retired grouping.mjs deleted on upgrade");
+  assert.equal(fs.lstatSync(path.join(home, "server.log")).isSymbolicLink(), false);
+  assert.equal(fs.lstatSync(path.join(home, "server.log")).mode & 0o777, 0o600);
+  assert.equal(fs.readFileSync(target, "utf8"), "keep\n");
+
+  // Public-only change should not trigger a LaunchAgent restart.
+  fs.appendFileSync(path.join(checkout, "public/extras.css"), "\n/* harmless test comment */\n");
+  const pubOnly = run(root, { T3X_EXTRAS_RESTART_LOG: restartLog }, checkout);
+  assert.equal(pubOnly.status, 0, pubOnly.stderr);
+
+  // Backend .mjs change should trigger a restart.
+  fs.appendFileSync(path.join(checkout, "lib.mjs"), "\n// harmless backend change\n");
+  const backend = run(root, { T3X_EXTRAS_RESTART_LOG: restartLog }, checkout);
+  assert.equal(backend.status, 0, backend.stderr);
+
+  assert.deepEqual(fs.readFileSync(restartLog, "utf8").trim().split("\n"), ["restart", "hot-reload", "restart"]);
+
+  // Verify immutable release dir + active.json pointer exist and match signed bundle.
+  const active = JSON.parse(fs.readFileSync(path.join(home, "public/active.json"), "utf8"));
+  assert.match(active.dir, /^releases\/[a-f0-9]+-[a-f0-9]{8}$/);
+  for (const name of ["extras.js", "extras.css", "extras.sig"]) {
+    assert.equal(
+      fs.readFileSync(path.join(home, "public", active.dir, name)).equals(fs.readFileSync(path.join(home, "public", name))),
+      true,
+      `active release ${name} matches top-level mirror`,
+    );
+  }
+
+  // Interrupted install after backend copy leaves .restart-needed so the retry forces restart, not hot-reload.
+  const savedLoaderKey = fs.readFileSync(path.join(home, "loader-key.json"));
+  fs.appendFileSync(path.join(checkout, "lib.mjs"), "\n// backend change before failed sign\n");
+  fs.writeFileSync(path.join(home, "loader-key.json"), `${JSON.stringify({ spki: "BROKEN" })}\n`, { mode: 0o600 });
+  const failedAfterCopy = run(root, { T3X_EXTRAS_RESTART_LOG: restartLog }, checkout);
+  assert.notEqual(failedAfterCopy.status, 0);
+  assert.equal(fs.existsSync(path.join(home, ".restart-needed")), true, ".restart-needed persists when signing fails after backend copy");
+  fs.writeFileSync(path.join(home, "loader-key.json"), savedLoaderKey, { mode: 0o600 });
+  const retry = run(root, { T3X_EXTRAS_RESTART_LOG: restartLog }, checkout);
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.equal(fs.existsSync(path.join(home, ".restart-needed")), false, ".restart-needed cleared after successful retry");
+  assert.deepEqual(fs.readFileSync(restartLog, "utf8").trim().split("\n"), ["restart", "hot-reload", "restart", "restart"]);
+
+  // Post-flip top-level mirror failure (e.g. EISDIR/ENOSPC on public/extras.css after active.json flips)
+  // must preserve the published immutable release so the signed bundle never tears!
+  fs.appendFileSync(path.join(checkout, "public/extras.js"), "\n/* v-mirror-fail */\n");
+  fs.rmSync(path.join(home, "public/extras.css"), { force: true });
+  fs.mkdirSync(path.join(home, "public/extras.css"));
+  const mirrorFail = run(root, { T3X_EXTRAS_RESTART_LOG: restartLog }, checkout);
+  assert.notEqual(mirrorFail.status, 0, "mirror write failure exits non-zero");
+  const activeAfterFail = JSON.parse(fs.readFileSync(path.join(home, "public/active.json"), "utf8"));
+  const relPath = path.join(home, "public", activeAfterFail.dir);
+  assert.equal(fs.existsSync(relPath), true, "published immutable release preserved after post-flip mirror error");
+  const relJs = fs.readFileSync(path.join(relPath, "extras.js"));
+  const relCss = fs.readFileSync(path.join(relPath, "extras.css"));
+  const relSig = fs.readFileSync(path.join(relPath, "extras.sig"), "utf8").trim();
+  const relVer = payloadVersion(relJs, relCss);
+  const relKey = crypto.createPrivateKey(fs.readFileSync(path.join(home, "signing-key.pem"), "utf8"));
+  assert.equal(relVer, activeAfterFail.version);
+  assert.equal(relJs.toString("utf8").includes("/* v-mirror-fail */"), true);
+  assert.equal(crypto.verify("sha256", signedBytes(relVer, relCss, relJs), { key: relKey, dsaEncoding: "ieee-p1363" }, Buffer.from(relSig, "base64")), true, "active release signature remains 100% valid despite failed top-level mirror");
+  fs.rmSync(path.join(home, "public/extras.css"), { recursive: true, force: true });
+
+  const removed = run(root, {}, checkout, ["--uninstall"]);
+  assert.equal(removed.status, 0, removed.stderr);
+  assert.equal(fs.existsSync(home), false);
+  assert.equal(fs.existsSync(plist), false);
+});
+
+test("Node font verifier checks sha256, rejects mismatches, and prunes stray files", () => {
+  const root = fs.mkdtempSync(path.join(scratch, "fonts-node-"));
+  const checkout = path.join(root, "src-copy");
+  fs.cpSync(src, checkout, { recursive: true, filter: (file) => !["test", "tools", "task-output"].includes(path.basename(file)) });
+  const localFonts = path.join(root, "local-fonts");
+  fs.mkdirSync(localFonts, { recursive: true });
+  const aBytes = Buffer.from("fake-woff2-a");
+  const bBytes = Buffer.from("fake-license-b");
+  fs.writeFileSync(path.join(localFonts, "a-latin-400.woff2"), aBytes);
+  fs.writeFileSync(path.join(localFonts, "LICENSE-a.txt"), bBytes);
+  const miniManifest = {
+    listVersion: 99,
+    files: [
+      { file: "a-latin-400.woff2", url: "https://example.invalid/a.woff2", sha256: sha(path.join(localFonts, "a-latin-400.woff2")) },
+      { file: "LICENSE-a.txt", url: "https://example.invalid/LICENSE-a.txt", sha256: sha(path.join(localFonts, "LICENSE-a.txt")) },
+    ],
+    families: [],
+  };
+  fs.writeFileSync(path.join(checkout, "fonts.json"), `${JSON.stringify(miniManifest)}\n`);
+  const home = path.join(root, ".local/share/t3-extras");
+  fs.mkdirSync(path.join(home, "fonts"), { recursive: true });
+  fs.writeFileSync(path.join(home, "fonts", "stray.woff2"), "delete-me");
+
+  const ok = run(root, { T3X_FONTS_DIR: localFonts }, checkout);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.deepEqual(fs.readdirSync(path.join(home, "fonts")).sort(), ["LICENSE-a.txt", "a-latin-400.woff2"]);
+  assert.equal(fs.lstatSync(path.join(home, "fonts", "a-latin-400.woff2")).mode & 0o777, 0o600);
+
+  // Tamper with installed file + bad source sha256 -> refuses install.
+  fs.writeFileSync(path.join(home, "fonts", "a-latin-400.woff2"), "corrupt");
+  fs.writeFileSync(path.join(localFonts, "a-latin-400.woff2"), "wrong-bytes");
+  const bad = run(root, { T3X_FONTS_DIR: localFonts }, checkout);
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, /sha256 mismatch/);
+});
+
+test("tools/fonts.mjs helpers: numeric Chrome version sort skips .DS_Store and font fallback checks T3X_FONTS_DIR", async () => {
+  const { newestChromeVersion, resolveFontFile } = await import("../tools/fonts.mjs");
+  assert.equal(newestChromeVersion([".DS_Store", "99.0.4844.51", "141.0.7390.54", "140.0.1", "notes"]), "141.0.7390.54");
+  assert.equal(newestChromeVersion([".DS_Store"]), null);
+  const d1 = fs.mkdtempSync(path.join(scratch, "f1-"));
+  const d2 = fs.mkdtempSync(path.join(scratch, "f2-"));
+  const fakeHome = fs.mkdtempSync(path.join(scratch, "fhome-"));
+  const d3 = path.join(fakeHome, ".local/share/t3-extras/fonts");
+  fs.mkdirSync(d3, { recursive: true });
+  fs.writeFileSync(path.join(d1, "only-dl.woff2"), "1");
+  fs.writeFileSync(path.join(d2, "from-env.woff2"), "2");
+  fs.writeFileSync(path.join(d3, "from-home.woff2"), "3");
+  assert.equal(resolveFontFile("only-dl.woff2", d1, { envDir: d2, homeDir: fakeHome }), path.join(d1, "only-dl.woff2"));
+  assert.equal(resolveFontFile("from-env.woff2", d1, { envDir: d2, homeDir: fakeHome }), path.join(d2, "from-env.woff2"));
+  assert.equal(resolveFontFile("from-home.woff2", d1, { envDir: d2, homeDir: fakeHome }), path.join(d3, "from-home.woff2"));
+  assert.throws(() => resolveFontFile("missing.woff2", d1, { envDir: d2, homeDir: fakeHome }), /missing font file/);
 });
 
 test("refuses to silently downgrade a newer fonts.json listVersion unless T3X_ALLOW_DOWNGRADE=1", () => {

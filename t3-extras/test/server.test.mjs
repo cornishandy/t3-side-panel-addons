@@ -9,8 +9,9 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import {
-  guard, usageView, labsFromView, chainView, normId, diagEntry,
+  guard, usageView, labsFromView, indexHandoverState, chainView, normId, diagEntry,
 } from "../lib.mjs";
+import { writeAtomicPrivate } from "../private-file.mjs";
 import { TOKEN, withToken, writeToken } from "./helpers/token.mjs";
 
 const SRC = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -86,6 +87,11 @@ test("chain position comes from the history; bare and mcp: ids are the same thre
   assert.equal(chainView(STATE, "ffffffff-0000-4000-8000-000000000009"), null);
   assert.equal(chainView({}, "x"), null);
   assert.equal(chainView(null, "x"), null);
+  // Pre-indexed handover state matches raw chainView identically in O(1)
+  const indexed = indexHandoverState(STATE);
+  assert.deepEqual(chainView(indexed, "c0ffee00-0000-4000-8000-000000000002"), second);
+  assert.deepEqual(chainView(indexed, "mcp:dcd3273e-870d-4000-8000-000000000001"), first);
+  assert.deepEqual(chainView(indexed, "deadbeef-0000-4000-8000-000000000003"), solo);
 });
 
 const RAW = {
@@ -166,6 +172,17 @@ test("diag keeps only allowlisted keys with valid values: counts, flags, fixed w
   assert.deepEqual(out, { cards: "4", route: "thread", local: "true", "f.header": "on", cardH: "89|68", marker: "bar", usageAgeS: "none" });
   assert.deepEqual(diagEntry(new URLSearchParams("cards=1&cards=2")), { cards: "1" });
   assert.deepEqual(diagEntry(new URLSearchParams("fh=false&fb=true&fm=true&fm=yes")), { fh: "false", fb: "true", fm: "true" });
+  // Silent selector-drift & worker-timing canaries accept numeric/fixed-word values and drop free text
+  assert.deepEqual(diagEntry(new URLSearchParams({
+    cUsage: "1", cMermaid: "ok", cQuestions: "missing", cOutline: "0", cHead: "off",
+    wSettleMs: "22", wTimesMs: "14", wNeedsErr: "timeout",
+  })), {
+    cUsage: "1", cMermaid: "ok", cQuestions: "missing", cOutline: "0", cHead: "off",
+    wSettleMs: "22", wTimesMs: "14", wNeedsErr: "timeout",
+  });
+  assert.deepEqual(diagEntry(new URLSearchParams({
+    cUsage: "secret title", cMermaid: "/Users/me", wSettleMs: "-5", wTimesMs: "12ms", wNeedsErr: "free text",
+  })), {});
 });
 
 // ---------- the running service ----------
@@ -180,7 +197,7 @@ before(async () => {
   writeToken(dir);
   fs.mkdirSync(path.join(dir, "public"), { recursive: true });
   fs.mkdirSync(path.join(dir, "fonts"));
-  for (const f of ["server.mjs", "lib.mjs", "history.mjs", "burn.mjs", "burn-core.mjs", "burn-sql-worker.mjs", "fonts.json", "payload.mjs", "private-file.mjs"]) fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
+  for (const f of ["server.mjs", "lib.mjs", "history.mjs", "sql-worker-host.mjs", "burn.mjs", "burn-core.mjs", "burn-sql-worker.mjs", "fonts.json", "payload.mjs", "private-file.mjs"]) fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
   // "About this font" records, with a build-side field slipped in that must never be served.
   const about = JSON.parse(fs.readFileSync(path.join(SRC, "font-about.json"), "utf8"));
   about.records["Klee One"] = { ...about.records["Klee One"], sources: [{ claim: "x", source: "tech-mac.json:copyright" }] };
@@ -387,7 +404,7 @@ test("a failed refresh is unavailable, only a different reply is changed", async
   const fixture = path.join(tmp,"reading");
   fs.mkdirSync(fixture);
   fs.cpSync(path.join(install,"public"), path.join(fixture,"public"), {recursive:true});
-  for (const f of ["settle.mjs","settle-core.mjs","settle-sql-worker.mjs","needs-core.mjs","fonts.json","font-about.json"])
+  for (const f of ["sql-worker-host.mjs","private-file.mjs","settle.mjs","settle-core.mjs","settle-sql-worker.mjs","needs-core.mjs","fonts.json","font-about.json"])
     fs.copyFileSync(path.join(SRC,f), path.join(fixture,f));
   writeToken(fixture);
   fs.writeFileSync(path.join(fixture,"needs.mjs"),"export const createNeeds = () => ({tick:async()=>({ok:false,error:'timeout'})});"); // Done never waits for it
@@ -440,4 +457,163 @@ test("usageView preserves an independent Fable reset timestamp from scoped or co
     claude: { windows: [], scoped: [{ model: "Fable", used: 91 }], conserve: { fable_reset: 1798491600 } },
   }, now);
   assert.deepEqual(fromConserve.claude.scoped, [{ model: "Fable", usedPct: 91, resetsAt: 1798491600 * 1000 }]);
+});
+
+test("/grouping shim, /thread-times, and snapshot endpoints serve weak ETags and 304 Not Modified", async (t) => {
+  const dir = path.join(tmp, "etag-srv");
+  fs.mkdirSync(path.join(dir, "public"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "fonts"), { recursive: true });
+  for (const f of [
+    "server.mjs", "lib.mjs", "history.mjs", "sql-worker-host.mjs", "burn.mjs", "burn-core.mjs", "burn-sql-worker.mjs",
+    "thread-times.mjs", "thread-times-sql-worker.mjs", "settle.mjs", "settle-core.mjs", "settle-sql-worker.mjs",
+    "needs.mjs", "needs-core.mjs", "needs-sql-worker.mjs", "fonts.json", "font-about.json", "payload.mjs", "private-file.mjs",
+  ]) {
+    fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
+  }
+  fs.writeFileSync(path.join(dir, "public/extras.js"), "void 0;");
+  fs.writeFileSync(path.join(dir, "public/extras.css"), "html{}");
+  writeToken(dir);
+  const dbPath = path.join(tmp, "etag.sqlite");
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE orchestration_v2_projection_threads (
+        thread_id TEXT PRIMARY KEY, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        archived_at TEXT, deleted_at TEXT, payload_json TEXT NOT NULL
+      );
+      CREATE TABLE orchestration_v2_projection_messages (
+        message_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, role TEXT NOT NULL,
+        run_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL, streaming INTEGER DEFAULT 0
+      );
+      CREATE TABLE orchestration_v2_projection_runs (thread_id TEXT, ordinal INTEGER, status TEXT, requested_at TEXT);
+      CREATE TABLE orchestration_v2_projection_runtime_requests (thread_id TEXT, status TEXT);
+      CREATE TABLE orchestration_events (sequence INTEGER PRIMARY KEY, aggregate_kind TEXT, stream_id TEXT, event_type TEXT, occurred_at TEXT, payload_json TEXT);
+    `);
+    db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?)").run(
+      "t-shim", "2026-12-10T10:00:00.000Z", "2026-12-13T05:00:00.000Z", null, null,
+      JSON.stringify({ title: "PRIVATE TITLE", settledAt: "2026-12-13T04:50:00.000Z", snoozedUntil: "2026-12-14T05:00:00.000Z" }),
+    );
+    db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+      "m-u1", "t-shim", "user", "r1", "2026-12-13T04:00:00.000Z", "2026-12-13T04:00:00.000Z", JSON.stringify({ text: "PRIVATE BODY" }), 0,
+    );
+    db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+      "m-a1", "t-shim", "assistant", "r1", "2026-12-13T04:05:00.000Z", "2026-12-13T04:05:00.000Z", JSON.stringify({ text: "PRIVATE REPLY" }), 0,
+    );
+    db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?)").run("t-shim", 1, "completed", "2026-12-13T04:00:00.000Z");
+  } finally {
+    db.close();
+  }
+
+  // Also pre-seed an oversized >256KB server.log to verify startup rotation!
+  const srvLog = path.join(dir, "server.log");
+  fs.writeFileSync(srvLog, "X".repeat(260 * 1024), { mode: 0o644 });
+
+  const srv = await startServer({ T3X_DIR: dir, T3X_STATEV2: dbPath });
+  t.after(() => srv.child.kill());
+
+  // Verify startup server.log rotation to server.log.1 with mode 0600
+  const rotated = `${srvLog}.1`;
+  assert.equal(fs.existsSync(rotated), true, "oversized server.log should rotate to server.log.1");
+  assert.equal(fs.lstatSync(rotated).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(rotated).size, 260 * 1024);
+  assert.equal(fs.lstatSync(srvLog).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(srvLog).size, 0);
+
+  // Verify symlink server.log is refused (O_NOFOLLOW) and target stays untouched
+  const symDir = path.join(tmp, "rot-sym");
+  fs.mkdirSync(symDir, { recursive: true });
+  const symTarget = path.join(symDir, "target.log");
+  fs.writeFileSync(symTarget, "Y".repeat(260 * 1024), { mode: 0o644 });
+  const symLog = path.join(symDir, "server.log");
+  fs.symlinkSync(symTarget, symLog);
+  const { rotateServerLog } = await import("../server.mjs");
+  assert.equal(rotateServerLog(symLog), false);
+  assert.equal(fs.existsSync(`${symLog}.1`), false);
+  assert.equal(fs.statSync(symTarget).size, 260 * 1024);
+  assert.equal(fs.lstatSync(symTarget).mode & 0o777, 0o644);
+
+  // /grouping auth & compatibility shim backed by thread-times
+  assert.equal((await bare("/grouping", { Origin: "t3code://app" }, "GET", srv.port)).status, 403);
+  const g1 = await get("/grouping", { Origin: "t3code://app" }, "GET", srv.port);
+  assert.equal(g1.status, 200);
+  assert.match(g1.headers.etag || "", /^W\/"[0-9a-f]+-[0-9a-f]{16}"$/);
+  assert.doesNotMatch(g1.body, /PRIVATE/);
+  const gj = JSON.parse(g1.body);
+  assert.equal(gj.ok, true);
+  assert.equal(gj.localEnvironmentId, ENV);
+  assert.deepEqual(gj.threads, [{
+    id: "t-shim",
+    ageAt: Date.parse("2026-12-13T04:00:00.000Z"),
+    settledAt: Date.parse("2026-12-13T04:50:00.000Z"),
+    snoozedUntil: Date.parse("2026-12-14T05:00:00.000Z"),
+  }]);
+
+  // Every snapshot endpoint answers with weak ETag and 304 Not Modified on matching If-None-Match
+  for (const route of ["/grouping", "/thread-times", "/settle", "/burn", "/needs", "/history"]) {
+    const r1 = await get(route, { Origin: "t3code://app" }, "GET", srv.port);
+    assert.equal(r1.status, 200, route);
+    assert.match(r1.headers.etag || "", /^W\/"[0-9a-f]+-[0-9a-f]{16}"$/, `${route} should return weak ETag`);
+    const r304 = await get(route, { Origin: "t3code://app", "If-None-Match": r1.headers.etag }, "GET", srv.port);
+    assert.equal(r304.status, 304, `${route} should return 304 on matching ETag`);
+    assert.equal(r304.body, "", `${route} 304 has empty body`);
+    assert.equal(r304.headers.etag, r1.headers.etag);
+  }
+});
+
+test("writeAtomicPrivate writes mode 0600 atomically with no leftover temp files", () => {
+  const dir = path.join(tmp, "atomic-test");
+  const target = path.join(dir, "secret.json");
+  writeAtomicPrivate(target, '{"ok":true}\n', { mkdir: true });
+  assert.equal(fs.readFileSync(target, "utf8"), '{"ok":true}\n');
+  assert.equal(fs.lstatSync(target).mode & 0o777, 0o600);
+  writeAtomicPrivate(target, '{"ok":2}\n');
+  assert.equal(fs.readFileSync(target, "utf8"), '{"ok":2}\n');
+  assert.deepEqual(fs.readdirSync(dir), ["secret.json"]);
+});
+
+test("/state includes current bundle version and public/active.json serves atomic immutable releases", async (t) => {
+  const dir = path.join(tmp, "active-release-srv");
+  const rel1 = path.join(dir, "public/releases/v1-aaaa");
+  const rel2 = path.join(dir, "public/releases/v2-bbbb");
+  fs.mkdirSync(rel1, { recursive: true });
+  fs.mkdirSync(rel2, { recursive: true });
+  fs.mkdirSync(path.join(dir, "fonts"), { recursive: true });
+  for (const f of [
+    "server.mjs", "lib.mjs", "history.mjs", "sql-worker-host.mjs", "burn.mjs", "burn-core.mjs", "burn-sql-worker.mjs",
+    "thread-times.mjs", "thread-times-sql-worker.mjs", "settle.mjs", "settle-core.mjs", "settle-sql-worker.mjs",
+    "needs.mjs", "needs-core.mjs", "needs-sql-worker.mjs", "fonts.json", "font-about.json", "payload.mjs", "private-file.mjs",
+  ]) {
+    fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
+  }
+  // Top-level files intentionally stale/mismatched to prove active.json release dir wins.
+  fs.writeFileSync(path.join(dir, "public/extras.js"), "/* stale top-level */");
+  fs.writeFileSync(path.join(dir, "public/extras.css"), "/* stale */");
+  fs.writeFileSync(path.join(dir, "public/extras.sig"), "STALE_SIG\n");
+  fs.writeFileSync(path.join(rel1, "extras.js"), "window.__rel = 1;");
+  fs.writeFileSync(path.join(rel1, "extras.css"), "html { --v: 1; }");
+  fs.writeFileSync(path.join(rel1, "extras.sig"), "SIG_V1\n");
+  fs.writeFileSync(path.join(rel2, "extras.js"), "window.__rel = 2;");
+  fs.writeFileSync(path.join(rel2, "extras.css"), "html { --v: 2; }");
+  fs.writeFileSync(path.join(rel2, "extras.sig"), "SIG_V2\n");
+  writeAtomicPrivate(path.join(dir, "public/active.json"), JSON.stringify({ dir: "releases/v1-aaaa" }) + "\n");
+  writeToken(dir);
+
+  const srv = await startServer({ T3X_DIR: dir });
+  t.after(() => srv.child.kill());
+
+  const ver1 = (await get("/version", { Origin: "t3code://app" }, "GET", srv.port)).body.trim();
+  const st1 = JSON.parse((await get("/state", { Origin: "t3code://app" }, "GET", srv.port)).body);
+  assert.equal(st1.version, ver1, "/state includes matching bundle version for automatic /diag check-in");
+  assert.equal((await get("/extras.js", { Origin: "t3code://app" }, "GET", srv.port)).body, "window.__rel = 1;");
+  assert.equal((await get("/extras.sig", { Origin: "t3code://app" }, "GET", srv.port)).body, "SIG_V1\n");
+
+  // Atomically flip active.json to rel2 and verify currentFiles() switches cleanly after the 1 s stat interval.
+  writeAtomicPrivate(path.join(dir, "public/active.json"), JSON.stringify({ dir: "releases/v2-bbbb" }) + "\n");
+  await new Promise((r) => setTimeout(r, 1150));
+  const ver2 = (await get("/version", { Origin: "t3code://app" }, "GET", srv.port)).body.trim();
+  assert.notEqual(ver2, ver1);
+  assert.equal((await get("/extras.js", { Origin: "t3code://app" }, "GET", srv.port)).body, "window.__rel = 2;");
+  assert.equal((await get("/extras.sig", { Origin: "t3code://app" }, "GET", srv.port)).body, "SIG_V2\n");
+  const st2 = JSON.parse((await get("/state", { Origin: "t3code://app" }, "GET", srv.port)).body);
+  assert.equal(st2.version, ver2);
 });

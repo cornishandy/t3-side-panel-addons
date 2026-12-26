@@ -30,7 +30,9 @@ function isHousekeeping(p) {
 }
 
 export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
-  const db = new DatabaseSync(`file:${statev2}?mode=ro`, { readOnly: true, timeout: 1500 });
+  const url = pathToFileURL(statev2);
+  url.search = "?mode=ro";
+  const db = new DatabaseSync(url, { readOnly: true, timeout: 1500 });
   try {
     db.exec("PRAGMA query_only = ON; BEGIN");
     const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
@@ -122,20 +124,22 @@ export function scanSettleFacts({ statev2, nowMs = Date.now() }) {
     // Looking for a visit across the entire history of each unopened thread
     // can exhaust the worker budget. Older evidence is optional. Unknown
     // stays unread and requires the full dwell time on a confirmed departure.
+    const eventCols = new Set(db.prepare("PRAGMA table_info(orchestration_events)").all().map((c) => c.name));
+    const visitOrderCol = eventCols.has("stream_version") ? "stream_version" : "sequence";
     const stmtLastVisit = db.prepare(`
       SELECT occurred_at, json_extract(payload_json, '$.opens.openedAt') AS opened_at
       FROM orchestration_events
       WHERE aggregate_kind = 'thread'
         AND stream_id = ?
-        AND sequence >= (
-          SELECT MIN(sequence) FROM (
-            SELECT sequence FROM orchestration_events
+        AND ${visitOrderCol} >= (
+          SELECT MIN(${visitOrderCol}) FROM (
+            SELECT ${visitOrderCol} FROM orchestration_events
             WHERE aggregate_kind = 'thread' AND stream_id = ?
-            ORDER BY sequence DESC LIMIT 32
+            ORDER BY ${visitOrderCol} DESC LIMIT 32
           )
         )
         AND event_type = 'thread.visit-recorded'
-      ORDER BY sequence DESC
+      ORDER BY ${visitOrderCol} DESC
       LIMIT 1
     `);
 

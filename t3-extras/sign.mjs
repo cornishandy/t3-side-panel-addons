@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { payloadVersion, signedBytes } from "./payload.mjs";
+import { writeAtomicPrivate } from "./private-file.mjs";
 
 const KEY_NAME = "signing-key.pem";
 const PUB_NAME = "loader-key.json";
@@ -33,26 +34,6 @@ function modeOk(st) {
   return (st.mode & 0o777) === 0o600 && st.uid === process.getuid();
 }
 
-function writeAtomic(dest, data) {
-  const tmp = `${dest}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
-  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW;
-  const fd = fs.openSync(tmp, flags, 0o600);
-  try {
-    fs.writeFileSync(fd, data);
-    fs.fchmodSync(fd, 0o600);
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
-  fs.renameSync(tmp, dest);
-  const out = fs.openSync(dest, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-  try {
-    fs.fchmodSync(out, 0o600);
-  } finally {
-    fs.closeSync(out);
-  }
-}
-
 function readPublic(file) {
   const st = lstat(file);
   if (!st || st.isSymbolicLink() || !st.isFile()) fail(`${path.basename(file)} is missing or not a regular file`);
@@ -69,7 +50,7 @@ function readPublic(file) {
 /** Write loader-key.json with this public key and a fresh 128-bit token. */
 function writePublic(file, spki) {
   const token = crypto.randomBytes(16).toString("hex");
-  writeAtomic(file, `${JSON.stringify({ spki, token })}\n`);
+  writeAtomicPrivate(file, `${JSON.stringify({ spki, token })}\n`);
   return token;
 }
 
@@ -95,7 +76,7 @@ export function ensureKey(dir) {
     const { privateKey, publicKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
     const pem = privateKey.export({ type: "pkcs8", format: "pem" });
     const spki = publicKey.export({ type: "spki", format: "der" }).toString("base64");
-    writeAtomic(keyPath, pem);
+    writeAtomicPrivate(keyPath, pem);
     return { spki, token: writePublic(pubPath, spki), privateKey };
   }
 
@@ -124,7 +105,7 @@ export function signInstalled(dir) {
   const css = fs.readFileSync(path.join(dir, "public", "extras.css"));
   const version = payloadVersion(js, css);
   const sig = signPayload(privateKey, version, css, js);
-  writeAtomic(path.join(dir, "public", "extras.sig"), `${sig}\n`);
+  writeAtomicPrivate(path.join(dir, "public", "extras.sig"), `${sig}\n`);
   return { version, sig };
 }
 

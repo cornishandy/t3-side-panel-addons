@@ -9,31 +9,34 @@
  *  - Hidden header pill (inline vs 2-line wrap, aria-hidden, button aria-label append & restore).
  *  - Clean W.t3xTeardown() removal of every node, attribute, and tooltip.
  */
-import test from "node:test";
+import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { projectDisplayThreads } from "../needs-core.mjs";
+import { launchCdpBrowser, resolveChromePath } from "./helpers/cdp-browser.mjs";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 const JS = fs.readFileSync(path.join(SRC, "public/extras.js"), "utf8");
 const CSS = fs.readFileSync(path.join(SRC, "public/extras.css"), "utf8");
 
-function newestHeadlessChrome() {
-  const root = path.join(os.homedir(), ".t3/tools/chrome-headless-shell/mac-arm64");
-  const versions = fs.existsSync(root) ? fs.readdirSync(root).filter((v) => /^\d+(\.\d+)+$/.test(v)) : [];
-  versions.sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
-  return path.join(root, versions[0] ?? "missing", "chrome-headless-shell");
-}
+let cdp, clock;
+
+before(async () => {
+  const chromePath = resolveChromePath();
+  assert.ok(fs.existsSync(chromePath), `headless Chrome missing: ${chromePath}`);
+  cdp = await launchCdpBrowser({ chromePath, width: 1280, height: 860, hideScrollbars: false, prefix: "t3x-needs-browser-" });
+  clock = await cdp.installClock();
+});
+
+after(async () => {
+  await cdp?.close();
+});
 
 test("Needs you pills render cleanly in headless Chrome across dark/light, 5230 folder rows, narrow widths, burn, tooltip, headers & teardown", { timeout: 60_000 }, async () => {
-  const chromePath = newestHeadlessChrome();
-  assert.ok(fs.existsSync(chromePath), `headless Chrome missing: ${chromePath}`);
-
+  await clock.reset();
   const envId = "env-local";
   const needsPayload = {
     ok: true,
@@ -150,49 +153,18 @@ test("Needs you pills render cleanly in headless Chrome across dark/light, 5230 
           </li>
         </ul>
       </div>
+      <script>localStorage.clear();</script>
       <script src="/extras.js"></script>
     </body></html>`);
   });
 
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-needs-browser-"));
-  const chrome = spawn(chromePath, ["--headless", "--disable-gpu", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], { stdio: "ignore" });
-  const timer = setTimeout(() => chrome.kill("SIGKILL"), 55_000);
-  let ws;
   try {
-    let wsUrl;
-    for (let i = 0; i < 100 && !wsUrl; i++) {
-      await new Promise((r) => setTimeout(r, 100));
-      try {
-        const [p] = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n");
-        wsUrl = (await (await fetch(`http://127.0.0.1:${p}/json/list`)).json()).find((x) => x.type === "page")?.webSocketDebuggerUrl;
-      } catch {}
-    }
-    assert.ok(wsUrl, "no debugger page");
-    ws = new WebSocket(wsUrl);
-    await new Promise((res, rej) => { ws.addEventListener("open", res, { once: true }); ws.addEventListener("error", rej, { once: true }); });
-    let id = 0;
-    const pending = new Map();
-    ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } });
-    const send = (method, params = {}) => new Promise((res) => { const n = ++id; pending.set(n, res); ws.send(JSON.stringify({ id: n, method, params })); });
-    const ev = async (expression) => {
-      const m = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-      assert.ok(!m.result?.exceptionDetails, JSON.stringify(m.result?.exceptionDetails));
-      return m.result?.result?.value;
-    };
-    await send("Runtime.enable");
-    await send("Page.enable");
-    await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
+    const { ev, waitForPage } = cdp;
+    await cdp.navigate(`http://127.0.0.1:${server.address().port}/`);
 
     // Wait for pills to render
-    const ready = await ev(`(async () => {
-      for (let i = 0; i < 80; i++) {
-        if (document.querySelector('[data-t3x="needs"]') && document.querySelector('[data-t3x="needs-hdr"]')) return true;
-        await new Promise(r => setTimeout(r, 50));
-      }
-      return false;
-    })()`);
-    assert.equal(ready, true, "Needs you pills and header pills should render");
+    await waitForPage('!!document.querySelector(\'[data-t3x="needs"]\') && !!document.querySelector(\'[data-t3x="needs-hdr"]\')', { label: "Needs you pills and header pills" });
 
     const check = await ev(`(() => {
       const folderLi = document.querySelector('li[data-thread-item="${envId}:thr-folder"]');
@@ -281,10 +253,10 @@ test("Needs you pills render cleanly in headless Chrome across dark/light, 5230 
     const refreshFolderPill = (expected) => ev(`(async () => {
       const row = document.querySelector('[data-sidebar-row="${envId}:thr-folder"]');
       window.dispatchEvent(new Event('focus'));
-      for (let i = 0; i < 80; i++) {
+      for (let i = 0; i < 120; i++) {
         const pill = row.closest('li').querySelector('[data-t3x="needs"]');
         if ((pill?.textContent ?? null) === ${JSON.stringify(expected)}) return row.getAttribute('aria-describedby');
-        await new Promise(r => setTimeout(r, 50));
+        await new Promise(r => setTimeout(r, 15));
       }
       return null;
     })()`);
@@ -312,21 +284,14 @@ test("Needs you pills render cleanly in headless Chrome across dark/light, 5230 
     assert.equal(afterTd.hdrAria, "Settled", "header aria-label restored cleanly");
     assert.equal(afterTd.narrowHdrHasAria, false, "button that originally had no aria-label has aria-label removed on teardown");
   } finally {
-    clearTimeout(timer);
-    try { ws?.close(); } catch {}
-    const exited = chrome.exitCode !== null || chrome.signalCode !== null ? Promise.resolve() : new Promise((r) => chrome.once("exit", r));
-    chrome.kill("SIGKILL");
+    server.closeAllConnections?.();
     server.close();
-    await Promise.race([exited, new Promise((r) => setTimeout(r, 3000))]);
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
 
 test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, :focus-visible, all hidden headers, resize, open-and-reveal, and Settings toggle", { timeout: 60_000 }, async () => {
-  const chromePath = newestHeadlessChrome();
-  assert.ok(fs.existsSync(chromePath), `headless Chrome missing: ${chromePath}`);
-
+  await clock.reset();
   const envId = "env-local";
   let needsPayload = {
     ok: true,
@@ -449,6 +414,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       </div>
       <button id="panel-anchor" type="button">Panel</button>
       <script>
+        localStorage.clear();
         window.__T3X_PICK_TEST__ = {};
         window.__rowClicked = 0;
         window.__scrolledToNeeds = false;
@@ -470,43 +436,11 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
   });
 
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-needs-browser2-"));
-  const chrome = spawn(chromePath, ["--headless", "--disable-gpu", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], { stdio: "ignore" });
-  const timer = setTimeout(() => chrome.kill("SIGKILL"), 55_000);
-  let ws;
   try {
-    let wsUrl;
-    for (let i = 0; i < 100 && !wsUrl; i++) {
-      await new Promise((r) => setTimeout(r, 100));
-      try {
-        const [p] = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n");
-        wsUrl = (await (await fetch(`http://127.0.0.1:${p}/json/list`)).json()).find((x) => x.type === "page")?.webSocketDebuggerUrl;
-      } catch {}
-    }
-    assert.ok(wsUrl, "no debugger page");
-    ws = new WebSocket(wsUrl);
-    await new Promise((res, rej) => { ws.addEventListener("open", res, { once: true }); ws.addEventListener("error", rej, { once: true }); });
-    let id = 0;
-    const pending = new Map();
-    ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } });
-    const send = (method, params = {}) => new Promise((res) => { const n = ++id; pending.set(n, res); ws.send(JSON.stringify({ id: n, method, params })); });
-    const ev = async (expression) => {
-      const m = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-      assert.ok(!m.result?.exceptionDetails, JSON.stringify(m.result?.exceptionDetails));
-      return m.result?.result?.value;
-    };
-    await send("Runtime.enable");
-    await send("Page.enable");
-    await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
+    const { ev, send, waitForPage } = cdp;
+    await cdp.navigate(`http://127.0.0.1:${server.address().port}/`);
 
-    const ready = await ev(`(async () => {
-      for (let i = 0; i < 80; i++) {
-        if (document.querySelector('[data-t3x="needs"]') && document.querySelector('#exp-folder-more [data-t3x="needs-hdr"]')) return true;
-        await new Promise(r => setTimeout(r, 50));
-      }
-      return false;
-    })()`);
-    assert.equal(ready, true, "Card pill and all hidden header pills should render");
+    await waitForPage('!!document.querySelector(\'[data-t3x="needs"]\') && !!document.querySelector(\'#exp-folder-more [data-t3x="needs-hdr"]\')', { label: "Card pill and hidden header pills" });
 
     // 1. Check 3-line card (+24 px lane, 10 px inset, burn center on 64 px main surface = 32 px) + all 4 header types
     const geom = await ev(`(() => {
@@ -533,11 +467,11 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
     // Expanding Show N more clears its pill and reveals settled:more with unloaded count ("1 needs you")
     const afterShelfExpand = await ev(`(async () => {
       document.querySelector('.t3x-shelf-more-btn').click();
-      for (let i = 0; i < 60; i++) {
+      for (let i = 0; i < 80; i++) {
         const settledMore = document.querySelector('#settled-more-btn [data-t3x="needs-hdr"]')?.textContent || null;
         const shelfMore = document.querySelector('.t3x-shelf-more-btn [data-t3x="needs-hdr"]')?.textContent || null;
         if (shelfMore === null && settledMore === '1 needs you') break;
-        await new Promise(r => setTimeout(r, 25));
+        await new Promise(r => setTimeout(r, 15));
       }
       return {
         shelfMoreAfter: document.querySelector('.t3x-shelf-more-btn [data-t3x="needs-hdr"]')?.textContent || null,
@@ -561,9 +495,9 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
     // 3. Click forwarding on pill -> triggers row click and scrolls target reply's Needs you row into view
     const clickRes = await ev(`(async () => {
       document.querySelector('li[data-thread-item="${envId}:thr-card"] [data-t3x="needs"]').click();
-      for (let i = 0; i < 60; i++) {
+      for (let i = 0; i < 80; i++) {
         if (window.__rowClicked >= 1 && window.__scrolledToNeeds) break;
-        await new Promise(r => setTimeout(r, 25));
+        await new Promise(r => setTimeout(r, 15));
       }
       return { clicks: window.__rowClicked, scrolled: window.__scrolledToNeeds };
     })()`);
@@ -578,10 +512,10 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       // Trigger a DOM mutation inside #side so render runs
       const marker = document.createElement('span');
       document.getElementById('side').append(marker);
-      for (let i = 0; i < 60; i++) {
+      for (let i = 0; i < 80; i++) {
         const d = row.getAttribute('aria-describedby') || '';
         if (d.includes('t3-fresh-desc') && d.includes(pill.id)) break;
-        await new Promise(r => setTimeout(r, 25));
+        await new Promise(r => setTimeout(r, 15));
       }
       marker.remove();
       return { desc: row.getAttribute('aria-describedby'), pillId: pill.id };
@@ -594,7 +528,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       side.style.width = '180px';
       const marker = document.createElement('span');
       side.append(marker);
-      await new Promise(r => setTimeout(r, 220));
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
       marker.remove();
       return Math.round(document.getElementById('card-row').getBoundingClientRect().height);
     })()`);
@@ -603,9 +537,9 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
     // 6. Settings toggle via the real ✦ panel: toggling sw-needsYou off removes all pills; toggling back on restores them
     const toggleRes = await ev(`(async () => {
       window.__T3X_PICK_TEST__.openPanel(document.getElementById('panel-anchor'));
-      for (let i = 0; i < 40; i++) {
+      for (let i = 0; i < 60; i++) {
         if (document.querySelector('details.t3x-more')) break;
-        await new Promise(r => setTimeout(r, 25));
+        await new Promise(r => setTimeout(r, 15));
       }
       const det = document.querySelector('details.t3x-more');
       if (det && !det.open) det.open = true;
@@ -614,16 +548,16 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       const initialChecked = btn.getAttribute('aria-checked');
       const labelText = btn.textContent.trim();
       btn.click();
-      for (let i = 0; i < 60; i++) {
+      for (let i = 0; i < 80; i++) {
         if (document.querySelectorAll('[data-t3x="needs"],[data-t3x="needs-hdr"]').length === 0) break;
-        await new Promise(r => setTimeout(r, 25));
+        await new Promise(r => setTimeout(r, 15));
       }
       const offCount = document.querySelectorAll('[data-t3x="needs"],[data-t3x="needs-hdr"]').length;
       const btn2 = document.querySelector('button[role="switch"][data-focus="sw-needsYou"]');
       btn2.click();
-      for (let i = 0; i < 60; i++) {
+      for (let i = 0; i < 80; i++) {
         if (document.querySelectorAll('[data-t3x="needs"],[data-t3x="needs-hdr"]').length > 0) break;
-        await new Promise(r => setTimeout(r, 25));
+        await new Promise(r => setTimeout(r, 15));
       }
       const onCount = document.querySelectorAll('[data-t3x="needs"],[data-t3x="needs-hdr"]').length;
       return { missing: false, initialChecked, labelText, offCount, onCount };
@@ -649,9 +583,9 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
         olderLi.removeAttribute('data-t3x-older');
       }, { once: true });
       btn.click();
-      for (let i = 0; i < 60; i++) {
+      for (let i = 0; i < 80; i++) {
         if (window.__olderRevealed) break;
-        await new Promise(r => setTimeout(r, 25));
+        await new Promise(r => setTimeout(r, 15));
       }
       return window.__olderRevealed;
     })()`);
@@ -668,14 +602,14 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
     const lateScroll = await ev(`(async () => {
       // Refresh /needs so thr-card targets msg-late-99 (which is NOT in the DOM yet, while msg-card-2 IS)
       document.querySelector('button[role="switch"][data-focus="sw-needsYou"]').click();
-      for (let i = 0; i < 40; i++) {
+      for (let i = 0; i < 60; i++) {
         if (document.querySelectorAll('[data-t3x="needs"]').length === 0) break;
-        await new Promise(r => setTimeout(r, 25));
+        await new Promise(r => setTimeout(r, 15));
       }
       document.querySelector('button[role="switch"][data-focus="sw-needsYou"]').click();
-      for (let i = 0; i < 60; i++) {
+      for (let i = 0; i < 80; i++) {
         if (document.querySelector('li[data-thread-item="${envId}:thr-card"] [data-t3x="needs"]')) break;
-        await new Promise(r => setTimeout(r, 25));
+        await new Promise(r => setTimeout(r, 15));
       }
 
       window.__oldScrolled = false;
@@ -684,7 +618,12 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
 
       const pill = document.querySelector('li[data-thread-item="${envId}:thr-card"] [data-t3x="needs"]');
       pill.click();
-      await new Promise(r => setTimeout(r, 5100));
+      await new Promise(r => setTimeout(r, 160)); // allow later(120, tryScrollToNeedsRow) to run
+      window.__t3xClockOffset = (window.__t3xClockOffset || 0) + 5100; // advance past old 5 s window
+      const poke5s = document.createElement('div');
+      document.getElementById('chat').append(poke5s);
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      poke5s.remove();
       const oldBeforeMount = window.__oldScrolled;
 
       // Now mount msg-late-99 with its own Needs you footer
@@ -694,9 +633,9 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       late.innerHTML = '<div class="chat-markdown"><hr><div class="chat-markdown-table-container"><table><thead><tr><th><span itemprop="settle-no">🔴 Don\\'t settle yet</span></th><th>paused</th><th>0 of 1</th></tr></thead><tbody><tr id="late-needs-tr"><td>Needs you</td><td><strong>1. Late item</strong></td><td></td></tr></tbody></table></div></div>';
       document.getElementById('chat').append(late);
       document.getElementById('late-needs-tr').scrollIntoView = () => { window.__lateScrolled = true; };
-      for (let i = 0; i < 60; i++) {
+      for (let i = 0; i < 80; i++) {
         if (window.__lateScrolled) break;
-        await new Promise(r => setTimeout(r, 25));
+        await new Promise(r => setTimeout(r, 15));
       }
       const oldAfterMount = window.__oldScrolled;
       const lateAfterMount = window.__lateScrolled;
@@ -705,7 +644,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       late.remove();
       window.__lateScrolled = false;
       pill.click();
-      await new Promise(r => setTimeout(r, 80));
+      await new Promise(r => setTimeout(r, 60));
       const compactLi = document.createElement('li');
       compactLi.setAttribute('data-thread-item', '');
       const compactBtn = document.createElement('button');
@@ -720,75 +659,78 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       late2.innerHTML = '<div class="chat-markdown"><hr><div class="chat-markdown-table-container"><table><thead><tr><th><span itemprop="settle-no">🔴 Don\\'t settle yet</span></th><th>paused</th><th>0 of 1</th></tr></thead><tbody><tr id="late-needs-tr-2"><td>Needs you</td><td><strong>1. Late item</strong></td><td></td></tr></tbody></table></div></div>';
       document.getElementById('chat').append(late2);
       document.getElementById('late-needs-tr-2').scrollIntoView = () => { window.__lateScrolled = true; };
-      await new Promise(r => setTimeout(r, 200));
+      await new Promise(r => setTimeout(r, 150));
       const scrolledAfterCompactClick = window.__lateScrolled;
 
-      // R4 B4a: remote environment row with the SAME threadId cancels armed scroll on click, Enter, and Space
+      // R4 B4a: same-ID row in a REMOTE environment cancels armed scroll on click, Enter, and Space
       const remoteRes = [];
       for (const act of ['click', 'Enter', ' ']) {
         late2.remove();
         window.__lateScrolled = false;
         pill.click();
-        await new Promise(r => setTimeout(r, 60));
-        const rLi = document.createElement('li');
-        rLi.setAttribute('data-thread-item', 'env-other:thr-card');
-        const rBtn = document.createElement('button');
-        rLi.append(rBtn);
-        document.getElementById('list').append(rLi);
-        if (act === 'click') rBtn.click();
-        else rBtn.dispatchEvent(new KeyboardEvent('keydown', { key: act, bubbles: true }));
-        document.getElementById('chat').append(late2);
-        document.getElementById('late-needs-tr-2').scrollIntoView = () => { window.__lateScrolled = true; };
+        await new Promise(r => setTimeout(r, 40));
+        const remLi = document.createElement('li');
+        remLi.setAttribute('data-thread-item', 'env-remote:thr-card');
+        const remRow = document.createElement('div');
+        remRow.setAttribute('role', 'button');
+        remRow.setAttribute('tabindex', '0');
+        remRow.setAttribute('data-sidebar-row', 'env-remote:thr-card');
+        remLi.append(remRow);
+        document.getElementById('older-li').after(remLi);
+        if (act === 'click') remRow.click();
+        else remRow.dispatchEvent(new KeyboardEvent('keydown', { key: act, bubbles: true }));
+        remLi.remove();
+        const lateMsg = document.createElement('div');
+        lateMsg.setAttribute('data-message-id', 'msg-late-99');
+        lateMsg.setAttribute('data-message-role', 'assistant');
+        lateMsg.innerHTML = '<div class="chat-markdown"><hr><div class="chat-markdown-table-container"><table><thead><tr><th><span itemprop="settle-no">🔴 Don\\'t settle yet</span></th><th>paused</th><th>0 of 1</th></tr></thead><tbody><tr><td>Needs you</td><td><strong>1. Late item</strong></td><td></td></tr></tbody></table></div></div>';
+        document.getElementById('chat').append(lateMsg);
+        lateMsg.querySelector('tbody tr').scrollIntoView = () => { window.__lateScrolled = true; };
         await new Promise(r => setTimeout(r, 140));
         remoteRes.push({ act, scrolled: window.__lateScrolled });
-        rLi.remove();
+        lateMsg.remove();
       }
 
-      // R4 B4b: marked compact row (data-thread-item="true" + thread-row-<id>, no data-sidebar-row) forwards click once and still scrolls its reply
+      // R4 B4b: marked compact row (data-thread-item="true" + thread-row-thr-card) forwards click once and reaches its reply
+      const cardLi = document.querySelector('li[data-thread-item="${envId}:thr-card"]');
       const cardRow = document.getElementById('card-row');
-      const cardLi = cardRow.parentNode;
-      const origItem = cardLi.getAttribute('data-thread-item');
-      const origSrow = cardRow.getAttribute('data-sidebar-row');
-      const origTid = cardRow.getAttribute('data-testid');
-      cardLi.setAttribute('data-thread-item', 'true');
-      cardRow.removeAttribute('data-sidebar-row');
-      cardRow.setAttribute('data-testid', 'thread-row-thr-card');
-      const marker2 = document.createElement('span');
-      document.getElementById('side').append(marker2);
-      for (let i = 0; i < 60; i++) {
-        if (cardLi.querySelector('[data-t3x="needs"]')) break;
-        await new Promise(r => setTimeout(r, 25));
-      }
-      await new Promise(r => setTimeout(r, 140));
-      marker2.remove();
-      window.__rowClicked = 0;
-      window.__lateScrolled = false;
-      const compactPill = cardLi.querySelector('[data-t3x="needs"]');
-      compactPill.click();
-      for (let i = 0; i < 60; i++) {
-        if (window.__rowClicked >= 1 && window.__lateScrolled) break;
-        await new Promise(r => setTimeout(r, 25));
-      }
-      const compactScroll = { forwarded: window.__rowClicked, scrolled: window.__lateScrolled };
-      cardLi.setAttribute('data-thread-item', origItem);
-      cardRow.setAttribute('data-sidebar-row', origSrow);
-      cardRow.setAttribute('data-testid', origTid);
-
-      // R5 B6a & R8 B5: reusing the same <li> for a remote row with the same threadId cancels armed scroll on click, Enter, and Space
       const waitPill = async (li) => {
-        for (let i = 0; i < 40; i++) {
-          const p = li.querySelector('[data-t3x="needs"]');
-          if (p) return p;
-          await new Promise(r => setTimeout(r, 25));
+        for (let i = 0; i < 60; i++) {
+          if (li.querySelector('[data-t3x="needs"]')) return;
+          await new Promise(r => setTimeout(r, 15));
         }
-        return li.querySelector('[data-t3x="needs"]');
       };
+      const origItem = cardLi.getAttribute('data-thread-item');
+      cardLi.setAttribute('data-thread-item', 'true');
+      const compactCardBtn = document.createElement('button');
+      compactCardBtn.setAttribute('data-testid', 'thread-row-thr-card');
+      let compactForwarded = 0;
+      compactCardBtn.addEventListener('click', () => { compactForwarded++; });
+      cardRow.replaceWith(compactCardBtn);
+      await waitPill(cardLi);
+      window.__lateScrolled = false;
+      const lateMsg = document.createElement('div');
+      lateMsg.setAttribute('data-message-id', 'msg-late-99');
+      lateMsg.setAttribute('data-message-role', 'assistant');
+      lateMsg.innerHTML = '<div class="chat-markdown"><hr><div class="chat-markdown-table-container"><table><thead><tr><th><span itemprop="settle-no">🔴 Don\\'t settle yet</span></th><th>paused</th><th>0 of 1</th></tr></thead><tbody><tr><td>Needs you</td><td><strong>1. Late item</strong></td><td></td></tr></tbody></table></div></div>';
+      document.getElementById('chat').append(lateMsg);
+      lateMsg.querySelector('tbody tr').scrollIntoView = () => { window.__lateScrolled = true; };
+      cardLi.querySelector('[data-t3x="needs"]').click();
+      for (let i = 0; i < 60; i++) {
+        if (window.__lateScrolled) break;
+        await new Promise(r => setTimeout(r, 15));
+      }
+      const compactScroll = { forwarded: compactForwarded, scrolled: window.__lateScrolled };
+      cardLi.setAttribute('data-thread-item', origItem);
+      compactCardBtn.replaceWith(cardRow);
+      await waitPill(cardLi);
+
+      // R5 B6a: reused <li> turned remote cancels scroll on click, Enter, and Space
       const reusedRemoteRes = [];
       for (const act of ['click', 'Enter', ' ']) {
-        const lateMsg = document.querySelector('[data-message-id="msg-late-99"]');
-        lateMsg?.remove();
+        lateMsg.remove();
         window.__lateScrolled = false;
-        (await waitPill(cardLi)).click();
+        cardLi.querySelector('[data-t3x="needs"]').click();
         await new Promise(r => setTimeout(r, 40));
         cardLi.setAttribute('data-thread-item', 'env-remote:thr-card');
         const remBtn = document.createElement('button');
@@ -798,7 +740,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
         else remBtn.dispatchEvent(new KeyboardEvent('keydown', { key: act, bubbles: true }));
         document.getElementById('chat').append(lateMsg);
         lateMsg.querySelector('tbody tr').scrollIntoView = () => { window.__lateScrolled = true; };
-        await new Promise(r => setTimeout(r, 150));
+        await new Promise(r => setTimeout(r, 140));
         reusedRemoteRes.push({ act, scrolled: window.__lateScrolled });
         cardLi.setAttribute('data-thread-item', origItem);
         remBtn.replaceWith(cardRow);
@@ -815,9 +757,9 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       clonedRow.addEventListener('click', () => { mountedRowClicks++; });
       await waitPill(cardLi);
       cardLi.querySelector('[data-t3x="needs"]').click();
-      for (let i = 0; i < 40; i++) {
+      for (let i = 0; i < 60; i++) {
         if (mountedRowClicks >= 1) break;
-        await new Promise(r => setTimeout(r, 25));
+        await new Promise(r => setTimeout(r, 15));
       }
       clonedRow.replaceWith(cardRow);
       await waitPill(cardLi);
@@ -838,8 +780,8 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
         const beforeScroll = plainVerdictScrolled;
         verdictSpan.textContent = label;
         cardLi.querySelector('[data-t3x="needs"]').click();
-        for (let i = 0; i < 40 && plainVerdictScrolled === beforeScroll; i++) {
-          await new Promise(r => setTimeout(r, 25));
+        for (let i = 0; i < 60 && plainVerdictScrolled === beforeScroll; i++) {
+          await new Promise(r => setTimeout(r, 15));
         }
         if (plainVerdictScrolled !== beforeScroll + 1) throw Error("Missing or duplicate scroll for " + label);
       }
@@ -849,7 +791,7 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       askCell.textContent = "Needs you: 1. Check";
       askCell.scrollIntoView = () => { inlineScrolls++; };
       cardLi.querySelector('[data-t3x="needs"]').click();
-      for (let i = 0; i < 40 && !inlineScrolls; i++) await new Promise(r => setTimeout(r, 25));
+      for (let i = 0; i < 60 && !inlineScrolls; i++) await new Promise(r => setTimeout(r, 15));
       if (inlineScrolls !== 1) throw Error("Inline request was not revealed");
       askCell.innerHTML = originalAsk;
       verdictSpan.textContent = origVerdictText;
@@ -869,9 +811,9 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
       allDetRows[0].scrollIntoView = () => { nestedDetailsScrolled++; };
       allDetRows[1].scrollIntoView = () => { if (detBox.querySelector('details').open) detailsScrolled++; };
       cardLi.querySelector('[data-t3x="needs"]').click();
-      for (let i = 0; i < 40; i++) {
+      for (let i = 0; i < 60; i++) {
         if (detailsScrolled >= 1) break;
-        await new Promise(r => setTimeout(r, 25));
+        await new Promise(r => setTimeout(r, 15));
       }
       earlierBox.remove();
       detBox.innerHTML = '<div data-markdown-details data-markdown-details-open="false"><button data-markdown-details-summary>Needs you</button><div data-markdown-details-content hidden><table><tbody><tr><td>Needs you</td><td><strong>1. Real item</strong></td><td></td></tr></tbody></table></div></div>';
@@ -884,12 +826,13 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
         if (!t3Fold.querySelector('[data-markdown-details-content]').hidden) t3DetailsScrolled++;
       };
       cardLi.querySelector('[data-t3x="needs"]').click();
-      for (let i = 0; i < 40; i++) {
+      for (let i = 0; i < 60; i++) {
         if (t3DetailsScrolled >= 1) break;
-        await new Promise(r => setTimeout(r, 25));
+        await new Promise(r => setTimeout(r, 15));
       }
       detBox.remove();
       mainRows.forEach((tr, idx) => { if (tr.cells?.[0]) tr.cells[0].textContent = origCells[idx]; });
+      window.__t3xClockOffset = 0;
 
       return { oldBeforeMount, oldAfterMount, lateAfterMount, scrolledAfterCompactClick, remoteRes, compactScroll, reusedRemoteRes, mountedRowClicks, plainVerdictScrolled, detailsScrolled, nestedDetailsScrolled, earlierDetailsScrolled, t3DetailsScrolled };
     })()`);
@@ -911,14 +854,14 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
     needsPayload = { ...needsPayload, ok: false, error: "timeout", asOf: Date.now() - 5000 };
     const transientHold = await ev(`(async () => {
       document.querySelector('button[role="switch"][data-focus="sw-needsYou"]').click(); // off
-      for (let i = 0; i < 40; i++) {
+      for (let i = 0; i < 60; i++) {
         if (document.querySelectorAll('[data-t3x="needs"]').length === 0) break;
-        await new Promise(r => setTimeout(r, 25));
+        await new Promise(r => setTimeout(r, 15));
       }
       document.querySelector('button[role="switch"][data-focus="sw-needsYou"]').click(); // triggers fresh /needs fetch
-      for (let i = 0; i < 60; i++) {
+      for (let i = 0; i < 80; i++) {
         if (document.querySelectorAll('[data-t3x="needs"]').length >= 1) break;
-        await new Promise(r => setTimeout(r, 25));
+        await new Promise(r => setTimeout(r, 15));
       }
       return document.querySelectorAll('[data-t3x="needs"]').length;
     })()`);
@@ -927,22 +870,17 @@ test("Needs you browser interactions: 3-line card (+24px + burn), click+scroll, 
     needsPayload = { ...needsPayload, ok: false, error: "timeout", asOf: Date.now() - 90_000 };
     const staleClear = await ev(`(async () => {
       document.querySelector('button[role="switch"][data-focus="sw-needsYou"]').click(); // off
-      for (let i = 0; i < 40; i++) {
+      for (let i = 0; i < 60; i++) {
         if (document.querySelectorAll('[data-t3x="needs"]').length === 0) break;
-        await new Promise(r => setTimeout(r, 25));
+        await new Promise(r => setTimeout(r, 15));
       }
       document.querySelector('button[role="switch"][data-focus="sw-needsYou"]').click(); // triggers stale /needs fetch
-      await new Promise(r => setTimeout(r, 220));
+      await new Promise(r => setTimeout(r, 120));
       return document.querySelectorAll('[data-t3x="needs"]').length;
     })()`);
     assert.equal(staleClear, 0, "stale ok:false (>60s) clears pills cleanly");
   } finally {
-    clearTimeout(timer);
-    try { ws?.close(); } catch {}
-    const exited = chrome.exitCode !== null || chrome.signalCode !== null ? Promise.resolve() : new Promise((r) => chrome.once("exit", r));
-    chrome.kill("SIGKILL");
+    server.closeAllConnections?.();
     server.close();
-    await Promise.race([exited, new Promise((r) => setTimeout(r, 3000))]);
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

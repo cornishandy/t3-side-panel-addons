@@ -116,17 +116,23 @@ test("usage hash and container reject false pages, and the marker clears on anot
     assert.equal(C.usagePageHash(hash), false, hash);
   }
   const classes = "mx-auto flex w-full flex-col gap-6 px-5 pt-6 pb-12 sm:px-6";
+  const header6833 = "@container/usage-header flex min-h-12 shrink-0 items-center gap-1 border-b ps-5 pe-2";
   assert.equal(C.usageContainerMatches(classes, " Usage ", "#/usage"), true);
   assert.equal(C.usageContainerMatches(classes + " max-w-5xl", "Usage", "#/usage"), true);
+  assert.equal(C.usageContainerMatches(header6833, "Usage", "#/usage"), true);
+  assert.equal(C.usageContainerMatches(header6833, "Usage limits", "#/usage"), false);
+  assert.equal(C.usageContainerMatches(header6833, "Usage", "#/settings"), false);
   assert.equal(C.usageContainerMatches(classes.replace(" sm:px-6", ""), "Usage", "#/usage"), false);
   assert.equal(C.usageContainerMatches(classes, "Usage limits", "#/usage"), false);
   assert.equal(C.usageContainerMatches(classes, "Usage", "#/settings"), false);
   const start = source.indexOf("  function syncUsageMarker()");
   const end = source.indexOf("  function checkRoute()", start);
   const nodes = [];
-  const make = (className, heading) => {
+  const make = (className, heading, { tag = "div", parentElement = null } = {}) => {
     const el = {
+      tag,
       className,
+      parentElement,
       attrs: {},
       querySelector(sel) { return sel === "h1" && heading != null ? { textContent: heading } : null; },
       setAttribute(key, value) { this.attrs[key] = value; },
@@ -140,13 +146,18 @@ test("usage hash and container reject false pages, and the marker clears on anot
   const other = make(classes, "Settings");
   const marked = make(classes, "Usage");
   marked.attrs["data-t3x-usage-page"] = "1";
+  const page6833 = make("flex h-full flex-col", null);
+  const hdr6833 = make(header6833, "Usage", { tag: "header", parentElement: page6833 });
   const ctx = {
     usagePageHash: C.usagePageHash,
     usageContainerMatches: C.usageContainerMatches,
     location: { hash: "#/usage" },
     D: {
+      body: {},
+      documentElement: {},
       querySelectorAll(sel) {
-        if (sel === "div.mx-auto.flex.w-full.flex-col") return nodes.filter((el) => ["mx-auto", "flex", "w-full", "flex-col"].every((name) => el.className.split(/\s+/).includes(name)));
+        if (sel === 'header[class*="@container/usage-header"]') return nodes.filter((el) => el.tag === "header" && el.className.includes("@container/usage-header"));
+        if (sel === "div.mx-auto.flex.w-full.flex-col") return nodes.filter((el) => el.tag === "div" && ["mx-auto", "flex", "w-full", "flex-col"].every((name) => el.className.split(/\s+/).includes(name)));
         if (sel === "[data-t3x-usage-page]") return nodes.filter((el) => el.attrs["data-t3x-usage-page"]);
         return [];
       },
@@ -156,42 +167,35 @@ test("usage hash and container reject false pages, and the marker clears on anot
   vm.runInContext(source.slice(start, end) + "\nthis.sync = syncUsageMarker;", ctx);
   ctx.sync();
   assert.equal(real.attrs["data-t3x-usage-page"], "1");
+  assert.equal(page6833.attrs["data-t3x-usage-page"], "1");
+  assert.equal(hdr6833.attrs["data-t3x-usage-page"], undefined);
   assert.equal(decoy.attrs["data-t3x-usage-page"], undefined);
   assert.equal(other.attrs["data-t3x-usage-page"], undefined);
   ctx.location.hash = "#/settings";
   ctx.sync();
   assert.equal(real.attrs["data-t3x-usage-page"], undefined);
+  assert.equal(page6833.attrs["data-t3x-usage-page"], undefined);
   assert.equal(marked.attrs["data-t3x-usage-page"], undefined);
   ctx.location.hash = "#/usage/";
   ctx.sync();
   assert.equal(real.attrs["data-t3x-usage-page"], "1");
+  assert.equal(page6833.attrs["data-t3x-usage-page"], "1");
 });
 
 test("font CSS names the verified leaves and does not claim controls or toggles, nor treat older replies' closing tables apart", () => {
   const leaves = css.slice(css.indexOf("/* ---------- font role leaves"), css.indexOf("/* ---------- end font role leaves"));
   const titles = leaves.slice(leaves.indexOf("/* thread titles */"), leaves.indexOf("/* tooltips */"));
-  const sidebar = leaves.slice(leaves.indexOf("/* sidebar status */"));
-  const sidebarPaint = sidebar.slice(0, sidebar.indexOf('font-family: "T3X Sidebar"'));
   assert.match(titles, /span\[data-testid\^="thread-title-"\]/);
-  assert.match(titles, /\[data-t3x="grouping-root"\] span\.t3x-g-title/);
-  assert.equal(titles.includes("[data-t3x=\"grouping-root\"] *"), false);
-  assert.equal(titles.includes("[data-t3x=\"grouping-root\"] >"), false);
-  assert.equal(/\.t3x-g-long|\.t3x-g-short|\.t3x-g-word/.test(titles), false);
-  for (const leaf of [".t3x-g-meta", ".t3x-g-project", ".t3x-g-age", ".t3x-g-state-text", ".t3x-g-badge", ".t3x-g-badges", ".t3x-g-status", ".t3x-g-note", ".t3x-g-scope", ".t3x-g-counts", ".t3x-g-cue", ".t3x-g-method"]) {
-    assert.equal(sidebarPaint.includes(leaf), true, leaf);
-  }
-  assert.equal(/\.t3x-g-count(?!s)/.test(sidebarPaint), false);
-  assert.equal(/\.t3x-g-state(?!-text)/.test(sidebarPaint), false);
-  for (const banned of [".t3x-g-long", ".t3x-g-short", ".t3x-g-word", ".t3x-g-title", ".t3x-g-attn", ".t3x-g-empty", ".t3x-g-icon", "summary"]) {
-    assert.equal(sidebarPaint.includes(banned), false, banned);
-  }
-  assert.match(sidebar, /\.t3x-g-icon/);
+  assert.equal(css.includes('[data-t3x="grouping-root"]'), false);
+  assert.equal(css.includes(".t3x-g-"), false);
   assert.match(css, /html\[data-t3x-fh\]\[data-t3x-ft-projects\] \[data-testid="sidebar-row-card"\] > div\.relative > div:first-child > span\.truncate/);
+  assert.match(css, /html\[data-t3x-fh\]\[data-t3x-ft-projects\] \[data-testid="sidebar-row-card"\] > div\.relative > div:first-child > div:first-child > span\.truncate/);
+  assert.match(css, /html\[data-t3x-fv\] :is\(\[data-t3x-diagram="1"\], \[data-markdown-mermaid\]\)/);
+  assert.match(css, /\.ms-7\\\.5\.mt-2\.space-y-2 > \.space-y-1 > p\.whitespace-pre-wrap/);
   assert.equal(css.includes(":is(blockquote, blockquote"), false);
   assert.match(css, /blockquote :is\(p, li, h1, h2, h3, h4, h5, h6\)/);
   assert.match(css, /\[data-message-role="assistant"\] \.chat-markdown :is\(h1, h2, h3, h4, h5, h6\)/);
   assert.equal(css.includes("data-t3x-ft-plantext"), false);
-  assert.match(css, /\[data-t3x="pop"\]\[aria-label="Add-ons"\] \.t3x-select \{ min-height: 28px; height: auto; font-size: 12\.5px; \}/);
   assert.match(leaves, /\[data-t3x-usage-page="1"\]/);
   assert.equal(leaves.includes("!important"), false);
   assert.equal(nestedHas(leaves), false);
@@ -302,24 +306,21 @@ body { font-family: var(--font-sans); }
 <div data-testid="sidebar-row-card"><div class="relative"><div><span class="truncate" id="project">Project</span></div></div>
 <div role="button"><span data-testid="thread-title-1" id="ntitle">Title</span><input id="rename" value="rename"></div>
 <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-secondary-label text-xs" id="meta"><span class="text-muted-foreground/40" id="branch">branch</span><span class="shrink-0 font-mono" id="diff">+1</span><button id="term">term</button></div></div>
-<div data-t3x="grouping-root"><a id="glink"><span class="t3x-g-title" id="gtitle">T</span><span class="t3x-g-meta" id="flatmeta">Flat</span><span class="t3x-g-meta" id="nestmeta"><span class="t3x-g-project" id="gproject">P</span><span class="t3x-g-age" id="gage">2m</span><svg class="t3x-g-icon" id="gicon"></svg></span></a>
-<button><span class="t3x-g-long" id="glong">Group</span><span class="t3x-g-short" id="gshort">G</span><span class="t3x-g-count" id="gcount">3</span><span class="t3x-g-attn" id="gattn">Request</span></button>
-<span class="t3x-g-word" id="gword">Sort</span><summary id="gsummary">Index details</summary>
-<p class="t3x-g-status" id="gstatus">Ready</p><p class="t3x-g-note" id="gnote">Note</p>
-<span class="t3x-g-badges" id="flatbadges">old</span><span class="t3x-g-badges"><span class="t3x-g-badge" id="gbadge">New</span></span>
-<span class="t3x-g-state"><svg class="t3x-g-icon" id="stateicon"></svg><span class="t3x-g-state-text" id="gstate">Running</span></span>
-<p class="t3x-g-scope" id="gscope">This Mac</p><p class="t3x-g-counts" id="gcounts">4 threads</p><p class="t3x-g-cue" id="gcue">Incomplete</p><p class="t3x-g-method" id="gmethod">Method</p>
-<p class="t3x-g-empty" id="gempty">None</p></div>
+<div data-testid="sidebar-row-card"><div class="relative"><div><div class="flex min-w-0 flex-1 items-center"><span class="truncate" id="project6833">Project 6833</span></div></div></div></div>
+<div class="ms-7.5 mt-2 space-y-2"><div class="space-y-1"><p class="whitespace-pre-wrap" id="saved-answer-6833">Saved answer</p></div></div>
+<div class="chat-markdown-mermaid" data-markdown-mermaid="" id="mermaid-6833"></div>
+<span id="unpainted">Plain</span>
 <pre id="result"></pre>
 <script>
 const html = document.documentElement;
-for (const name of ["data-t3x-fm","data-t3x-ft-replies","data-t3x-flinks","data-t3x-fpaths","data-t3x-ftables","data-t3x-fh","data-t3x-ft-headings","data-t3x-ft-projects","data-t3x-fq","data-t3x-ft-quotes","data-t3x-fthreadtitles","data-t3x-fsidebar","data-t3x-fprompts","data-t3x-ftooltips"]) html.setAttribute(name, "");
+for (const name of ["data-t3x-fm","data-t3x-ft-replies","data-t3x-flinks","data-t3x-fpaths","data-t3x-ftables","data-t3x-fh","data-t3x-ft-headings","data-t3x-ft-projects","data-t3x-fq","data-t3x-ft-quotes","data-t3x-fquestions","data-t3x-fv","data-t3x-fthreadtitles","data-t3x-fsidebar","data-t3x-fprompts","data-t3x-ftooltips"]) html.setAttribute(name, "");
 const fam = (id) => getComputedStyle(document.getElementById(id)).fontFamily;
-const ids = ["bodyhook","fourcol","reply","link","em","path","code","codelink","btn","commitlink","sublink","h2","quote","qh","qcell","cell","celllink","fth","ftd","sub","project","ntitle","rename","branch","diff","term","glink","gtitle","flatmeta","gproject","gage","gicon","glong","gshort","gcount","gattn","gword","gsummary","gstatus","gnote","flatbadges","gbadge","stateicon","gstate","gscope","gcounts","gcue","gmethod","gempty"];
-const before = fam("gword");
+const ids = ["bodyhook","fourcol","reply","link","em","path","code","codelink","btn","commitlink","sublink","h2","quote","qh","qcell","cell","celllink","fth","ftd","sub","project","project6833","saved-answer-6833","ntitle","rename","branch","diff","term","unpainted"];
+const before = fam("unpainted");
 html.style.setProperty("--font-sans", "Fixture Next");
 const after = Object.fromEntries(ids.map((id) => [id, fam(id)]));
-after.gwordBefore = before;
+after.unpaintedBefore = before;
+after.mermaidPeleFont = getComputedStyle(document.getElementById("mermaid-6833")).getPropertyValue("--pele-font").trim();
 after.customTooltipPath=Object.fromEntries(["tooltip-custom-path","tooltip-custom-span","tooltip-custom-em","tooltip-custom-code"].map(id=>[id,fam(id)]));
 const regressionIds=["ordinary-before","ordinary-after","ordinary-head","prompt-after","rosterprose","rostercell","bare-footer","bare-footer-link","bare-footer-code","tooltip-native-path","tooltip-path-code","tooltip-native-control"];
 html.removeAttribute("data-t3x-ftables");after.itemTableLink=fam("itemtablelink");html.setAttribute("data-t3x-ftables","");
@@ -366,30 +367,17 @@ document.getElementById("result").textContent = JSON.stringify(after);
   for (const id of ["bodyhook", "fourcol", "fth", "ftd"]) has(id, "T3X Tables");
   lacks("sub", "T3X");
   has("project", "T3X Heading");
+  has("project6833", "T3X Heading");
+  has("saved-answer-6833", "T3X Questions");
+  assert.match(got.mermaidPeleFont, /T3X Viz/);
   has("ntitle", "T3X Thread titles");
   lacks("rename", "T3X");
   has("branch", "T3X Sidebar");
   has("diff", "Fixture Mono");
   lacks("diff", "T3X Sidebar");
   lacks("term", "T3X Sidebar");
-  lacks("glink", "T3X");
-  has("gtitle", "T3X Thread titles");
-  lacks("gtitle", "T3X Sidebar");
-  has("flatmeta", "T3X Sidebar");
-  has("gproject", "T3X Sidebar");
-  lacks("gproject", "T3X Heading");
-  has("gage", "T3X Sidebar");
-  lacks("gicon", "T3X Sidebar");
-  for (const id of ["glong", "gshort", "gcount", "gattn", "gword", "gsummary", "gempty", "stateicon"]) lacks(id, "T3X");
-  has("gstatus", "T3X Sidebar");
-  has("gnote", "T3X Sidebar");
-  has("flatbadges", "T3X Sidebar");
-  has("gbadge", "T3X Sidebar");
-  has("gstate", "T3X Sidebar");
-  for (const id of ["gscope", "gcounts", "gcue", "gmethod"]) has(id, "T3X Sidebar");
-  assert.match(got.gwordBefore, /Fixture Sans/);
-  assert.match(got.gword, /Fixture Next/);
-  assert.match(got.gtitle, /T3X Thread titles/);
+  assert.match(got.unpaintedBefore, /Fixture Sans/);
+  assert.match(got.unpainted, /Fixture Next/);
   for(const id of ["tooltip-custom-path","tooltip-custom-span","tooltip-custom-em"])assert.match(got.customTooltipPath[id],/T3X Paths/);
   assert.match(got.customTooltipPath["tooltip-custom-code"],/Fixture Mono/);
   const regression=got.regressions;

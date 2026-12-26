@@ -348,7 +348,6 @@ header[data-chat-header]:has([data-t3x="hdr"]:not([hidden])) > div:not([data-wor
   height: 16px;
   border-radius: 999px;
   background: color-mix(in oklab, var(--foreground) 22%, transparent);
-  transition: background .15s;
 }
 .t3x-knob::after {
   content: "";
@@ -359,7 +358,6 @@ header[data-chat-header]:has([data-t3x="hdr"]:not([hidden])) > div:not([data-wor
   height: 12px;
   border-radius: 50%;
   background: var(--background);
-  transition: transform .15s;
 }
 .t3x-switch[aria-checked="true"] .t3x-knob { background: var(--primary); }
 .t3x-switch[aria-checked="true"] .t3x-knob::after { transform: translateX(12px); }
@@ -376,12 +374,8 @@ header[data-chat-header]:has([data-t3x="hdr"]:not([hidden])) > div:not([data-wor
 .t3x-radios { display: flex; flex-wrap: wrap; gap: 0 14px; margin-left: 38px; }
 .t3x-radios .t3x-radio { width: auto; }
 .t3x-width-limits .t3x-radio { flex: 1 0 45%; }
-.t3x-radios.t3x-col { display: block; margin-left: 0; }
-.t3x-radios.t3x-col .t3x-radio { width: 100%; }
-.t3x-radios.t3x-col.t3x-indent { margin-left: 0; padding-left: 2px; }
 .t3x-set-label.t3x-indent-label { margin-left: 38px; font-size: 12px; } /* a switch's own choice, under its label */
 .t3x-targets { display: grid; grid-template-columns: 1fr 1fr; margin: 6px 0 2px; }
-@media (prefers-reduced-motion: reduce) { .t3x-knob, .t3x-knob::after { transition: none; } }
 
 /* toast */
 .t3x-toast {
@@ -525,8 +519,8 @@ html[data-t3x-inline-icon]:not([data-t3x-compact]) [data-testid="sidebar-row-car
   & > div:nth-child(1) > :is(span.text-start, input) { order: 0; }
   & > div:nth-child(1) > span[class*="max-w-[40%]"] { order: 1; }
   & > div:nth-child(1) > span[class*="max-w-[40%]"]:empty { display: none; }
-  & > div:nth-child(1) > :not(.size-4):not([data-testid^="sidebar-draft-indicator-"]):not(span.text-start):not(input):not(span[class*="max-w-[40%]"]):not(span.relative.ml-auto):not(.sr-only) { order: 2; }
-  & > div:nth-child(1) > span.relative.ml-auto { order: 4; margin-left: auto; }
+  & > div:nth-child(1) > :not(.size-4):not([data-testid^="sidebar-draft-indicator-"]):not(span.text-start):not(input):not(span[class*="max-w-[40%]"]):not(span.relative.ml-auto):not(span.relative[class*="-ml-2.5"]):not([class*="group/sidebar-status-slot"]):not(.sr-only) { order: 2; }
+  & > div:nth-child(1) > :is(span.relative.ml-auto, span.relative[class*="-ml-2.5"], [class*="group/sidebar-status-slot"]) { order: 4; margin-left: auto; }
 }
 
 /* Kept-line 3-row cards in Nightly (when bottom row holds only the lab icon + optional spacers):
@@ -629,8 +623,6 @@ html.dark[data-t3x-working] {
   --t3x-work-wash: 7%;
   --t3x-work-wash-hover: 11.5%;
   --t3x-work-wash-active: 16%;
-  --t3x-work-label: color-mix(in oklab, var(--info, #2563eb) 54%, var(--sidebar-foreground, currentColor));
-  --t3x-snooze-label: color-mix(in oklab, var(--warning, #b45309) 42%, var(--sidebar-foreground, currentColor));
   --t3x-snooze-band: 11%;
   --t3x-snooze-band-hover: 16%;
   --t3x-settled-line: 28%;
@@ -1094,12 +1086,16 @@ html[data-t3x-selecting] .t3x-older { display: none; } /* a multi-selection is o
 }
 .t3x-older-label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .t3x-older-count { flex: none; margin-left: auto; font-weight: 400; font-variant-numeric: tabular-nums; }
+:root {
+  --t3x-chev-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
 .t3x-older-chev {
   flex: none;
   width: .75rem;
   height: .75rem;
   background: currentColor;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / .75rem no-repeat;
+  -webkit-mask: var(--t3x-chev-mask) center / .75rem no-repeat;
+  mask: var(--t3x-chev-mask) center / .75rem no-repeat;
   transform: rotate(-90deg);
   transition: transform .15s;
   [aria-expanded="true"] > & { transform: none; }
@@ -1143,7 +1139,8 @@ html:not([data-t3x-selecting]) ul[data-t3x-settled-folded] > li:has(> button[dat
   height: .6875rem;
   background: currentColor;
   opacity: .75;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / .6875rem no-repeat;
+  -webkit-mask: var(--t3x-chev-mask) center / .6875rem no-repeat;
+  mask: var(--t3x-chev-mask) center / .6875rem no-repeat;
   transition: transform .15s;
   [aria-expanded="true"] > & { transform: rotate(180deg); }
 }
@@ -1208,8 +1205,8 @@ html[data-t3x-fit]:not([data-t3x-selecting]) ul[data-t3x-fit-hide-settled-more] 
   height: .625rem;
   background: currentColor;
   opacity: .8;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / .625rem no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / .625rem no-repeat;
+  -webkit-mask: var(--t3x-chev-mask) center / .625rem no-repeat;
+  mask: var(--t3x-chev-mask) center / .625rem no-repeat;
   transition: transform 140ms cubic-bezier(.23, 1, .32, 1);
   [aria-expanded="true"] > .t3x-fit-pill > & { transform: rotate(180deg); }
 }
@@ -1324,8 +1321,8 @@ html[data-t3x-pinned-label]:not([data-t3x-selecting]) li[data-testid="sidebar-pi
   width: .75rem;
   height: .75rem;
   background: currentColor;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / .75rem no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / .75rem no-repeat;
+  -webkit-mask: var(--t3x-chev-mask) center / .75rem no-repeat;
+  mask: var(--t3x-chev-mask) center / .75rem no-repeat;
   transition: transform 140ms cubic-bezier(.23, 1, .32, 1);
   [aria-expanded="false"] > & { transform: rotate(-90deg); }
 }
@@ -1444,7 +1441,7 @@ html[data-t3x-settled-done] .t3x-so-dot[data-sec-dot="settled"] { background: va
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .t3x-fit-more-btn, .t3x-fit-pill, .t3x-fit-chev, .t3x-rg-btn, .t3x-rg-chev { transition: none; }
+  .t3x-older-chev, .t3x-shelf-more-chev, .t3x-fit-chev, .t3x-rg-btn, .t3x-rg-chev { transition: none; }
 }
 
 /* Closed native thread groups. The existing toggle and its menu keep the top
@@ -1634,7 +1631,6 @@ html[data-t3x-measure-titles] {
   & [data-side="left"] [data-app-sidebar] {
     min-width: var(--t3x-measure-width);
     & [data-thread-item], & [data-sidebar-row] { content-visibility: visible; }
-    & .t3x-g-title { white-space: nowrap; }
     & [data-thread-item] span.text-start { max-width: none; }
   }
 }
@@ -1689,17 +1685,10 @@ html:is([data-t3x-measure-titles], [data-t3x-title-fit]) [data-side="left"] [dat
 }
 .t3x-more[open] > summary::after { content: "Hide"; }
 
-/* Interface font disclosure: a real button, with hidden children out of the tab order. */
-.t3x-interface-fonts { margin: 8px 0; }
-.t3x-interface-toggle { display: flex; align-items: center; gap: 6px; width: 100%; padding: 7px 0; border: 0; background: transparent; color: var(--foreground); font: 500 12px/1.4 var(--font-sans); text-align: left; cursor: pointer; }
-.t3x-interface-toggle:focus-visible { outline: 2px solid var(--ring, var(--primary)); outline-offset: 2px; border-radius: 3px; }
-.t3x-interface-targets { display: grid; grid-template-columns: 1fr; gap: 0; }
-.t3x-interface-targets .t3x-check { white-space: normal; overflow-wrap: anywhere; }
-
-/* ---------- fonts: a heading face, a body face and a main-text face, each with its own targets ----------
- * "T3X Heading" / "T3X Body" / "T3X Main" are FontFaces the add-ons make from the chosen family, sized with
+/* ---------- fonts: per-area faces, each with its own targets ----------
+ * "T3X Heading" / "T3X Main" / etc. are FontFaces the add-ons make from the chosen family, sized with
  * size-adjust and without the digits 0-9 (so numbers stay in T3's font). The CSS only names them,
- * once a face is ready (html[data-t3x-fh] / [data-t3x-fb] / [data-t3x-fm]) and its target is ticked. */
+ * once a face is ready (html[data-t3x-fh] / [data-t3x-fm] / …) and its target is ticked. */
 
 html[data-t3x-fc][data-t3x-ft-composer] [data-testid="composer-editor"] { font-family: "T3X Composer", var(--t3x-base-fc, var(--font-composer, var(--font-sans))); }
 /* Main text + opt-in interface text. Each selector names a verified text leaf. The guard
@@ -1741,7 +1730,7 @@ html[data-t3x-fc][data-t3x-ft-composer] [data-testid="composer-editor"] { font-f
   html[data-t3x-fi][data-t3x-ft-sheetdescriptions] :where([data-slot="sheet-description"]),
   html[data-t3x-fi][data-t3x-ft-toasttitles] :where([data-slot="toast-title"]),
   html[data-t3x-fi][data-t3x-ft-toastdescriptions] :where([data-slot="toast-description"]),
-  html[data-t3x-fi][data-t3x-ft-addonheadings] :where([data-t3x="pop"][aria-label="Add-ons"] :is(header strong, h3, .t3x-font-title)),
+  html[data-t3x-fi][data-t3x-ft-addonheadings] :where([data-t3x="pop"][aria-label="Add-ons"] :is(header strong, h3)),
   html[data-t3x-fi][data-t3x-ft-addonnotes] :where([data-t3x="pop"][aria-label="Add-ons"] :is(.t3x-note, .t3x-muted))
 ):not(:where(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], [data-tool-group-scroll], [data-timeline-row-kind="work"], [data-v2-item-type], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview, :is(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], [data-tool-group-scroll], [data-timeline-row-kind="work"], [data-v2-item-type], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview) *)) {
   font-family: "T3X Interface", var(--t3x-base-fi, var(--font-sans));
@@ -1756,34 +1745,35 @@ html[data-t3x-fc][data-t3x-ft-composer] [data-testid="composer-editor"] { font-f
  * the open question card is the collapsible whose trigger carries data-pending-user-input-toggle (its
  * header, options and shortcuts are buttons and stay native); saved answers are the .ms-7.mt-2.space-y-2 list. */
 html[data-t3x-fr] :is([data-t3x-slot="reasoning"], .cursor-auto.ms-7.max-h-96.select-text) .chat-markdown :is(p, li, h1, h2, h3, h4, h5, h6):not(:where(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview, :is(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview) *)) { font-family: "T3X Reasoning", var(--t3x-base-fr, var(--font-sans)); }
-html[data-t3x-fquestions] :is(.t3x-question-prose :is(p, li, h1, h2, h3, h4, h5, h6), [data-t3x-slot="questions"] p, [data-slot="collapsible"]:has(> [data-pending-user-input-toggle]) > [data-slot="collapsible-panel"] .chat-markdown :is(p, li, h1, h2, h3, h4, h5, h6), .ms-7.mt-2.space-y-2 > .space-y-1 > p.whitespace-pre-wrap):not(:where(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview, :is(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview) *)) { font-family: "T3X Questions", var(--t3x-base-fquestions, var(--font-sans)); }
+html[data-t3x-fquestions] :is(.t3x-question-prose :is(p, li, h1, h2, h3, h4, h5, h6), [data-t3x-slot="questions"] p, [data-slot="collapsible"]:has(> [data-pending-user-input-toggle]) > [data-slot="collapsible-panel"] .chat-markdown :is(p, li, h1, h2, h3, h4, h5, h6), .ms-7.mt-2.space-y-2 > .space-y-1 > p.whitespace-pre-wrap, .ms-7\.5.mt-2.space-y-2 > .space-y-1 > p.whitespace-pre-wrap):not(:where(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview, :is(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview) *)) { font-family: "T3X Questions", var(--t3x-base-fquestions, var(--font-sans)); }
 /* Open question card options (Andy, 26 Oct: "Yes, options too"): each option's label and description,
  * the two spans in the button's text column. The radio, the number shortcut and the card header stay native. */
 html[data-t3x-fquestions] [data-slot="collapsible"]:has(> [data-pending-user-input-toggle]) > [data-slot="collapsible-panel"] button[aria-pressed] > div > span { font-family: "T3X Questions", var(--t3x-base-fquestions, var(--font-sans)); }
 html[data-t3x-fp] [data-timeline-row-kind="proposed-plan"] .chat-markdown :is(p, li, h1, h2, h3, h4, h5, h6):not(:where(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview, :is(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview) *)) { font-family: "T3X Plans", var(--t3x-base-fp, var(--font-sans)); }
-html[data-t3x-fv] [data-t3x-diagram="1"] { --pele-font: "T3X Viz", var(--font-sans); }
+html[data-t3x-fv] :is([data-t3x-diagram="1"], [data-markdown-mermaid]) { --pele-font: "T3X Viz", var(--font-sans); }
 html[data-t3x-fc][data-t3x-ft-composer] [data-testid="composer-editor"] :is(code, pre, kbd, :is(code, pre, kbd) *) { font-family: var(--font-mono, ui-monospace, monospace); }
 html[data-t3x-fq][data-t3x-ft-quotes] .chat-markdown blockquote :is(p, li, h1, h2, h3, h4, h5, h6):not(:where(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], [data-tool-group-scroll], [data-timeline-row-kind="work"], [data-v2-item-type], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview, :is(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], [data-tool-group-scroll], [data-timeline-row-kind="work"], [data-v2-item-type], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview) *)) { font-family: "T3X Quotes", var(--t3x-base-fq, var(--font-sans)); }
-html[data-t3x-fh][data-t3x-ft-projects] [data-testid="sidebar-row-card"] > div.relative > div:first-child > span.truncate { font-family: "T3X Heading", var(--t3x-base-fh, var(--font-sans)); }
+html[data-t3x-fh][data-t3x-ft-projects] [data-testid="sidebar-row-card"] > div.relative > div:first-child > span.truncate,
+html[data-t3x-fh][data-t3x-ft-projects] [data-testid="sidebar-row-card"] > div.relative > div:first-child > div:first-child > span.truncate { font-family: "T3X Heading", var(--t3x-base-fh, var(--font-sans)); }
 html[data-t3x-fh][data-t3x-ft-headings] [data-message-role="assistant"] .chat-markdown :is(h1, h2, h3, h4, h5, h6):not(blockquote *):not([data-timeline-row-kind="proposed-plan"] *):not([data-t3x-slot="reasoning"] *):not([data-t3x-slot="questions"] *):not(.t3x-question-prose *):not(.chat-markdown-table-container *):not(:where(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], [data-tool-group-scroll], [data-timeline-row-kind="work"], [data-v2-item-type], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview, :is(button, input, textarea, select, option, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="tab"], [role="treeitem"], [contenteditable], code, pre, kbd, a, table, sub, svg, [data-slot="table"], [data-slot="table-container"], [data-slot="context-chip"], [data-slot="workspace-breadcrumb-text"], [data-testid^="thread-title-"], [aria-label="Thread title"], [data-tool-group-scroll], [data-timeline-row-kind="work"], [data-v2-item-type], .chat-markdown-file-link, .chat-markdown-shiki, .font-mono, .t3x-font-preview) *)) { font-family: "T3X Heading", var(--t3x-base-fh, var(--font-sans)); }
 html[data-t3x-fh][data-t3x-ft-pills] :is(.t3x-chain, .t3x-ho-label, .t3x-lab-name, .t3x-meter-text) { font-family: "T3X Heading", var(--t3x-base-fh, var(--font-sans)); }
 /* Never handwritten: code and controls. Links, tables and paths stay restored only while that role is off. */
-html:is([data-t3x-fh], [data-t3x-fb], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq], [data-t3x-fi], [data-t3x-fp], [data-t3x-fquestions], [data-t3x-fr], [data-t3x-fprompts], [data-t3x-ftables], [data-t3x-flinks], [data-t3x-fpaths], [data-t3x-fthreadtitles], [data-t3x-ftooltips], [data-t3x-fusage], [data-t3x-fsidebar]) [data-testid="composer-editor"] :is(code, pre, kbd, [contenteditable="false"]),
-html:is([data-t3x-fh], [data-t3x-fb], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq], [data-t3x-fi], [data-t3x-fp], [data-t3x-fquestions], [data-t3x-fr], [data-t3x-fprompts], [data-t3x-ftables], [data-t3x-flinks], [data-t3x-fpaths], [data-t3x-fthreadtitles], [data-t3x-ftooltips], [data-t3x-fusage], [data-t3x-fsidebar]) .chat-markdown :is(blockquote, h1, h2, h3, h4, h5, h6, p, li) :is(code, pre, kbd, button, input, select, sub) {
+html:is([data-t3x-fh], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq], [data-t3x-fi], [data-t3x-fp], [data-t3x-fquestions], [data-t3x-fr], [data-t3x-fprompts], [data-t3x-ftables], [data-t3x-flinks], [data-t3x-fpaths], [data-t3x-fthreadtitles], [data-t3x-ftooltips], [data-t3x-fusage], [data-t3x-fsidebar]) [data-testid="composer-editor"] :is(code, pre, kbd, [contenteditable="false"]),
+html:is([data-t3x-fh], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq], [data-t3x-fi], [data-t3x-fp], [data-t3x-fquestions], [data-t3x-fr], [data-t3x-fprompts], [data-t3x-ftables], [data-t3x-flinks], [data-t3x-fpaths], [data-t3x-fthreadtitles], [data-t3x-ftooltips], [data-t3x-fusage], [data-t3x-fsidebar]) .chat-markdown :is(blockquote, h1, h2, h3, h4, h5, h6, p, li) :is(code, pre, kbd, button, input, select, sub) {
   font-family: var(--font-sans);
 }
-html:is([data-t3x-fh], [data-t3x-fb], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq], [data-t3x-fi], [data-t3x-fp], [data-t3x-fquestions], [data-t3x-fr], [data-t3x-fprompts], [data-t3x-ftables], [data-t3x-flinks], [data-t3x-fpaths], [data-t3x-fthreadtitles], [data-t3x-ftooltips], [data-t3x-fusage], [data-t3x-fsidebar]):not([data-t3x-flinks]) [data-testid="composer-editor"] a,
-html:is([data-t3x-fh], [data-t3x-fb], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq], [data-t3x-fi], [data-t3x-fp], [data-t3x-fquestions], [data-t3x-fr], [data-t3x-fprompts], [data-t3x-ftables], [data-t3x-flinks], [data-t3x-fpaths], [data-t3x-fthreadtitles], [data-t3x-ftooltips], [data-t3x-fusage], [data-t3x-fsidebar]):not([data-t3x-flinks]) .chat-markdown :is(blockquote, h1, h2, h3, h4, h5, h6, p, li) a {
+html:is([data-t3x-fh], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq], [data-t3x-fi], [data-t3x-fp], [data-t3x-fquestions], [data-t3x-fr], [data-t3x-fprompts], [data-t3x-ftables], [data-t3x-flinks], [data-t3x-fpaths], [data-t3x-fthreadtitles], [data-t3x-ftooltips], [data-t3x-fusage], [data-t3x-fsidebar]):not([data-t3x-flinks]) [data-testid="composer-editor"] a,
+html:is([data-t3x-fh], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq], [data-t3x-fi], [data-t3x-fp], [data-t3x-fquestions], [data-t3x-fr], [data-t3x-fprompts], [data-t3x-ftables], [data-t3x-flinks], [data-t3x-fpaths], [data-t3x-fthreadtitles], [data-t3x-ftooltips], [data-t3x-fusage], [data-t3x-fsidebar]):not([data-t3x-flinks]) .chat-markdown :is(blockquote, h1, h2, h3, h4, h5, h6, p, li) a {
   font-family: var(--font-sans);
 }
-html:is([data-t3x-fh], [data-t3x-fb], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq], [data-t3x-fi], [data-t3x-fp], [data-t3x-fquestions], [data-t3x-fr], [data-t3x-fprompts], [data-t3x-ftables], [data-t3x-flinks], [data-t3x-fpaths], [data-t3x-fthreadtitles], [data-t3x-ftooltips], [data-t3x-fusage], [data-t3x-fsidebar]):not([data-t3x-ftables]) .chat-markdown :is(blockquote, h1, h2, h3, h4, h5, h6, p, li) table {
+html:is([data-t3x-fh], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq], [data-t3x-fi], [data-t3x-fp], [data-t3x-fquestions], [data-t3x-fr], [data-t3x-fprompts], [data-t3x-ftables], [data-t3x-flinks], [data-t3x-fpaths], [data-t3x-fthreadtitles], [data-t3x-ftooltips], [data-t3x-fusage], [data-t3x-fsidebar]):not([data-t3x-ftables]) .chat-markdown :is(blockquote, h1, h2, h3, h4, h5, h6, p, li) table {
   font-family: var(--font-sans);
 }
-html:is([data-t3x-fh], [data-t3x-fb], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq], [data-t3x-fi], [data-t3x-fp], [data-t3x-fquestions], [data-t3x-fr], [data-t3x-fprompts], [data-t3x-ftables], [data-t3x-flinks], [data-t3x-fpaths], [data-t3x-fthreadtitles], [data-t3x-ftooltips], [data-t3x-fusage], [data-t3x-fsidebar]):not([data-t3x-fpaths]) .chat-markdown :is(blockquote, h1, h2, h3, h4, h5, h6, p, li) :where(.chat-markdown-file-link) {
+html:is([data-t3x-fh], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq], [data-t3x-fi], [data-t3x-fp], [data-t3x-fquestions], [data-t3x-fr], [data-t3x-fprompts], [data-t3x-ftables], [data-t3x-flinks], [data-t3x-fpaths], [data-t3x-fthreadtitles], [data-t3x-ftooltips], [data-t3x-fusage], [data-t3x-fsidebar]):not([data-t3x-fpaths]) .chat-markdown :is(blockquote, h1, h2, h3, h4, h5, h6, p, li) :where(.chat-markdown-file-link) {
   font-family: var(--font-sans);
 }
-html:is([data-t3x-fh], [data-t3x-fb], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq], [data-t3x-fi], [data-t3x-fp], [data-t3x-fquestions], [data-t3x-fr], [data-t3x-fprompts], [data-t3x-ftables], [data-t3x-flinks], [data-t3x-fpaths], [data-t3x-fthreadtitles], [data-t3x-ftooltips], [data-t3x-fusage], [data-t3x-fsidebar]) [data-testid="composer-editor"] :is(code, pre, kbd, :is(code, pre, kbd) *),
-html:is([data-t3x-fh], [data-t3x-fb], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq], [data-t3x-fi], [data-t3x-fp], [data-t3x-fquestions], [data-t3x-fr], [data-t3x-fprompts], [data-t3x-ftables], [data-t3x-flinks], [data-t3x-fpaths], [data-t3x-fthreadtitles], [data-t3x-ftooltips], [data-t3x-fusage], [data-t3x-fsidebar]) .chat-markdown :is(blockquote, h1, h2, h3, h4, h5, h6, p, li) :is(code, pre, kbd, :is(code, pre, kbd) *) {
+html:is([data-t3x-fh], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq], [data-t3x-fi], [data-t3x-fp], [data-t3x-fquestions], [data-t3x-fr], [data-t3x-fprompts], [data-t3x-ftables], [data-t3x-flinks], [data-t3x-fpaths], [data-t3x-fthreadtitles], [data-t3x-ftooltips], [data-t3x-fusage], [data-t3x-fsidebar]) [data-testid="composer-editor"] :is(code, pre, kbd, :is(code, pre, kbd) *),
+html:is([data-t3x-fh], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq], [data-t3x-fi], [data-t3x-fp], [data-t3x-fquestions], [data-t3x-fr], [data-t3x-fprompts], [data-t3x-ftables], [data-t3x-flinks], [data-t3x-fpaths], [data-t3x-fthreadtitles], [data-t3x-ftooltips], [data-t3x-fusage], [data-t3x-fsidebar]) .chat-markdown :is(blockquote, h1, h2, h3, h4, h5, h6, p, li) :is(code, pre, kbd, :is(code, pre, kbd) *) {
   font-family: var(--font-mono, ui-monospace, monospace);
 }
 
@@ -1800,8 +1790,6 @@ html:is([data-t3x-fh], [data-t3x-fb], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq
   cursor: pointer;
 }
 .t3x-chipbtn[aria-pressed="true"] { border-color: var(--foreground); background: var(--foreground); color: var(--background); }
-.t3x-font { margin: 12px 0 4px; }
-.t3x-font-title { display: block; margin-bottom: 4px; font-size: 12px; font-weight: 600; }
 .t3x-select {
   width: 100%;
   height: 28px;
@@ -1812,12 +1800,7 @@ html:is([data-t3x-fh], [data-t3x-fb], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq
   color: var(--foreground);
   font: 400 12.5px var(--font-sans);
 }
-.t3x-font-browse { display: flex; align-items: center; gap: 5px; }
-.t3x-font-browse .t3x-select { flex: 1; min-width: 0; width: 0; }
-.t3x-font-nav { flex: none; width: 28px; height: 28px; padding: 0; font: 500 20px/1 var(--font-sans); }
-.t3x-font-native, .t3x-font-meta, .t3x-font-select option .mkt { font-family: var(--font-sans); }
-.t3x-font-meta, .t3x-font-select option .mkt { font-size: 11px; color: var(--muted-foreground); }
-.t3x-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.t3x-font-meta, .t3x-font-select option .mkt { font-family: var(--font-sans); font-size: 11px; color: var(--muted-foreground); }
 @supports (appearance: base-select) {
   .t3x-font-select, .t3x-font-select::picker(select) { appearance: base-select; }
   .t3x-font-select::picker(select) { max-width: min(520px, calc(100vw - 16px)); max-height: 55vh; overflow: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--background); color: var(--foreground); font: 400 13px/1.5 var(--font-sans); }
@@ -1836,8 +1819,6 @@ html:is([data-t3x-fh], [data-t3x-fb], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq
 .t3x-stepper { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
 .t3x-step { width: 28px; padding: 0; font-size: 14px; }
 .t3x-btn[disabled] { opacity: .45; cursor: default; }
-.t3x-size { min-width: 40px; font-variant-numeric: tabular-nums; text-align: center; }
-.t3x-step-reset { margin-left: auto; }
 .t3x-shelf-set { margin-top: 10px; }
 .t3x-shelf-summary { margin-top: 2px; color: var(--muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; }
 .t3x-shelf-stepper { gap: 5px; margin-top: 5px; flex-wrap: wrap; }
@@ -1865,7 +1846,6 @@ html:is([data-t3x-fh], [data-t3x-fb], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq
   font-size: 14px;
   line-height: 1.35;
 }
-.t3x-pv-head { font-weight: 600; }
 .t3x-note-flush { margin-left: 0; }
 
 /* Add-ons sheet hierarchy. Usage and handover popovers retain their existing styles. */
@@ -1873,19 +1853,11 @@ html:is([data-t3x-fh], [data-t3x-fb], [data-t3x-fm], [data-t3x-fc], [data-t3x-fq
 [data-t3x="pop"][aria-label="Add-ons"] .t3x-pop-head { flex-wrap: wrap; }
 [data-t3x="pop"][aria-label="Add-ons"] .t3x-pop-head strong { font-size: 16px; }
 [data-t3x="pop"][aria-label="Add-ons"] .t3x-pop-head .t3x-muted { font-size: 12px; }
-[data-t3x="pop"][aria-label="Add-ons"] .t3x-jump { display: block; margin: 8px 0 0; padding: 0; border: 0; background: transparent; color: var(--foreground); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
-[data-t3x="pop"][aria-label="Add-ons"] > section { margin-top: 20px; }
+[data-t3x="pop"][aria-label="Add-ons"] > section,
+[data-t3x="pop"][aria-label="Add-ons"] .t3x-more > section { margin-top: 20px; }
 [data-t3x="pop"][aria-label="Add-ons"] h3 { margin: 0 0 8px; color: var(--foreground); font-size: 14px; line-height: 1.3; font-weight: 600; letter-spacing: normal; text-transform: none; }
-[data-t3x="pop"][aria-label="Add-ons"] .t3x-font { margin: 16px 0 0; padding-top: 12px; border-top: 1px solid var(--border); }
-[data-t3x="pop"][aria-label="Add-ons"] .t3x-font-title { margin: 0 0 8px; color: var(--foreground); font-size: 13px; line-height: 1.4; font-weight: 600; letter-spacing: normal; text-transform: none; }
-[data-t3x="pop"][aria-label="Add-ons"] .t3x-select { min-height: 28px; height: auto; font-size: 12.5px; }
-[data-t3x="pop"][aria-label="Add-ons"] .t3x-font-preview { margin-top: 8px; overflow-wrap: anywhere; }
-[data-t3x="pop"][aria-label="Add-ons"] .t3x-font .t3x-note { margin-top: 8px; }
-[data-t3x="pop"][aria-label="Add-ons"] .t3x-targets { gap: 2px 8px; }
-[data-t3x="pop"][aria-label="Add-ons"] .t3x-targets > * { min-width: 0; }
 [data-t3x="pop"][aria-label="Add-ons"] .t3x-note, [data-t3x="pop"][aria-label="Add-ons"] .t3x-muted { overflow-wrap: anywhere; }
 [data-t3x="pop"][aria-label="Add-ons"] .t3x-pop-foot { flex-wrap: wrap; align-items: baseline; }
-[data-t3x="pop"][aria-label="Add-ons"] .t3x-knob, [data-t3x="pop"][aria-label="Add-ons"] .t3x-knob::after { transition: none; }
 
 /* ---------- burn-rate tells on sidebar rows ----------
  * Our own <span data-t3x="burn"> inside T3's row <li> (T3's nodes untouched; only the <li> gets
@@ -2008,14 +1980,14 @@ li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle])::after {
   z-index: 20;
 }
 /* Reserve a pocket on the left side of T3's right-hand timestamp/actions slot so titles truncate cleanly before the glyph */
-li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle]):not([data-t3x-settle-rail-only]) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+li[data-thread-item]:is([data-t3x-needs], [data-t3x-settle]):not([data-t3x-settle-rail-only]) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto, [data-sidebar-row] > div > span.relative[class*="-ml-2.5"], [data-sidebar-row] > span.relative[class*="-ml-2.5"]) {
   padding-left: 20px;
 }
 /* Hide T3's per-row hover Snooze button (Snooze remains available via right-click & group headers)
  * and make T3's hover Settle button icon-only (matching T3's own outline rows) so our stationary
  * Read/Settle icons sit snug beside timestamps in one clean vertical column near the right edge. */
-li[data-thread-item] button[aria-label="Snooze thread"] { display: none !important; }
-li[data-thread-item] button[aria-label="Settle thread"]:has(> svg) {
+html[data-t3x-settle-states] li[data-thread-item] button[aria-label="Snooze thread"] { display: none !important; }
+html[data-t3x-settle-states] li[data-thread-item] button[aria-label="Settle thread"]:has(> svg) {
   font-size: 0 !important;
   line-height: 0 !important;
   gap: 0 !important;
@@ -2024,7 +1996,7 @@ li[data-thread-item] button[aria-label="Settle thread"]:has(> svg) {
 }
 
 /* Stationary 22px action button on Read first rows: fixed right pocket so titles never collide and the button never slides on hover */
-li[data-thread-item][data-t3x-settle="read"]:not([data-t3x-settle-rail-only]) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+li[data-thread-item][data-t3x-settle="read"]:not([data-t3x-settle-rail-only]) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto, [data-sidebar-row] > div > span.relative[class*="-ml-2.5"], [data-sidebar-row] > span.relative[class*="-ml-2.5"]) {
   padding-left: 26px;
   min-width: var(--t3x-st-slot-min, 0px);
 }
@@ -2053,7 +2025,7 @@ li[data-thread-item][data-t3x-settle-rail-only] > [data-t3x="settle-lane"] {
   white-space: nowrap;
   pointer-events: auto;
   cursor: pointer;
-  transition: right 110ms ease-out;
+  transition: none;
 }
 li[data-thread-item][data-t3x-needs]:is(:hover, :focus-within) > [data-t3x="needs"] {
   right: var(--t3x-needs-hover-r, var(--t3x-needs-r, 12px));
@@ -2141,7 +2113,7 @@ li:has(> [data-t3x-work-fail-hdr][data-t3x-work-fail-2line]) { height: auto !imp
 /* Hover / :focus-visible tooltip card (interactive for 1-click Done / Keep actions) */
 .t3x-needs-tip {
   position: fixed;
-  z-index: 9999;
+  z-index: 2147483002;
   max-width: 300px;
   padding: 8px 10px;
   border-radius: 8px;
@@ -2182,7 +2154,7 @@ li:has(> [data-t3x-work-fail-hdr][data-t3x-work-fail-2line]) { height: auto !imp
   align-items: center;
   justify-content: center;
   pointer-events: auto;
-  transition: right 110ms ease-out;
+  transition: none;
 }
 li[data-thread-item][data-t3x-settle]:is(:hover, :focus-within) > [data-t3x="settle-lane"] {
   right: var(--t3x-settle-hover-r, var(--t3x-settle-r, 12px));
@@ -2252,7 +2224,7 @@ button.t3x-st-pill.t3x-st-read:is(:hover, :focus-visible) .t3x-ic-check { displa
 }
 .t3x-read-toast {
   position: fixed;
-  z-index: 9998;
+  z-index: 2147483002;
   pointer-events: none;
   bottom: 10px;
   left: 8px;
@@ -2340,20 +2312,20 @@ button.t3x-st-pill.t3x-st-read:is(:hover, :focus-visible) .t3x-ic-check { displa
  * pure overlay + right-slot padding pocket so T3's React DOM stays untouched. */
 html[data-t3x-last-msg] li[data-thread-item][data-t3x-lm] { position: relative; }
 
-html[data-t3x-last-msg] li[data-thread-item][data-t3x-lm="replace"] :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) > span:first-child {
+html[data-t3x-last-msg] li[data-thread-item][data-t3x-lm="replace"] :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto, [data-sidebar-row] > div > span.relative[class*="-ml-2.5"], [data-sidebar-row] > span.relative[class*="-ml-2.5"]) > span:first-child {
   display: none !important;
 }
 
-html[data-t3x-last-msg] li[data-thread-item]:is([data-t3x-lm="replace"], [data-t3x-lm="after"]) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+html[data-t3x-last-msg] li[data-thread-item]:is([data-t3x-lm="replace"], [data-t3x-lm="after"]) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto, [data-sidebar-row] > div > span.relative[class*="-ml-2.5"], [data-sidebar-row] > span.relative[class*="-ml-2.5"]) {
   padding-right: var(--t3x-lm-pad, 0px);
 }
-html[data-t3x-last-msg] li[data-thread-item][data-t3x-lm="before"] :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+html[data-t3x-last-msg] li[data-thread-item][data-t3x-lm="before"] :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto, [data-sidebar-row] > div > span.relative[class*="-ml-2.5"], [data-sidebar-row] > span.relative[class*="-ml-2.5"]) {
   padding-left: var(--t3x-lm-pad, 0px);
 }
-html[data-t3x-last-msg] li[data-thread-item]:is([data-t3x-lm="replace"], [data-t3x-lm="after"]):is(:hover, .bg-sidebar-row-hover, :has(> .bg-sidebar-row-hover), :has(:is([class*="group/sidebar-status-slot"], span.relative.ml-auto) :is(:focus-visible, [aria-expanded="true"]))) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+html[data-t3x-last-msg] li[data-thread-item]:is([data-t3x-lm="replace"], [data-t3x-lm="after"]):is(:hover, .bg-sidebar-row-hover, :has(> .bg-sidebar-row-hover), :has(:is([class*="group/sidebar-status-slot"], span.relative.ml-auto, span.relative[class*="-ml-2.5"]) :is(:focus-visible, [aria-expanded="true"]))) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto, [data-sidebar-row] > div > span.relative[class*="-ml-2.5"], [data-sidebar-row] > span.relative[class*="-ml-2.5"]) {
   padding-right: 0;
 }
-html[data-t3x-last-msg] li[data-thread-item][data-t3x-lm="before"]:is(:hover, .bg-sidebar-row-hover, :has(> .bg-sidebar-row-hover), :has(:is([class*="group/sidebar-status-slot"], span.relative.ml-auto) :is(:focus-visible, [aria-expanded="true"]))) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto) {
+html[data-t3x-last-msg] li[data-thread-item][data-t3x-lm="before"]:is(:hover, .bg-sidebar-row-hover, :has(> .bg-sidebar-row-hover), :has(:is([class*="group/sidebar-status-slot"], span.relative.ml-auto, span.relative[class*="-ml-2.5"]) :is(:focus-visible, [aria-expanded="true"]))) :is([class*="group/sidebar-status-slot"], [data-sidebar-row] > div > span.relative.ml-auto, [data-sidebar-row] > span.relative.ml-auto, [data-sidebar-row] > div > span.relative[class*="-ml-2.5"], [data-sidebar-row] > span.relative[class*="-ml-2.5"]) {
   padding-left: 0;
 }
 
@@ -2379,9 +2351,9 @@ html[data-t3x-last-msg] li[data-thread-item][data-t3x-lm]:is(
   :hover,
   .bg-sidebar-row-hover,
   :has(> .bg-sidebar-row-hover),
-  :has(:is([class*="group/sidebar-status-slot"], span.relative.ml-auto) :is(:focus-visible, [aria-expanded="true"])),
+  :has(:is([class*="group/sidebar-status-slot"], span.relative.ml-auto, span.relative[class*="-ml-2.5"]) :is(:focus-visible, [aria-expanded="true"])),
   :has([data-jump-hint]),
-  :has([class*="group/sidebar-status-slot"].hidden, span.relative.ml-auto.hidden)
+  :has([class*="group/sidebar-status-slot"].hidden, span.relative.ml-auto.hidden, span.relative[class*="-ml-2.5"].hidden)
 ) > [data-t3x="last-msg"] {
   opacity: 0;
 }
@@ -2436,8 +2408,7 @@ html[data-t3x-fthreadtitles] [data-thread-item] span.min-w-0.flex-1.text-start,
 html[data-t3x-fthreadtitles] [data-testid="sidebar-row-card"] span[data-testid^="thread-title-"],
 html[data-t3x-fthreadtitles] :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"]) span[aria-hidden].min-w-0.flex-1.text-start,
 html[data-t3x-fthreadtitles] [data-t3x="sfx"],
-html[data-t3x-fthreadtitles] [data-slot="sidebar-menu-sub-button"] span[data-testid^="thread-title-"],
-html[data-t3x-fthreadtitles] [data-t3x="grouping-root"] span.t3x-g-title {
+html[data-t3x-fthreadtitles] [data-slot="sidebar-menu-sub-button"] span[data-testid^="thread-title-"] {
   font-family: "T3X Thread titles", var(--t3x-base-fthreadtitles, var(--font-sans));
 }
 /* tooltips */
@@ -2457,16 +2428,13 @@ html[data-t3x-fusage] [data-t3x-usage-page="1"] :is(code, pre, kbd, .font-mono) 
   font-family: var(--font-mono, ui-monospace, monospace);
 }
 /* sidebar status */
-html[data-t3x-fsidebar] [data-testid="sidebar-row-card"] :is(div.mt-0\.5.flex.min-w-0.items-center.gap-1\.5.text-secondary-label.text-xs, div.mt-0\.5.flex.min-w-0.items-center.gap-1\.5.text-secondary-label.text-xs > span.text-muted-foreground\/40),
-html[data-t3x-fsidebar] [data-t3x="grouping-root"] :is(.t3x-g-meta, .t3x-g-project, .t3x-g-age, .t3x-g-state-text, .t3x-g-badge, .t3x-g-badges, .t3x-g-status, .t3x-g-note, .t3x-g-scope, .t3x-g-counts, .t3x-g-cue, .t3x-g-method) {
+html[data-t3x-fsidebar] [data-testid="sidebar-row-card"] :is(div.mt-0\.5.flex.min-w-0.items-center.gap-1\.5.text-secondary-label.text-xs, div.mt-0\.5.flex.min-w-0.items-center.gap-1\.5.text-secondary-label.text-xs > span.text-muted-foreground\/40) {
   font-family: "T3X Sidebar", var(--t3x-base-fsidebar, var(--font-sans));
 }
-html[data-t3x-fsidebar] [data-testid="sidebar-row-card"] div.mt-0\.5.flex.min-w-0.items-center.gap-1\.5.text-secondary-label.text-xs :is(button, svg, input, select, [role="button"]),
-html[data-t3x-fsidebar] [data-t3x="grouping-root"] :is(.t3x-g-meta, .t3x-g-badges) :is(svg, .t3x-g-icon, button, select, summary, input, textarea, a, code, pre, kbd, .font-mono, .chat-markdown-file-link, [data-slot="context-chip"]) {
+html[data-t3x-fsidebar] [data-testid="sidebar-row-card"] div.mt-0\.5.flex.min-w-0.items-center.gap-1\.5.text-secondary-label.text-xs :is(button, svg, input, select, [role="button"]) {
   font-family: var(--font-sans);
 }
-html[data-t3x-fsidebar] [data-testid="sidebar-row-card"] div.mt-0\.5.flex.min-w-0.items-center.gap-1\.5.text-secondary-label.text-xs :is(code, kbd, .font-mono, .font-mono *),
-html[data-t3x-fsidebar] [data-t3x="grouping-root"] :is(.t3x-g-meta, .t3x-g-badges) :is(code, pre, kbd, .font-mono, .font-mono *) {
+html[data-t3x-fsidebar] [data-testid="sidebar-row-card"] div.mt-0\.5.flex.min-w-0.items-center.gap-1\.5.text-secondary-label.text-xs :is(code, kbd, .font-mono, .font-mono *) {
   font-family: var(--font-mono, ui-monospace, monospace);
 }
 /* ---------- end font role leaves ---------- */
@@ -2478,7 +2446,6 @@ html[data-t3x-fsidebar] [data-t3x="grouping-root"] :is(.t3x-g-meta, .t3x-g-badge
 .t3x-font-workspace::backdrop { background:#0006; }
 .t3x-font-workspace[open] { display:flex; flex-direction:column; }
 .t3x-font-workspace *, .t3x-font-workspace *::before, .t3x-font-workspace *::after { box-sizing:border-box; }
-.t3x-font-workspace [hidden] { display:none!important; }
 .t3x-font-workspace :is(button,input,select):focus-visible { outline:2px solid var(--ring,var(--primary)); outline-offset:2px; }
 .t3x-font-workspace button { cursor:pointer; }
 .t3x-font-workspace .t3x-btn { min-height:32px; height:auto; font:500 13px/1.35 var(--font-sans); padding:6px 10px; white-space:normal; }

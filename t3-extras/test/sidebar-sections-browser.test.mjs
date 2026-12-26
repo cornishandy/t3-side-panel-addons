@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { waitForExit } from './helpers/cdp-browser.mjs';
 
 const SRC = fileURLToPath(new URL('..', import.meta.url));
 function newestHeadlessChrome() {
@@ -239,9 +240,7 @@ test('sidebar sections Option A\': visible 2px rules, Working wash, overlays, mt
     res.end(file ? fs.readFileSync(path.join(SRC, 'public', name.slice(1)), 'utf8').replace('const BASE = "http://127.0.0.1:8793/";', 'const BASE = location.origin + "/";') : PAGE);
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const tmp = path.join(SRC, 'task-output/tmp');
-  fs.mkdirSync(tmp, { recursive: true });
-  const profile = fs.mkdtempSync(path.join(tmp, 'sidebar-sections-'));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sidebar-sections-'));
   const chrome = spawn(chromePath, ['--headless', '--disable-gpu', `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank'], { stdio: 'ignore' });
   const timer = setTimeout(() => chrome.kill('SIGKILL'), 55_000);
   let ws;
@@ -580,10 +579,7 @@ test('sidebar sections Option A\': visible 2px rules, Working wash, overlays, mt
     clearTimeout(timer);
     try { ws?.close(); } catch {}
     chrome.kill('SIGKILL');
-    await new Promise(resolve => {
-      if (chrome.exitCode !== null || chrome.signalCode !== null) resolve();
-      else { chrome.once('exit', resolve); setTimeout(resolve, 3000); }
-    });
+    await waitForExit(chrome);
     server.close();
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   }

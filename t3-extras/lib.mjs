@@ -351,6 +351,31 @@ export function boundedSamples(samples, since = 0) {
   return samples.filter((x) => x.ts >= since).slice(-HISTORY.maxReturn);
 }
 
+const handoverIndexCache = new WeakMap();
+
+/** Build O(1) normalized-id lookup Maps for handover/state.json once per file mtime change. */
+export function indexHandoverState(state) {
+  if (!state || typeof state !== "object") return null;
+  if (state.threads instanceof Map && state.chains instanceof Map) return state;
+  const threads = new Map();
+  const rawThreads = state.threads && typeof state.threads === "object" ? state.threads : {};
+  for (const [k, v] of Object.entries(rawThreads)) {
+    const nk = normId(k);
+    if (nk && !threads.has(nk)) threads.set(nk, v);
+  }
+  const chains = new Map();
+  const rawChains = state.chains && typeof state.chains === "object" ? state.chains : {};
+  for (const [k, v] of Object.entries(rawChains)) {
+    const nk = normId(k);
+    if (nk && !chains.has(nk)) chains.set(nk, { id: nk, data: v });
+  }
+  return {
+    mode: typeof state.mode === "string" ? state.mode : null,
+    threads,
+    chains,
+  };
+}
+
 /**
  * The handover chain the thread belongs to, from ~/.local/share/handover/state.json (read only).
  * position is 1 for the chain's first thread, 2 after one handover, and so on.
@@ -359,13 +384,21 @@ export function chainView(state, threadId) {
   if (!state || typeof state !== "object" || !threadId) return null;
   const want = normId(threadId);
   if (!want) return null;
-  const threads = state.threads && typeof state.threads === "object" ? state.threads : {};
-  const chains = state.chains && typeof state.chains === "object" ? state.chains : {};
-  const key = Object.keys(threads).find((k) => normId(k) === want);
-  if (!key) return null;
-  const chainKey = Object.keys(chains).find((k) => normId(k) === normId(threads[key]?.chain));
-  if (!chainKey) return null;
-  const chain = chains[chainKey] ?? {};
+  let indexed = state;
+  if (!(state.threads instanceof Map && state.chains instanceof Map)) {
+    indexed = handoverIndexCache.get(state);
+    if (!indexed) {
+      indexed = indexHandoverState(state);
+      if (indexed) handoverIndexCache.set(state, indexed);
+    }
+  }
+  if (!indexed) return null;
+  const thread = indexed.threads.get(want);
+  if (!thread) return null;
+  const chainEntry = indexed.chains.get(normId(thread?.chain));
+  if (!chainEntry) return null;
+  const chainKey = chainEntry.id;
+  const chain = chainEntry.data ?? {};
   const history = (Array.isArray(chain.history) ? chain.history : []).filter((h) => h && typeof h === "object");
   const members = history.length ? [history[0].from, ...history.map((h) => h.to)] : [chain.owner ?? chainKey];
   let index = members.findIndex((m) => normId(m) === want);
@@ -373,13 +406,14 @@ export function chainView(state, threadId) {
     // Not in the history (yet): count predecessors instead.
     index = 0;
     const seen = new Set();
-    for (let cur = threads[key]; cur?.predecessor && !seen.has(normId(cur.predecessor)); index++) {
-      seen.add(normId(cur.predecessor));
-      cur = threads[Object.keys(threads).find((k) => normId(k) === normId(cur.predecessor))];
+    for (let cur = thread; cur?.predecessor && !seen.has(normId(cur.predecessor)); index++) {
+      const pred = normId(cur.predecessor);
+      seen.add(pred);
+      cur = indexed.threads.get(pred);
     }
   }
   return {
-    id: normId(chainKey),
+    id: chainKey,
     short: shortId(chainKey),
     title: typeof chain.title === "string" ? chain.title : null,
     file: typeof chain.file === "string" ? chain.file : null,
@@ -396,6 +430,8 @@ const COUNT = (s) => /^\d{1,6}$/.test(s);
 const BOOL = (s) => s === "true" || s === "false";
 const oneOf = (...values) => (s) => values.includes(s);
 const FEATURE = oneOf("on", "off", "missing", "ambiguous", "unstable", "error");
+const CANARY_WORD = oneOf("on", "off", "ok", "miss", "missing", "none", "ambiguous", "unstable", "error", "true", "false");
+const CANARY = (s) => COUNT(s) || CANARY_WORD(s);
 const DIAG_KEYS = {
   v: oneOf("final", "r2"),
   route: oneOf("thread", "draft", "home", "other", "unknown"),
@@ -448,6 +484,15 @@ const DIAG_KEYS = {
   needsHdrs: COUNT, // hidden headers currently wearing a Needs you count pill
   needsErr: oneOf("none", "timeout", "read", "schema", "exit", "worker", "fetch", "err"), // last /needs error state
   needsBudget: COUNT, // threads skipped for per-thread budget on the last /needs scan
+  // Silent selector-drift & worker-timing canaries (numeric or fixed words only, zero free text)
+  cUsage: CANARY,
+  cMermaid: CANARY,
+  cQuestions: CANARY,
+  cOutline: CANARY,
+  cHead: CANARY,
+  wSettleMs: (s) => COUNT(s) || s === "none",
+  wTimesMs: (s) => COUNT(s) || s === "none",
+  wNeedsErr: oneOf("none", "timeout", "read", "schema", "exit", "worker", "fetch", "err", "missing", "closed"),
 };
 
 /** /diag stores counts, flags and a few fixed words only: never titles, paths or other text. */

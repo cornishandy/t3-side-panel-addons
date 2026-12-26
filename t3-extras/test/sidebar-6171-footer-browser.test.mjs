@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { waitForExit } from './helpers/cdp-browser.mjs';
 
 const SRC = fileURLToPath(new URL('..', import.meta.url));
 const JS = fs.readFileSync(path.join(SRC, 'public/extras.js'), 'utf8');
@@ -76,11 +77,10 @@ test('Nightly 6171 wrapped sidebar footer mounts ✦ on the bottom-left before m
   let ws;
   t.after(async () => {
     try { ws?.close(); } catch {}
-    const exited = proc.exitCode !== null || proc.signalCode !== null ? Promise.resolve() : new Promise(r => proc.once('exit', r));
     proc.kill('SIGKILL');
     server.closeAllConnections();
     await new Promise(r => server.close(r));
-    await Promise.race([exited, new Promise(r => setTimeout(r, 3000).unref())]);
+    await waitForExit(proc);
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 

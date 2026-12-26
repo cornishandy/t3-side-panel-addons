@@ -14,7 +14,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Worker } from "node:worker_threads";
+import { createSqlWorkerHost } from "./sql-worker-host.mjs";
 import { normId, plainObject } from "./lib.mjs";
 import {
   KEEP_MS, WINDOWS, DEFAULT_THRESHOLDS, parseClaudeRecord, parseCodexRecord, parseGrokRecord, newCodexState, parseRateTable, overrideTable,
@@ -78,62 +78,15 @@ export function createBurn(opts = {}) {
     log(`burn: ${kind} failed (${typeof error?.code === "string" ? error.code : "error"})`); // codes only: no paths
   };
 
-  // ---------------- SQLite in a worker, with a hard timeout ----------------
-  let worker = null;
-  let reqId = 0;
-  const waiting = new Map();
-  function getWorker() {
-    if (worker) return worker;
-    worker = new Worker(new URL("./burn-sql-worker.mjs", import.meta.url));
-    worker.unref();
-    worker.on("message", (m) => {
-      const w = waiting.get(m.id);
-      if (w) {
-        waiting.delete(m.id);
-        w(m);
-      }
-    });
-    worker.on("error", () => {});
-    worker.on("exit", () => {
-      worker = null;
-      for (const w of waiting.values()) w({ error: "exit" });
-      waiting.clear();
-    });
-    return worker;
-  }
+  // ---------------- SQLite in a single-flight worker, with a hard timeout ----------------
+  const workerHost = createSqlWorkerHost(new URL("./burn-sql-worker.mjs", import.meta.url));
   function sqlRequest(fields, timeoutMs) {
-    const id = ++reqId;
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        waiting.delete(id);
-        worker?.terminate(); // a stuck read is killed, never left holding the database
-        resolve({ error: "timeout" });
-      }, timeoutMs);
-      waiting.set(id, (m) => {
-        clearTimeout(timer);
-        resolve(m);
-      });
-      try {
-        getWorker().postMessage({ id, file: P.statev2, ...fields });
-      } catch (error) {
-        clearTimeout(timer);
-        waiting.delete(id);
-        resolve({ error: error?.code ?? "worker" });
-      }
-    });
+    return workerHost.request({ file: P.statev2, ...fields }, timeoutMs);
   }
 
   function query(t) {
     const cutoff = new Date(t - L.mapMinutes * 60_000).toISOString();
     return sqlRequest({ cutoff, limit: L.maxThreads }, L.sqlTimeoutMs);
-  }
-
-  async function lookupThreadProvider(threadId) {
-    if (typeof threadId !== "string" || threadId.length > 300) return null;
-    const normalized = normId(threadId);
-    if (!normalized) return null;
-    const result = await sqlRequest({ op: "threadProvider", threadId: normalized, exactId: threadId.trim() }, 500);
-    return result.provider ?? null;
   }
 
   // ---------------- prices: T3's table and overrides, reloaded when they change ----------------
@@ -449,6 +402,11 @@ export function createBurn(opts = {}) {
       if (f.events.length > L.maxEvents) f.events.splice(0, f.events.length - L.maxEvents);
     }
   }
+  function evictFoundPath(deadPath) {
+    for (const [k, hit] of found) {
+      if (hit && hit.path === deadPath) found.delete(k);
+    }
+  }
   /** Reads up to `room` new bytes; returns the bytes read. Never throws. */
   function tail(f, room, t) {
     let st;
@@ -456,6 +414,11 @@ export function createBurn(opts = {}) {
       st = fs.statSync(f.path);
     } catch (error) {
       f.ok = false;
+      if (error?.code === "ENOENT") {
+        evictFoundPath(f.path);
+        f.events = [];
+        return 0;
+      }
       warn("read", error);
       return 0;
     }
@@ -691,11 +654,10 @@ export function createBurn(opts = {}) {
 
   return {
     tick,
-    lookupThreadProvider,
     snapshot,
     recalibrate,
-    stats: () => ({ ...counts, threads: threads.size, files: files.size }),
-    close: () => worker?.terminate(),
+    stats: () => ({ ...counts, threads: threads.size, files: files.size, worker: workerHost.stats() }),
+    close: () => workerHost.close(),
     _files: files,
   };
 }

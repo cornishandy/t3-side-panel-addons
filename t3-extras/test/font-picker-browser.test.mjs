@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { testOutDir, waitForExit } from "./helpers/cdp-browser.mjs";
 
 function newestHeadlessChrome() {
   const root = path.join(os.homedir(), ".t3/tools/chrome-headless-shell/mac-arm64");
@@ -19,8 +20,7 @@ function newestHeadlessChrome() {
 }
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 const CHROME = newestHeadlessChrome();
-const OUT_ROOT = process.env.T3X_GROUPING_OUT || path.join(SRC, "task-output");
-const OUT = path.join(OUT_ROOT, "screenshots");
+const OUT = testOutDir("screenshots");
 
 const PAGE = `<!doctype html><html><head><meta charset="utf-8">
 <style>
@@ -55,9 +55,8 @@ test("find fonts on screen in a headless browser", { timeout: 90_000 }, async ()
     res.end(file ? fs.readFileSync(path.join(SRC, "public", name.slice(1)), "utf8").replace('const BASE = "http://127.0.0.1:8793/";', 'const BASE = location.origin + "/";') : PAGE);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  fs.mkdirSync(path.join(OUT_ROOT, "tmp"), { recursive: true });
   fs.mkdirSync(OUT, { recursive: true });
-  const profile = fs.mkdtempSync(path.join(OUT_ROOT, "tmp", "chprof-"));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "chprof-"));
   const chrome = spawn(CHROME, ["--headless", "--disable-gpu", "--hide-scrollbars", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--window-size=1100,760", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   const killTimer = setTimeout(() => chrome.kill("SIGKILL"), 85_000);
   let ws;
@@ -254,7 +253,7 @@ test("find fonts on screen in a headless browser", { timeout: 90_000 }, async ()
     clearTimeout(killTimer);
     try { ws?.close(); } catch { /* closed */ }
     chrome.kill("SIGKILL");
-    await new Promise((resolve) => { if (chrome.exitCode != null || chrome.signalCode != null) resolve(); else { chrome.once("exit", resolve); setTimeout(resolve, 3000); } });
+    await waitForExit(chrome);
     server.close();
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   }

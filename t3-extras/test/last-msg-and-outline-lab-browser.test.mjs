@@ -67,14 +67,14 @@ const groupHdr = (key, name) => `
     </button>
   </li>`;
 
-const outlineRow = (id, section, groupKey, title, restHtml, row2Html = "") => `
+const outlineRow = (id, section, groupKey, title, restHtml, row2Html = "", slotCls = "relative ml-auto flex h-6 shrink-0 items-center justify-end") => `
   <li data-thread-item="env:${id}" data-sidebar-section="${section}" class="list-none ps-5 relative">
     <div role="button" tabindex="0" data-sidebar-row="env:${id}" data-sidebar-parent="${groupKey}" data-testid="sidebar-row-outline" class="outline-row">
       <div class="flex h-6 min-w-0 items-center gap-2.5">
         <span class="size-4 shrink-0 picon"></span>
         <span class="min-w-0 text-start text-sm truncate grow-title">${title}</span>
         <span class="flex max-w-[40%] min-w-0 items-center gap-1.5"></span>
-        <span class="relative ml-auto flex h-6 shrink-0 items-center justify-end">
+        <span class="${slotCls}">
           <span class="rest-slot inline-flex justify-end tabular-nums muted">${restHtml}</span>
           <span class="hover-acts"><button type="button" aria-label="Settle thread">✓</button></span>
         </span>
@@ -117,7 +117,7 @@ ul { list-style: none; margin: 0; padding: 0; }
 .h-5 { height: 20px; } .h-6 { height: 24px; } .h-9 { height: 36px; } .min-h-4 { min-height: 16px; }
 .min-w-8 { min-width: 32px; } .min-w-0 { min-width: 0; } .flex-1 { flex: 1; } .shrink-0 { flex-shrink: 0; }
 .items-center { align-items: center; } .items-stretch { align-items: stretch; } .self-center { align-self: center; }
-.justify-end { justify-content: flex-end; } .ml-auto { margin-left: auto; } .mt-0\\.5 { margin-top: 2px; }
+.justify-end { justify-content: flex-end; } .ml-auto { margin-left: auto; } .-ml-2\\.5 { margin-left: -10px; } .mt-0\\.5 { margin-top: 2px; }
 .py-0\\.5 { padding-block: 2px; } .gap-1 { gap: 4px; } .gap-1\\.5 { gap: 6px; } .gap-2\\.5 { gap: 10px; }
 .overflow-x-clip { overflow-x: clip; }
 .truncate { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -148,6 +148,7 @@ ul { list-style: none; margin: 0; padding: 0; }
       ${outlineRow("o-idle", "active", "group:active:g1", "Podcast intro loudness", ``, LONE_LAB_ROW2)}
       ${outlineRow("o-wait", "active", "group:active:g1", "Waiting on subagents", `<span class="inline-flex items-center gap-1 text-xs">${CLOCK_SVG}</span>`, LONE_LAB_ROW2)}
       ${outlineRow("o-branch", "active", "group:active:g1", "Branch plus lab stays 2-row", ``, BRANCH_AND_LAB_ROW2)}
+      ${outlineRow("o-6833", "active", "group:active:g1", "Nightly 6833 grouped row", `<span class="inline-flex items-center gap-1 text-xs text-success-foreground">${CHECK_SVG}</span>`, LONE_LAB_ROW2, "relative flex h-6 shrink-0 items-center justify-end -ml-2.5")}
       <li data-testid="sidebar-working-header" class="shelf-hdr"><button type="button" data-sidebar-row="shelf:working" data-testid="sidebar-working-shelf-toggle" aria-expanded="true" class="shelf-toggle">Working</button></li>
       ${cardRow("c-work", "working", "shelf:working", "imdb-explorer", "Refresh JustWatch cache", `<span class="inline-flex items-center gap-1 text-info-foreground">${SPIN_SVG}Working 2m</span>`)}
       <li data-testid="sidebar-snoozed-header" class="shelf-hdr"><button type="button" data-sidebar-row="shelf:snoozed" data-testid="sidebar-snoozed-shelf-toggle" aria-expanded="true" class="shelf-toggle">Snoozed</button></li>
@@ -206,6 +207,7 @@ test("Last-message timestamps across all row types/states + thread-group lone la
         "c-needs": { state: "needs", n: 2, topics: ["1. Pick layout"], more: 0, reason: "1. Pick layout", unread: true, autoSettleAllowed: false },
         "c-read": { state: "read", reason: "Unread summary", unread: true, autoSettleAllowed: false },
         "o-read": { state: "read", reason: "Unread outline summary", unread: true, autoSettleAllowed: false },
+        "o-6833": { state: "read", reason: "Unread 6833 outline summary", unread: true, autoSettleAllowed: false },
         "o-wait": { state: "working", workingKind: "waiting", activeChildCount: 2, reason: "Waiting on 2 helpers", unread: false, autoSettleAllowed: false },
       },
     }));
@@ -221,6 +223,7 @@ test("Last-message timestamps across all row types/states + thread-group lone la
         "o-idle": { at: now - 5 * 3600_000 },
         "o-wait": { at: now - 40 * 60_000 },
         "o-branch": { at: now - 26 * 3600_000 },
+        "o-6833": { at: now - 45 * 60_000 },
         "c-work": { at: now - 2 * 60_000 },
         "sn-1": { at: now - 3 * 86400_000 },
         "se-1": { at: now - 6 * 86400_000, settledAt: now - 4 * 60_000 },
@@ -234,6 +237,7 @@ test("Last-message timestamps across all row types/states + thread-group lone la
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-lm-"));
   const chrome = spawn(chromePath, ["--headless", "--disable-gpu", "--window-size=320,940", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], { stdio: "ignore" });
   const timer = setTimeout(() => chrome.kill("SIGKILL"), 55_000);
+  timer.unref();
   let ws;
   try {
     let wsUrl;
@@ -312,7 +316,7 @@ test("Last-message timestamps across all row types/states + thread-group lone la
       };
 
       const all = {};
-      for (const tid of ["c-needs", "c-read", "c-idle", "o-read", "o-idle", "o-wait", "o-branch", "c-work", "sn-1", "se-1", "o-settled"]) {
+      for (const tid of ["c-needs", "c-read", "c-idle", "o-read", "o-idle", "o-wait", "o-branch", "o-6833", "c-work", "sn-1", "se-1", "o-settled"]) {
         all[tid] = rowInfo(tid);
       }
 
@@ -356,7 +360,7 @@ test("Last-message timestamps across all row types/states + thread-group lone la
     assert.ok(a["c-work"].restBox.r <= a["c-work"].lmBox.l, `Working badge must not overlap timestamp: ${JSON.stringify(a["c-work"])}`);
 
     // 4. Thread-group outline rows with LONE lab icon: lab icon sits on title row, row height = 36px (1 row!)
-    for (const tid of ["o-read", "o-idle", "o-wait", "o-settled"]) {
+    for (const tid of ["o-read", "o-idle", "o-wait", "o-6833", "o-settled"]) {
       const r = a[tid];
       assert.equal(r.rowBox.h, 36, `${tid} lone lab icon should collapse outline row to 1 row (36px), got ${r.rowBox.h}`);
       assert.ok(Math.abs(r.labBox.t - r.piconBox.t) <= 6, `${tid} lab icon must sit on same horizontal row as project icon: lab=${JSON.stringify(r.labBox)} picon=${JSON.stringify(r.piconBox)}`);
@@ -367,6 +371,10 @@ test("Last-message timestamps across all row types/states + thread-group lone la
     assert.equal(a["o-read"].text, "35m");
     assert.equal(a["o-read"].restDisplay, "none", "Outline green Done SVG replaced cleanly");
     assert.ok(a["o-read"].d1Box.r + 4 <= a["o-read"].lmBox.l, `Outline Read first book icon must have >=4px gap before timestamp: ${JSON.stringify(a["o-read"])}`);
+    assert.equal(a["o-6833"].mode, "replace");
+    assert.equal(a["o-6833"].text, "45m");
+    assert.equal(a["o-6833"].restDisplay, "none", "6833 -ml-2.5 outline Done SVG replaced cleanly");
+    assert.ok(a["o-6833"].d1Box.r + 4 <= a["o-6833"].lmBox.l, `6833 -ml-2.5 outline Read first book icon must have >=4px gap before timestamp: ${JSON.stringify(a["o-6833"])}`);
 
     assert.equal(a["o-idle"].mode, "replace");
     assert.equal(a["o-idle"].text, "5h");
@@ -460,9 +468,11 @@ test("Last-message timestamps across all row types/states + thread-group lone la
   } finally {
     clearTimeout(timer);
     try { ws?.close(); } catch {}
+    const exited = chrome.exitCode !== null || chrome.signalCode !== null ? Promise.resolve() : new Promise((r) => chrome.once("exit", r));
     try { chrome.kill("SIGKILL"); } catch {}
     server.closeAllConnections?.();
     server.close();
-    try { fs.rmSync(profile, { recursive: true, force: true }); } catch {}
+    await Promise.race([exited, new Promise((r) => setTimeout(r, 3000).unref())]);
+    try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
   }
 });

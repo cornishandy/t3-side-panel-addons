@@ -7,7 +7,7 @@
  *
  *   GET /extras.js, /extras.css, /extras.sig
  *                                   the add-ons and the signature the loader checks
- *   GET /grouping                   this Mac's top-level thread index (metadata only)
+ *   GET /grouping                   compatibility shim backed by /thread-times (id, ageAt, settledAt, snoozedUntil)
  *   GET /version                    changes whenever those files change (reload on focus)
  *   GET /fonts/<file>               bundled fonts and their licences, allowlisted names only
  *   GET /font-catalog               the font pickers' list (fonts.json, public fields only)
@@ -22,6 +22,7 @@
  * Every fresh lab-usage reading may add one history sample per lab/window (at most every 10 min).
  */
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -30,12 +31,12 @@ import { execFile } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   PORT, guard, usageView, labsFromView, antigravityView, antigravityLabsFromView, grokView, grokLabsFromView,
-  historySample, chainView, diagEntry, fontCatalogProjection, fontAboutProjection,
+  historySample, indexHandoverState, chainView, diagEntry, fontCatalogProjection, fontAboutProjection,
 } from "./lib.mjs";
 import { createHistory } from "./history.mjs";
 import { createBurn } from "./burn.mjs";
 import { payloadVersion } from "./payload.mjs";
-import { openPrivate, READ_ONLY, WRITE_APPEND } from "./private-file.mjs";
+import { openPrivate, writeAtomicPrivate, READ_ONLY, WRITE_APPEND } from "./private-file.mjs";
 
 const DIR = process.env.T3X_DIR || path.dirname(fileURLToPath(import.meta.url));
 const LISTEN_PORT = Number(process.env.T3X_PORT || PORT);
@@ -48,6 +49,8 @@ const HANDOVER_STATE = process.env.T3X_HANDOVER_STATE || path.join(os.homedir(),
 // T3's id for this Mac's environment: the add-ons offer handover only for threads that run here.
 const ENV_ID_FILE = process.env.T3X_ENV_ID_FILE || path.join(os.homedir(), ".t3/userdata/environment-id");
 const DIAG_LOG = path.join(DIR, "diag.log");
+const SERVER_LOG = process.env.T3X_SERVER_LOG || path.join(DIR, "server.log");
+const SERVER_LOG_MAX_BYTES = 256 * 1024;
 const FONTS = JSON.parse(fs.readFileSync(path.join(DIR, "fonts.json"), "utf8"));
 const FONT_FILES = new Set(FONTS.files.map((f) => f.file));
 // The pickers' list: names, verdicts and measurements; never URLs or hashes.
@@ -75,8 +78,11 @@ const burn = createBurn({
 const BURN_EVERY_MS = Number(process.env.T3X_BURN_EVERY_MS || 30_000);
 let burnAskedAt = 0;
 let burnTicking = null;
+let burnTickVersion = 0;
+let burnHasActiveThreads = false;
 function burnTick() {
   burnTicking ??= burn.tick().catch(() => {}).finally(() => {
+    burnTickVersion++;
     burnTicking = null;
   });
   return burnTicking;
@@ -107,14 +113,16 @@ function loadNeeds() {
   return needsLoad;
 }
 let needsCatchupTimer = null;
+let needsLastErr = null;
 function needsTick() {
   if (needsCatchupTimer) { clearTimeout(needsCatchupTimer); needsCatchupTimer = null; }
   needsTicking ??= loadNeeds().then((api) => (api ? api.tick() : null)).then((snap) => {
+    if (snap) needsLastErr = snap.error || "none";
     if (snap?.stats?.partial && Date.now() - needsAskedAt < ACTIVE_FOR_MS && !needsCatchupTimer) {
       needsCatchupTimer = setTimeout(() => {
         needsCatchupTimer = null;
         if (Date.now() - needsAskedAt < ACTIVE_FOR_MS) needsTick();
-      }, 300);
+      }, 1500);
       needsCatchupTimer.unref();
     }
     return snap;
@@ -179,8 +187,15 @@ function loadSettle() {
   }
   return settleLoad;
 }
+let settleLastMs = null;
 function settleTick() {
-  settleTicking ??= loadSettle().then((api) => (api ? api.tick() : null)).catch(() => {}).finally(() => {
+  settleTicking ??= loadSettle().then(async (api) => {
+    if (!api) return null;
+    const snap = await api.tick();
+    const ms = api.workerStats?.()?.lastDurationMs;
+    if (typeof ms === "number") settleLastMs = ms;
+    return snap;
+  }).catch(() => {}).finally(() => {
     settleTicking = null;
   });
   return settleTicking;
@@ -214,8 +229,15 @@ function loadThreadTimes() {
   }
   return threadTimesLoad;
 }
+let threadTimesLastMs = null;
 function threadTimesTick() {
-  threadTimesTicking ??= loadThreadTimes().then((api) => (api ? api.tick() : null)).catch(() => {}).finally(() => {
+  threadTimesTicking ??= loadThreadTimes().then(async (api) => {
+    if (!api) return null;
+    const snap = await api.tick();
+    const ms = api.workerStats?.()?.lastDurationMs;
+    if (typeof ms === "number") threadTimesLastMs = ms;
+    return snap;
+  }).catch(() => {}).finally(() => {
     threadTimesTicking = null;
   });
   return threadTimesTicking;
@@ -235,37 +257,70 @@ function log(message) {
   console.log(`${new Date().toISOString()} ${message}`);
 }
 
-// ---------- static files ----------
+// ---------- static files & mtime-cached metadata ----------
 
-function readOptionalPublic(name) {
-  const file = path.join(DIR, "public", name);
-  return fs.existsSync(file) ? fs.readFileSync(file) : null;
+function fileStamp(file) {
+  try {
+    const st = fs.statSync(file);
+    return `${st.ino}:${st.mtimeMs}:${st.size}`;
+  } catch {
+    return "missing";
+  }
+}
+
+const PUBLIC_DIR = path.join(DIR, "public");
+const PUBLIC_ACTIVE = path.join(PUBLIC_DIR, "active.json");
+const PUBLIC_JS = path.join(PUBLIC_DIR, "extras.js");
+const PUBLIC_CSS = path.join(PUBLIC_DIR, "extras.css");
+const PUBLIC_SIG = path.join(PUBLIC_DIR, "extras.sig");
+
+function resolveActivePublicDir() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(PUBLIC_ACTIVE, "utf8"));
+    const dir = typeof raw?.dir === "string" ? raw.dir : "";
+    if (!/^releases\/[a-zA-Z0-9._-]+$/.test(dir)) return null;
+    const resolved = path.join(PUBLIC_DIR, dir);
+    if (fs.existsSync(path.join(resolved, "extras.js")) && fs.existsSync(path.join(resolved, "extras.css"))) {
+      return resolved;
+    }
+  } catch {}
+  return null;
+}
+function publicStamp() {
+  const activeStamp = fileStamp(PUBLIC_ACTIVE);
+  const activeDir = activeStamp !== "missing" ? resolveActivePublicDir() : null;
+  if (activeDir) {
+    return `active:${activeStamp}|${fileStamp(path.join(activeDir, "extras.js"))}|${fileStamp(path.join(activeDir, "extras.css"))}|${fileStamp(path.join(activeDir, "extras.sig"))}`;
+  }
+  return `${fileStamp(PUBLIC_JS)}|${fileStamp(PUBLIC_CSS)}|${fileStamp(PUBLIC_SIG)}`;
 }
 function readPublic() {
-  // Grouping is concatenated only when its files are installed. A copy of this server without
-  // them (the service test) keeps serving extras.js and extras.css unchanged.
-  const js = fs.readFileSync(path.join(DIR, "public/extras.js"));
-  const css = fs.readFileSync(path.join(DIR, "public/extras.css"));
-  const groupJs = readOptionalPublic("grouping.js");
-  const groupCss = readOptionalPublic("grouping.css");
-  const jsOut = groupJs ? Buffer.concat([js, Buffer.from("\n;\n"), groupJs]) : js;
-  const cssOut = groupCss ? Buffer.concat([css, Buffer.from("\n"), groupCss]) : css;
+  const activeDir = resolveActivePublicDir();
+  const base = activeDir || PUBLIC_DIR;
+  const js = fs.readFileSync(path.join(base, "extras.js"));
+  const css = fs.readFileSync(path.join(base, "extras.css"));
   let sig = null;
   try {
-    sig = fs.readFileSync(path.join(DIR, "public/extras.sig"));
+    sig = fs.readFileSync(path.join(base, "extras.sig"));
   } catch {}
-  return { js: jsOut, css: cssOut, sig, version: payloadVersion(jsOut, cssOut) };
+  return { js, css, sig, version: payloadVersion(js, css) };
 }
+let filesStamp = publicStamp();
 let files = readPublic();
 let filesCheckedAt = Date.now();
 function currentFiles() {
-  // Picked up without a restart (cheap: two small files, at most once a second).
-  if (Date.now() - filesCheckedAt > 1000) {
-    filesCheckedAt = Date.now();
-    try {
-      files = readPublic();
-    } catch (error) {
-      log(`public files unreadable: ${error.message}`);
+  // Stat at most once a second; only re-read and SHA-256 hash when mtime/size changed.
+  const now = Date.now();
+  if (now - filesCheckedAt > 1000) {
+    filesCheckedAt = now;
+    const stamp = publicStamp();
+    if (stamp !== filesStamp) {
+      try {
+        files = readPublic();
+        filesStamp = stamp;
+      } catch (error) {
+        log(`public files unreadable: ${error.message}`);
+      }
     }
   }
   return files;
@@ -273,12 +328,19 @@ function currentFiles() {
 
 // The build T3 is running, from the keeper's record: a few row layouts depend on it.
 const KEEPER_STATE = process.env.T3X_KEEPER_STATE || path.join(os.homedir(), ".local/share/t3-sidebar-keeper/state.json");
+let buildCache = { stamp: null, value: null };
 function t3Build() {
-  try {
-    const full = JSON.parse(fs.readFileSync(KEEPER_STATE, "utf8")).build;
-    if (/^[0-9][A-Za-z0-9.+-]{0,99}$/.test(full)) return { full, label: /-nightly\.\d+\.(\d+)$/.exec(full)?.[1] ?? full };
-  } catch {}
-  return null;
+  const stamp = fileStamp(KEEPER_STATE);
+  if (stamp === buildCache.stamp) return buildCache.value;
+  let value = null;
+  if (stamp !== "missing") {
+    try {
+      const full = JSON.parse(fs.readFileSync(KEEPER_STATE, "utf8")).build;
+      if (/^[0-9][A-Za-z0-9.+-]{0,99}$/.test(full)) value = { full, label: /-nightly\.\d+\.(\d+)$/.exec(full)?.[1] ?? full };
+    } catch {}
+  }
+  buildCache = { stamp, value };
+  return value;
 }
 
 // ---------- usage (lab-usage --json --read-only), single-flight ----------
@@ -301,13 +363,27 @@ function executableFile(file) {
   }
 }
 
-function currentTools() {
-  return {
+const HAS_TOOL_ENV_OVERRIDE = Boolean(
+  process.env.T3X_LAB_USAGE || process.env.T3X_HANDOVER_BIN || process.env.T3X_ANTIGRAVITY_USAGE || process.env.T3X_GROK_USAGE,
+);
+const TOOLS_TTL_MS = process.env.T3X_TOOLS_TTL_MS !== undefined
+  ? Math.max(0, Number(process.env.T3X_TOOLS_TTL_MS) || 0)
+  : (HAS_TOOL_ENV_OVERRIDE ? 0 : 5_000);
+let toolsCache = { at: 0, value: null };
+
+function currentTools(bypassCache = false) {
+  const now = Date.now();
+  if (!bypassCache && TOOLS_TTL_MS > 0 && toolsCache.value && now - toolsCache.at < TOOLS_TTL_MS) {
+    return toolsCache.value;
+  }
+  const value = {
     labUsage: executableFile(LAB_USAGE),
     handover: executableFile(HANDOVER_BIN),
     antigravityUsage: executableFile(ANTIGRAVITY_USAGE),
     grokUsage: executableFile(GROK_USAGE),
   };
+  toolsCache = { at: now, value };
+  return value;
 }
 
 function clearUsage() {
@@ -528,9 +604,9 @@ async function usageFor(fresh, tools = currentTools()) {
     const waitMs = fresh ? Math.max(USAGE_WAIT_MS, Math.min(14_000, HELPER_TIMEOUT_MS + 500)) : USAGE_WAIT_MS;
     await Promise.race([Promise.all(waits), new Promise((r) => setTimeout(r, waitMs))]);
   }
-  const hasLu = executableFile(LAB_USAGE);
-  const hasAg = executableFile(ANTIGRAVITY_USAGE);
-  const hasGrok = executableFile(GROK_USAGE);
+  const hasLu = waits.length ? executableFile(LAB_USAGE) : tools.labUsage;
+  const hasAg = waits.length ? executableFile(ANTIGRAVITY_USAGE) : tools.antigravityUsage;
+  const hasGrok = waits.length ? executableFile(GROK_USAGE) : tools.grokUsage;
   if (!hasLu) clearUsage();
   if (!hasAg) clearAgUsage();
   if (!hasGrok) clearGrokUsage();
@@ -559,62 +635,72 @@ async function usageFor(fresh, tools = currentTools()) {
   };
 }
 
-// ---------- handover (read only) ----------
+// ---------- handover (read only, indexed into O(1) Maps on mtime/size change) ----------
 
-let handover = { mtimeMs: -1, state: null };
+let handover = { stamp: null, state: null };
 function handoverState() {
+  const stamp = fileStamp(HANDOVER_STATE);
+  if (stamp === handover.stamp) return handover.state;
+  if (stamp === "missing") {
+    handover = { stamp, state: null };
+    return null;
+  }
   try {
-    const st = fs.statSync(HANDOVER_STATE);
-    if (st.mtimeMs !== handover.mtimeMs) handover = { mtimeMs: st.mtimeMs, state: JSON.parse(fs.readFileSync(HANDOVER_STATE, "utf8")) };
+    handover = { stamp, state: indexHandoverState(JSON.parse(fs.readFileSync(HANDOVER_STATE, "utf8"))) };
   } catch {
-    handover = { mtimeMs: -1, state: null };
+    handover = { stamp: null, state: null };
   }
   return handover.state;
 }
 
+let envIdCache = { stamp: null, value: null };
 function localEnvironmentId() {
-  try {
-    const id = fs.readFileSync(ENV_ID_FILE, "utf8").trim();
-    return /^[A-Za-z0-9:_-]{1,100}$/.test(id) ? id : null;
-  } catch {
-    return null;
+  const stamp = fileStamp(ENV_ID_FILE);
+  if (stamp === envIdCache.stamp) return envIdCache.value;
+  let value = null;
+  if (stamp !== "missing") {
+    try {
+      const id = fs.readFileSync(ENV_ID_FILE, "utf8").trim();
+      if (/^[A-Za-z0-9:_-]{1,100}$/.test(id)) value = id;
+    } catch {}
   }
+  envIdCache = { stamp, value };
+  return value;
 }
 
-// Loaded on the first /grouping request, and only when grouping.mjs sits beside this file.
-// The request never chooses a file, a query, or a cap.
-let groupingLoad;
-function groupingSnapshot() {
-  if (!groupingLoad) {
-    groupingLoad = (async () => {
-      const file = path.join(DIR, "grouping.mjs");
-      if (!fs.existsSync(file)) return null;
-      const mod = await import(pathToFileURL(file).href);
-      const cap = Math.max(1, Math.min(1000, Number(process.env.T3X_GROUP_CAP) || 1000));
-      return mod.createGrouping({
-        home: process.env.T3X_HOME || undefined,
-        statev2: process.env.T3X_STATEV2 || undefined,
-        envIdFile: ENV_ID_FILE,
-        cap,
-        timeoutMs: Number(process.env.T3X_GROUP_TIMEOUT_MS || 2000),
-      });
-    })();
-  }
-  return groupingLoad.then((api) => {
-    if (!api) {
-      return {
-        ok: false, unavailable: true, reason: "missing", asOf: Date.now(),
-        localEnvironmentId: localEnvironmentId(), source: "v2", coverage: null, threads: null,
-      };
+// ---------- server.log startup rotation ----------
+
+export function rotateServerLog(logFile = SERVER_LOG, maxBytes = SERVER_LOG_MAX_BYTES) {
+  let fd;
+  try {
+    fd = openPrivate(logFile, fs.constants.O_RDWR);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size <= maxBytes) return false;
+    const rotated = `${logFile}.1`;
+    try {
+      if (fs.lstatSync(rotated).isSymbolicLink()) return false;
+    } catch (err) {
+      if (err.code !== "ENOENT") return false;
     }
-    return api.snapshot();
-  });
-}
-function groupingFailure() {
-  return {
-    ok: false, unavailable: true, reason: "read", asOf: Date.now(),
-    localEnvironmentId: localEnvironmentId(), source: "v2", coverage: null, threads: null,
-  };
+    const readCap = Math.min(st.size, 4 * 1024 * 1024);
+    const buf = Buffer.allocUnsafe(readCap);
+    const offset = st.size - readCap;
+    let pos = 0;
+    while (pos < readCap) {
+      const n = fs.readSync(fd, buf, pos, readCap - pos, offset + pos);
+      if (n <= 0) break;
+      pos += n;
+    }
+    writeAtomicPrivate(rotated, pos === readCap ? buf : buf.subarray(0, pos));
+    fs.ftruncateSync(fd, 0);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
 }
 
 // ---------- diag (opt-in, bounded) ----------
@@ -668,6 +754,44 @@ function send(res, status, body, headers = {}) {
   res.end(body);
 }
 
+// Pre-serialized JSON snapshot + weak ETag / 304 cache per snapshot endpoint.
+function weakEtag(buf) {
+  const hash = crypto.createHash("sha256").update(buf).digest("hex").slice(0, 16);
+  return `W/"${buf.length.toString(16)}-${hash}"`;
+}
+function etagMatches(header, etag) {
+  if (typeof header !== "string" || !header || !etag) return false;
+  if (header.trim() === "*") return true;
+  const norm = (s) => s.trim().replace(/^W\//, "");
+  const want = norm(etag);
+  return header.split(",").some((part) => norm(part) === want);
+}
+function createSnapshotCache() {
+  let entry = { ref: null, key: null, buf: null, etag: null };
+  return function sendCached(req, res, { ref = null, key = null, build }, cors) {
+    const hit = entry.buf !== null
+      && ((ref !== null && entry.ref === ref && entry.key === key)
+        || (ref === null && key !== null && entry.key === key));
+    if (!hit) {
+      const buf = Buffer.from(JSON.stringify(build()));
+      entry = { ref, key, buf, etag: weakEtag(buf) };
+    }
+    if (etagMatches(req.headers["if-none-match"], entry.etag)) {
+      res.writeHead(304, { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...cors, ETag: entry.etag });
+      res.end();
+      return;
+    }
+    return send(res, 200, entry.buf, { ...cors, ETag: entry.etag, "Content-Type": "application/json" });
+  };
+}
+
+const settleCache = createSnapshotCache();
+const threadTimesCache = createSnapshotCache();
+const groupingCache = createSnapshotCache();
+const burnCache = createSnapshotCache();
+const needsCache = createSnapshotCache();
+const historyCache = createSnapshotCache();
+
 export function handler(req, res) {
   const base = `http://127.0.0.1:${LISTEN_PORT}`;
   if (!URL.canParse(req.url, base)) return send(res, 400, "bad request");
@@ -679,9 +803,19 @@ export function handler(req, res) {
   // Every request must come from T3's own page, so nothing here, /state and /read-hold above all,
   // answers another app's page or a plain navigation.
   if (!g.allowOrigin) return send(res, 403, "only for T3", { Vary: "Origin" });
-  const cors = { "Access-Control-Allow-Origin": g.allowOrigin, "Access-Control-Allow-Private-Network": "true", Vary: "Origin" };
+  const cors = {
+    "Access-Control-Allow-Origin": g.allowOrigin,
+    "Access-Control-Allow-Private-Network": "true",
+    "Access-Control-Expose-Headers": "ETag",
+    Vary: "Origin",
+  };
   if (req.method === "OPTIONS") {
-    return send(res, 204, "", { ...cors, "Access-Control-Allow-Methods": "GET", "Access-Control-Max-Age": "600" });
+    return send(res, 204, "", {
+      ...cors,
+      "Access-Control-Allow-Methods": "GET",
+      "Access-Control-Allow-Headers": "If-None-Match",
+      "Access-Control-Max-Age": "600",
+    });
   }
   if (req.method !== "GET") return send(res, 405, "read only", cors);
   const p = url.pathname;
@@ -694,23 +828,51 @@ export function handler(req, res) {
   }
   if (p === "/version") return send(res, 200, currentFiles().version, { ...cors, "Content-Type": "text/plain" });
   if (p === "/grouping") {
-    return groupingSnapshot().then((body) => {
-      if (!res.headersSent) send(res, 200, JSON.stringify(body), { ...cors, "Content-Type": "application/json" });
+    const first = threadTimesAskedAt === 0;
+    threadTimesAskedAt = Date.now();
+    const answer = () => threadTimesSnapshot().then((snap) => {
+      if (!res.headersSent) {
+        groupingCache(req, res, {
+          ref: snap,
+          build: () => ({
+            ok: Boolean(snap.ok),
+            asOf: snap.asOf ?? null,
+            localEnvironmentId: snap.localEnvironmentId ?? localEnvironmentId(),
+            threads: Object.entries(snap.threads || {}).map(([id, t]) => ({
+              id,
+              ageAt: t.ageAt ?? null,
+              settledAt: t.settledAt ?? null,
+              snoozedUntil: t.snoozedUntil ?? null,
+            })),
+          }),
+        }, cors);
+      }
     }, () => {
-      if (!res.headersSent) send(res, 200, JSON.stringify(groupingFailure()), { ...cors, "Content-Type": "application/json" });
+      if (!res.headersSent) send(res, 200, JSON.stringify({ ok: false, asOf: null, localEnvironmentId: localEnvironmentId(), threads: [] }), { ...cors, "Content-Type": "application/json" });
     });
+    return first ? Promise.race([threadTimesTick(), new Promise((r) => setTimeout(r, 2_500))]).then(answer, answer) : answer();
   }
   if (p === "/burn") {
     const first = burnAskedAt === 0;
     burnAskedAt = Date.now();
-    const answer = () => send(res, 200, JSON.stringify(burn.snapshot()), { ...cors, "Content-Type": "application/json" });
+    const answer = () => {
+      const key = burnHasActiveThreads ? `${burnTickVersion}:${Math.floor(Date.now() / 5_000)}` : `idle:${burnTickVersion}`;
+      return burnCache(req, res, {
+        key,
+        build: () => {
+          const snap = burn.snapshot();
+          burnHasActiveThreads = Object.keys(snap.threads || {}).length > 0;
+          return snap;
+        },
+      }, cors);
+    };
     return first ? Promise.race([burnTick(), new Promise((r) => setTimeout(r, 3_000))]).then(answer, answer) : answer();
   }
   if (p === "/needs") {
     const first = needsAskedAt === 0;
     needsAskedAt = Date.now();
     const answer = () => needsSnapshot().then((snap) => {
-      if (!res.headersSent) send(res, 200, JSON.stringify(snap), { ...cors, "Content-Type": "application/json" });
+      if (!res.headersSent) needsCache(req, res, { ref: snap, build: () => snap }, cors);
     }, () => {
       if (!res.headersSent) send(res, 200, JSON.stringify({ ok: false, asOf: null, error: "read", threads: {} }), { ...cors, "Content-Type": "application/json" });
     });
@@ -724,10 +886,15 @@ export function handler(req, res) {
       if (url.searchParams.has("tab")) api?.updateView(url.searchParams);
       // Confirmation after a click cannot reuse an earlier scan. fresh()
       // coalesces concurrent callers behind the current worker transaction.
-      if (fresh && api) return api.fresh();
+      if (fresh && api) {
+        const snap = await api.fresh();
+        const ms = api.workerStats?.()?.lastDurationMs;
+        if (typeof ms === "number") settleLastMs = ms;
+        return snap;
+      }
       if (first) await settleTick();
       return settleSnapshot();
-    }).then(snap => send(res, 200, JSON.stringify(snap), { ...cors, "Content-Type": "application/json" }),
+    }).then(snap => settleCache(req, res, { ref: snap, build: () => snap }, cors),
       () => send(res, 503, "unavailable", cors));
   }
   if (p === "/thread-times") {
@@ -737,7 +904,7 @@ export function handler(req, res) {
     threadTimesAskedAt = nowMs;
     if (wantFresh) threadTimesFreshAt = nowMs;
     const answer = () => threadTimesSnapshot().then((snap) => {
-      if (!res.headersSent) send(res, 200, JSON.stringify(snap), { ...cors, "Content-Type": "application/json" });
+      if (!res.headersSent) threadTimesCache(req, res, { ref: snap, build: () => snap }, cors);
     }, () => {
       if (!res.headersSent) send(res, 200, JSON.stringify({ ok: false, asOf: null, localEnvironmentId: localEnvironmentId(), error: "read", threads: {} }), { ...cors, "Content-Type": "application/json" });
     });
@@ -802,7 +969,9 @@ export function handler(req, res) {
   if (p === "/font-about") return send(res, 200, FONT_ABOUT, { ...cors, "Content-Type": "application/json" });
   if (p === "/history") {
     const since = Number(url.searchParams.get("since"));
-    return send(res, 200, JSON.stringify({ now: Date.now(), samples: history.read(Number.isFinite(since) ? since : 0) }), { ...cors, "Content-Type": "application/json" });
+    const samples = history.read(Number.isFinite(since) ? since : 0);
+    const key = `${fileStamp(HISTORY_FILE)}:${samples.length}:${samples[0]?.ts ?? 0}:${samples[samples.length - 1]?.ts ?? 0}`;
+    return historyCache(req, res, { key, build: () => ({ now: Date.now(), samples }) }, cors);
   }
   if (p.startsWith("/fonts/")) {
     const name = p.slice("/fonts/".length);
@@ -816,11 +985,12 @@ export function handler(req, res) {
   if (p === "/state") {
     lastActive = Date.now();
     const fresh = url.searchParams.get("fresh") === "1";
-    const tools = currentTools();
+    const tools = currentTools(fresh);
     const thread = url.searchParams.get("thread");
     return usageFor(fresh, tools).then((u) => {
       const st = tools.handover ? handoverState() : null;
       send(res, 200, JSON.stringify({
+        version: currentFiles().version,
         t3Build: t3Build(),
         now: Date.now(),
         localEnvironmentId: localEnvironmentId(),
@@ -831,13 +1001,21 @@ export function handler(req, res) {
     }, () => send(res, 500, "error", cors));
   }
   if (p === "/diag") {
-    writeDiag(diagEntry(url.searchParams));
+    const entry = diagEntry(url.searchParams);
+    if (Object.keys(entry).length) {
+      const extra = new URLSearchParams();
+      if (!Object.hasOwn(entry, "wSettleMs") && settleLastMs !== null) extra.set("wSettleMs", String(Math.min(999999, Math.max(0, Math.round(settleLastMs)))));
+      if (!Object.hasOwn(entry, "wTimesMs") && threadTimesLastMs !== null) extra.set("wTimesMs", String(Math.min(999999, Math.max(0, Math.round(threadTimesLastMs)))));
+      if (!Object.hasOwn(entry, "wNeedsErr") && needsLastErr !== null) extra.set("wNeedsErr", String(needsLastErr));
+      writeDiag({ ...entry, ...diagEntry(extra) });
+    }
     return send(res, 204, "", cors);
   }
   return send(res, 404, "not found", cors);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
+  rotateServerLog();
   const server = http.createServer((req, res) => {
     try {
       handler(req, res);
@@ -860,4 +1038,17 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(file
     log(`listen failed: ${error.message}`);
     process.exit(1);
   });
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    try { burn.close(); } catch {}
+    try { needsLoad?.then((api) => api?.dispose?.()).catch(() => {}); } catch {}
+    try { settleLoad?.then((api) => api?.dispose?.()).catch(() => {}); } catch {}
+    try { threadTimesLoad?.then((api) => api?.dispose?.()).catch(() => {}); } catch {}
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1500).unref();
+  };
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
 }

@@ -52,10 +52,10 @@ test('6145 outline rows and future sidebar-row variants get the selected thread 
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(PAGE);
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const tmp = path.join(SRC, 'task-output/tmp'); fs.mkdirSync(tmp, { recursive: true });
-  const profile = fs.mkdtempSync(path.join(tmp, 'sidebar-6145-'));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sidebar-6145-'));
   const chrome = spawn(chromePath, ['--headless', '--disable-gpu', `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank'], { stdio: 'ignore' });
   const timer = setTimeout(() => chrome.kill('SIGKILL'), 55_000);
+  timer.unref();
   let ws;
   try {
     let wsUrl;
@@ -105,7 +105,7 @@ test('6145 outline rows and future sidebar-row variants get the selected thread 
     clearTimeout(timer); try { ws?.close(); } catch {}
     const exited = chrome.exitCode !== null || chrome.signalCode !== null ? Promise.resolve() : new Promise(r => chrome.once('exit', r));
     chrome.kill('SIGKILL'); server.close();
-    await Promise.race([exited, new Promise(r => setTimeout(r, 3000))]);
+    await Promise.race([exited, new Promise(r => setTimeout(r, 3000).unref())]);
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

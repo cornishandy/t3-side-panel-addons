@@ -4,21 +4,16 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { launchCdpBrowser, resolveChromePath, sleep } from "./helpers/cdp-browser.mjs";
 
-function newestHeadlessChrome() {
-  const root = path.join(os.homedir(), ".t3/tools/chrome-headless-shell/mac-arm64");
-  const versions = fs.existsSync(root) ? fs.readdirSync(root).filter((v) => /^\d+(\.\d+)+$/.test(v)) : [];
-  versions.sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
-  return path.join(root, versions[0] ?? "missing", "chrome-headless-shell");
-}
 const SRC = fileURLToPath(new URL("..", import.meta.url));
-const CHROME = process.env.T3X_CHROME || newestHeadlessChrome();
-const OUT_ROOT = process.env.T3X_GROUPING_OUT || path.join(SRC, "task-output");
+const CHROME = resolveChromePath();
 const SKIP = !fs.existsSync(CHROME) && "headless Chrome not found";
+const EXTRAS_CSS = fs.readFileSync(path.join(SRC, "public/extras.css"), "utf8");
+const EXTRAS_JS = fs.readFileSync(path.join(SRC, "public/extras.js"), "utf8")
+  .replace('const BASE = "http://127.0.0.1:8793/";', 'const BASE = location.origin + "/";');
 
 // T3 Nightly 5165's own theme tokens (read from its UI, 24 Nov 2026).
 const DARK = `--background:#000;--foreground:oklch(97% 0 none);--popover:color-mix(in srgb, oklch(14.5% 0 none) 97%, #fff);--muted-foreground:oklch(70.8% 0 none);--accent:color-mix(in oklab, #fff 4%, transparent);--accent-foreground:oklch(97% 0 none);--border:color-mix(in oklab, #fff 8%, transparent);--ring:oklch(57.1% .21 264)`;
@@ -62,31 +57,31 @@ document.getElementById("tog").addEventListener("click", (e) => {
 </script><script src="/extras.js"></script></body></html>`;
 
 const server = { theme: DARK, settings: {} };
-let chrome, ws, srv, profile, nextId = 0;
-const pending = new Map();
-const send = (method, params = {}) => new Promise((resolve) => { const id = ++nextId; pending.set(id, resolve); ws.send(JSON.stringify({ id, method, params })); });
-async function ev(expression) {
-  const m = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-  if (m.result?.exceptionDetails) throw new Error(JSON.stringify(m.result.exceptionDetails).slice(0, 700));
-  return m.result?.result?.value;
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const frames = () => ev("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))");
-const move = (x, y) => send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none", clickCount: 0 });
-const press = async (x, y) => { await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 }); await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 }); };
-const VK = { Tab: 9, Escape: 27, ArrowDown: 40, Enter: 13, " ": 32 };
-const key = async (k, modifiers = 0) => {
-  const code = k === " " ? "Space" : k, text = k === "Enter" ? "\r" : k === " " ? " " : undefined;
-  await send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key: k, code, windowsVirtualKeyCode: VK[k] ?? 0, modifiers, ...(text ? { text } : {}) });
-  await send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: VK[k] ?? 0, modifiers });
-};
+let cdp, srv;
+const send = (method, params = {}) => cdp.send(method, params);
+const ev = (expression) => cdp.ev(expression);
+const frames = () => cdp.frames();
+const waitForPage = (expr, opts) => cdp.waitForPage(expr, opts);
+const move = (x, y) => cdp.move(x, y);
+const press = async (x, y) => { await cdp.mouse("mousePressed", x, y); await cdp.mouse("mouseReleased", x, y); };
+const key = (k, modifiers = 0) => cdp.key(k, { modifiers });
+
+const waitShown = (want) => waitForPage(`document.documentElement.hasAttribute("data-t3x-details-shown") === ${want}`, { label: `details shown=${want}` });
+const waitTucked = () => waitForPage(`(() => {
+  const a = document.querySelector("[data-thread-details-panel]");
+  if (!a) return false;
+  const cs = getComputedStyle(a);
+  return a.inert === true && cs.visibility === "hidden" && Number(cs.opacity) === 0;
+})()`, { label: "details tucked" });
 
 async function load(settings = {}, theme = DARK) {
   server.settings = settings;
   server.theme = theme;
-  await send("Page.navigate", { url: `http://127.0.0.1:${srv.address().port}/` });
-  await sleep(500);
-  await frames();
+  await cdp.navigate(`http://127.0.0.1:${srv.address().port}/`);
+  await waitForPage("!!window.__T3X_PICK_TEST__?.openPanel", { label: "add-ons load" });
+  if (settings.detailsFloat !== false) {
+    await waitForPage('document.documentElement.hasAttribute("data-t3x-details-float")', { label: "details float ready" });
+  }
   await move(200, 600);
   await frames();
 }
@@ -111,36 +106,19 @@ before(async () => {
   if (SKIP) return;
   srv = http.createServer((req, res) => {
     const name = new URL(req.url, "http://x").pathname;
-    if (name === "/extras.css" || name === "/extras.js") {
-      res.writeHead(200, { "Content-Type": `${name.endsWith("css") ? "text/css" : "text/javascript"}; charset=utf-8`, "Cache-Control": "no-store" });
-      return res.end(fs.readFileSync(path.join(SRC, "public", name.slice(1)), "utf8").replace('const BASE = "http://127.0.0.1:8793/";', "const BASE = location.origin + \"/\";"));
-    }
+    if (name === "/extras.css") { res.writeHead(200, { "Content-Type": "text/css; charset=utf-8", "Cache-Control": "no-store" }); return res.end(EXTRAS_CSS); }
+    if (name === "/extras.js") { res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store" }); return res.end(EXTRAS_JS); }
     if (name === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); return res.end(page(server.theme, server.settings)); }
     res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
     res.end("{}");
   });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-  fs.mkdirSync(path.join(OUT_ROOT, "tmp"), { recursive: true });
-  profile = fs.mkdtempSync(path.join(OUT_ROOT, "tmp", "chprof-"));
-  chrome = spawn(CHROME, ["--headless", "--disable-gpu", "--hide-scrollbars", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--window-size=1280,860", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-  let wsUrl = "";
-  for (let i = 0; i < 150 && !wsUrl; i++) {
-    await sleep(100);
-    try { const [port] = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n"); wsUrl = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === "page")?.webSocketDebuggerUrl ?? ""; } catch {}
-  }
-  ws = new WebSocket(wsUrl);
-  await new Promise((r) => ws.addEventListener("open", r, { once: true }));
-  ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } });
-  await send("Runtime.enable");
-  await send("Page.enable");
-  await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
+  cdp = await launchCdpBrowser({ chromePath: CHROME, width: 1280, height: 860, prefix: "t3x-thread-details-" });
 });
 after(async () => {
-  try { ws?.close(); } catch {}
-  chrome?.kill("SIGKILL");
+  await cdp?.close();
+  srv?.closeAllConnections?.();
   srv?.close();
-  await sleep(200);
-  if (profile) fs.rmSync(profile, { recursive: true, force: true });
 });
 
 const AUTO = { detailsFloat: true, detailsMode: "auto" };
@@ -148,7 +126,7 @@ const AUTO = { detailsFloat: true, detailsMode: "auto" };
 // Nightly 6465. Like the real app, size the lane from the canvas, and the minimap
 // from a sticky child of the padded timeline inside a full-width size container.
 async function wideChat(settings) {
-  await send("Emulation.setDeviceMetricsOverride", { width: 2000, height: 1125, deviceScaleFactor: 1, mobile: false });
+  await cdp.setViewport(2000, 1125);
   await load(settings, LIGHT);
   await ev(`(() => {
     const style = document.createElement("style");
@@ -185,7 +163,7 @@ async function wideChat(settings) {
   })()`);
   await frames();
 }
-const restoreWindow = () => send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
+const restoreWindow = () => cdp.setViewport(1280, 860);
 async function checkChat(left, width) {
   await frames();
   for (const selector of [".chat-content-lane", "[data-chat-composer-stack]"]) {
@@ -323,7 +301,7 @@ test("auto-size keeps the full canvas on Auto-hide hover and leaves secondary ch
   await checkFit(388, 2000);
   const button = await rect("#tog");
   await move(button.cx, button.cy);
-  await sleep(250);
+  await waitShown(true);
   assert.equal((await state()).shown, true);
   await checkFit(388, 2000);
   await ev('document.querySelector(".t3x-details-lock").click()');
@@ -379,11 +357,11 @@ test("missing Nightly width tokens leave the full chat and native chart offset i
     for (const lane of canvas.querySelectorAll(".chat-content-lane,[data-chat-composer-stack]")) lane.style.maxWidth = "736px";
     document.documentElement.style.setProperty("--chat-content-max-width", "736px");
   })()`);
-  for (const key of ["--thread-details-panel-width", "--chat-content-max-width"]) {
-    await ev(`document.getElementById("canvas").style.setProperty("${key}", "initial")`);
+  for (const keyName of ["--thread-details-panel-width", "--chat-content-max-width"]) {
+    await ev(`document.getElementById("canvas").style.setProperty("${keyName}", "initial")`);
     await checkChat(826, 736);
-    assert.equal((await rect(".html-preview-lane")).l, 512, key);
-    await ev(`document.getElementById("canvas").style.removeProperty("${key}")`);
+    assert.equal((await rect(".html-preview-lane")).l, 512, keyName);
+    await ev(`document.getElementById("canvas").style.removeProperty("${keyName}")`);
     await checkChat(674, 736);
   }
 });
@@ -418,11 +396,11 @@ test("Auto-hide hover never moves the lane with centering saved", { skip: SKIP }
   await checkChat(594, 1200);
   const button = await rect("#tog");
   await move(button.cx, button.cy);
-  await sleep(250);
+  await waitShown(true);
   assert.equal((await state()).shown, true);
   await checkChat(594, 1200);
   await move(500, 600);
-  await sleep(750);
+  await waitShown(false);
   assert.equal((await state()).shown, false);
   await checkChat(594, 1200);
 });
@@ -582,7 +560,8 @@ test("padlock: beside the lined-paper button, 24 px fully clickable, named, pres
 test("Auto: tucked and inert, icon dimmed on T3's pressed fill with at least 3:1 contrast", { skip: SKIP }, async () => {
   for (const theme of [DARK, LIGHT]) {
     await load(AUTO, theme);
-    await sleep(300);
+    await waitTucked();
+    await waitForPage('getComputedStyle(document.querySelector("[data-thread-details-panel]")).transform.includes("16")', { label: "tuck transform" });
     const s = await state();
     assert.equal(s.docked, true);
     assert.equal(s.shown, false);
@@ -617,7 +596,7 @@ test("Auto: hover shows after 120 ms, not before; tucks 0.5 s after leaving", { 
   await move(tog.cx, tog.cy);
   await sleep(40);
   assert.equal((await state()).shown, false, "no flash while passing over");
-  await sleep(200);
+  await waitShown(true);
   let s = await state();
   assert.equal(s.shown, true);
   assert.equal(s.inert, false);
@@ -625,7 +604,7 @@ test("Auto: hover shows after 120 ms, not before; tucks 0.5 s after leaving", { 
   await move(300, 600);
   await sleep(250);
   assert.equal((await state()).shown, true, "still shown inside the 0.5 s grace");
-  await sleep(450);
+  await waitShown(false);
   s = await state();
   assert.equal(s.shown, false);
   assert.equal(s.inert, true);
@@ -635,25 +614,25 @@ test("Auto: the corridor between the buttons and the card keeps it shown; links 
   await load(AUTO);
   const tog = await rect("#tog"), aside = await rect("[data-thread-details-panel]");
   await move(tog.cx, tog.cy);
-  await sleep(250);
+  await waitShown(true);
   assert.equal((await state()).shown, true);
-  // Slow diagonal crossing to the card's left half, 900 ms in all.
+  // Slow diagonal crossing to the card's left half, > 500 ms grace period.
   const steps = 9;
   for (let i = 1; i <= steps; i++) {
     const x = tog.cx + (aside.l + 40 - tog.cx) * (i / steps), y = tog.b + 1 + (aside.t - 1 - tog.b - 1) * (i / steps);
     await move(x, y);
-    await sleep(100);
+    await sleep(70);
     assert.equal((await state()).shown, true, `shown at step ${i}`);
   }
   await move(aside.l + 40, aside.t + 30);
-  await sleep(700);
+  await sleep(560);
   assert.equal((await state()).shown, true, "pointer on the card keeps it shown");
   const link = await rect("#clink");
   await move(link.cx, link.cy);
-  await sleep(700);
+  await sleep(560);
   assert.equal((await state()).shown, true, "the corridor keeps it shown");
   await press(link.cx, link.cy);
-  await sleep(50);
+  await waitForPage('location.hash === "#clicked"', { label: "corridor link click" });
   assert.equal(await ev("location.hash"), "#clicked", "the chat link under the corridor took the click");
 });
 
@@ -667,7 +646,7 @@ test("Auto: a quick click closes at once with no delayed flash; the next click o
   assert.equal(s.pressed, "false");
   assert.equal(s.aside, false);
   assert.equal(s.shown, false);
-  await sleep(300);
+  await sleep(180);
   s = await state();
   assert.equal(s.shown, false, "the parked pointer doesn't bring anything back");
   assert.equal(s.lock, false, "no padlock while nothing is docked");
@@ -680,7 +659,7 @@ test("Auto: a quick click closes at once with no delayed flash; the next click o
   assert.equal(s.opacity, 1);
   assert.equal(s.active, "c1", "T3 put (mouse) focus in the card");
   await move(300, 600);
-  await sleep(800);
+  await waitShown(false);
   s = await state();
   assert.equal(s.shown, false, "mouse focus in the card doesn't hold it open once the pointer leaves");
   assert.equal(s.inert, true);
@@ -706,7 +685,7 @@ test("Auto: keyboard focus shows at once, Down Arrow enters the card, Escape ret
   s = await state();
   assert.equal(s.active, "tog", "Escape returns focus to the lined-paper button");
   assert.equal(s.shown, false, "then the card tucks");
-  await sleep(400);
+  await sleep(200);
   assert.equal((await state()).shown, false, "focus on the button doesn't re-show it after Escape");
   await key("ArrowDown");
   await frames();
@@ -740,12 +719,12 @@ test("Escape: a card menu handles it first; in Locked it only returns focus", { 
   // The menu's popup is portaled outside the card and takes focus, as T3's menus do.
   await ev(`(() => { document.body.insertAdjacentHTML("beforeend", '<div id="popup" role="menu" tabindex="-1" style="position:fixed;left:700px;top:300px;width:120px;height:80px">menu</div>'); document.getElementById("popup").focus(); return 1; })()`);
   await move(300, 600);
-  await sleep(800);
+  await sleep(580);
   s = await state();
   assert.equal(s.active, "popup");
   assert.equal(s.shown, true, "an open card menu keeps it shown with focus and pointer outside the card");
   await ev(`document.getElementById("menu").setAttribute("aria-expanded", "false"), document.getElementById("popup").remove(), document.activeElement.blur(), 1`);
-  await sleep(800);
+  await waitShown(false);
   assert.equal((await state()).shown, false, "tucks once the menu has closed");
   await load({});
   await ev(`document.getElementById("c3").focus(), 1`);
@@ -768,29 +747,29 @@ test("T3 re-renders: padlock re-mounted, replaced card handled, attribute-only c
   // Thread switch: T3 replaces the docked card while a tuck is pending.
   const tog = await rect("[aria-label='Toggle thread details panel']");
   await move(tog.cx, tog.cy);
-  await sleep(250);
+  await waitShown(true);
   assert.equal((await state()).shown, true);
   await move(300, 600);
-  await sleep(100);
+  await sleep(80);
   await ev(`(() => { const a = document.querySelector("[data-thread-details-panel]"); a.insertAdjacentHTML("afterend", __asideHTML); a.remove(); return 1; })()`);
   await frames();
   s = await state();
   assert.equal(s.shown, false, "a new card in Auto starts tucked");
   assert.equal(s.inert, true, "the new card is inert while tucked");
-  await sleep(600);
+  await sleep(540);
   assert.deepEqual((await state()).errors, []);
   // aria-pressed flipping alone (no card change) cancels a pending hover reveal.
   await move(tog.cx, tog.cy);
   await sleep(30);
   await ev(`document.querySelector("[aria-label='Toggle thread details panel']").setAttribute("aria-pressed", "false"), 1`);
-  await sleep(250);
+  await sleep(180);
   assert.equal((await state()).shown, false, "no reveal for a thread whose details are closed");
 });
 
 test("reduced motion: fade only", { skip: SKIP }, async () => {
   await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   await load(AUTO);
-  await sleep(300);
+  await waitTucked();
   assert.equal((await state()).transform, "none");
   await send("Emulation.setEmulatedMedia", { features: [] });
 });
@@ -798,7 +777,7 @@ test("reduced motion: fade only", { skip: SKIP }, async () => {
 test("✦ panel: Thread details section before Popups; Locked / Auto-hide greyed while float is off", { skip: SKIP }, async () => {
   await load({ detailsFloat: false, detailsMode: "auto" });
   await ev(`window.__T3X_PICK_TEST__.openPanel(document.getElementById("anchor")), 1`);
-  await sleep(300);
+  await waitForPage('!!document.querySelector(\'[data-t3x="pop"] section > h3\')', { label: "✦ panel sections" });
   const p = await ev(`(() => {
     const heads = [...document.querySelectorAll('[data-t3x="pop"] section > h3')].map((x) => x.textContent);
     const sec = [...document.querySelectorAll('[data-t3x="pop"] section')].find((x) => x.querySelector(":scope > h3")?.textContent === "Thread details");
@@ -826,10 +805,10 @@ test("✦ panel: Thread details section before Popups; Locked / Auto-hide greyed
 
 test("leaving Auto-hide or float while tucked gives T3 its card back", { skip: SKIP }, async () => {
   await load(AUTO);
-  await sleep(250);
+  await waitTucked();
   assert.equal((await state()).inert, true);
   await ev(`window.__T3X_PICK_TEST__.openPanel(document.getElementById("anchor")), 1`);
-  await sleep(200);
+  await waitForPage('[...document.querySelectorAll(\'[role="radio"]\')].some((r) => r.textContent === "Locked")', { label: "Locked radio" });
   await ev(`[...document.querySelectorAll('[role="radio"]')].find((r) => r.textContent === "Locked").click(), 1`);
   await frames();
   let s = await state();
@@ -838,9 +817,9 @@ test("leaving Auto-hide or float while tucked gives T3 its card back", { skip: S
   assert.equal(s.visibility, "visible");
   assert.equal(s.desc, "Press Down Arrow to move into the thread details card.");
   await load(AUTO);
-  await sleep(250);
+  await waitTucked();
   await ev(`window.__T3X_PICK_TEST__.openPanel(document.getElementById("anchor")), 1`);
-  await sleep(200);
+  await waitForPage('[...document.querySelectorAll(\'[role="switch"]\')].some((r) => r.textContent === "Float over the chat")', { label: "Float switch" });
   await ev(`[...document.querySelectorAll('[role="switch"]')].find((r) => r.textContent === "Float over the chat").click(), 1`);
   await frames();
   s = await state();
@@ -858,7 +837,7 @@ test("thread switch in Auto: the new card is tucked on its first painted frame",
   await load(AUTO);
   const tog = await rect("#tog");
   await move(tog.cx, tog.cy);
-  await sleep(250);
+  await waitShown(true);
   assert.equal((await state()).shown, true);
   await move(300, 600);
   const first = await ev(`new Promise((resolve) => {
@@ -868,7 +847,7 @@ test("thread switch in Auto: the new card is tucked on its first painted frame",
     requestAnimationFrame(() => { const n = document.querySelector("[data-thread-details-panel]"), cs = getComputedStyle(n); resolve({ visibility: cs.visibility, opacity: cs.opacity, inert: n.inert }); });
   })`);
   assert.deepEqual(first, { visibility: "hidden", opacity: "0", inert: true });
-  await sleep(700);
+  await sleep(560);
   assert.equal((await state()).shown, false);
 });
 
@@ -900,15 +879,15 @@ test("after Escape, leaving the buttons over the tucked card's area and returnin
   await load(AUTO);
   const tog = await rect("#tog");
   await move(tog.cx, tog.cy);
-  await sleep(250);
+  await waitShown(true);
   await key("Tab"); await key("Tab");
   await key("Escape");
   await frames();
   assert.equal((await state()).shown, false);
   await move(1100, 150);
-  await sleep(100);
+  await frames();
   await move(tog.cx, tog.cy);
-  await sleep(250);
+  await waitShown(true);
   assert.equal((await state()).shown, true);
 });
 
@@ -949,7 +928,7 @@ test("switching Auto -> Locked -> Auto clears Escape's suppression; Shift-Tab be
   await load(AUTO);
   const tog = await rect("#tog"), lock = await rect(".t3x-details-lock");
   await move(tog.cx, tog.cy);
-  await sleep(250);
+  await waitShown(true);
   await key("Tab"); await key("Tab");
   await key("Escape");
   await frames();
@@ -958,7 +937,7 @@ test("switching Auto -> Locked -> Auto clears Escape's suppression; Shift-Tab be
   await frames();
   await press(lock.cx, lock.cy);
   await frames();
-  await sleep(700);
+  await sleep(560);
   assert.equal((await state()).shown, true, "pointer on the padlock keeps it shown after switching back");
   await load(AUTO);
   await key("Tab"); await key("Tab");
@@ -981,7 +960,7 @@ test("Auto with the floating browser preview open: padlock and tuck still work, 
   assert.equal(s.inert, true);
   const tog = await rect("#tog");
   await move(tog.cx, tog.cy);
-  await sleep(250);
+  await waitShown(true);
   s = await state();
   assert.equal(s.shown, true);
   assert.equal(s.visibility, "visible");

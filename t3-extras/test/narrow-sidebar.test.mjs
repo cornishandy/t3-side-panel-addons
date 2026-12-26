@@ -11,6 +11,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { waitForExit } from "./helpers/cdp-browser.mjs";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 const sandbox = { window: { __T3X_TEST__: {} } };
@@ -150,10 +151,10 @@ async function withSidebar(run) {
     clearTimeout(timer);
     try { ws?.close(); } catch {}
     chrome.kill("SIGKILL");
+    await waitForExit(chrome);
+    server.closeAllConnections?.();
     server.close();
-    for (let i = 0; i < 5; i++) {
-      try { fs.rmSync(profile, { recursive: true, force: true }); break; } catch { await new Promise((r) => setTimeout(r, 200)); }
-    }
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 }
 

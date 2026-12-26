@@ -1,13 +1,10 @@
 // Claude AG's three sizes in the real sidebar, header, composer, popup and Settings panel.
-import test from "node:test";
+import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFile, readdir, mkdtemp, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import os from "node:os";
-import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { launchCdpBrowser } from "./helpers/cdp-browser.mjs";
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const NOW = new Date(2026, 11, 22, 12, 20).getTime();
@@ -39,61 +36,43 @@ html.dark{--foreground:#fff;--background:#171717;--popover:#171717;--popover-for
 body{margin:0;background:var(--background);color:var(--foreground)}aside{width:240px;padding-top:600px}</style>
 <div data-workspace-titlebar-controls><div></div></div><div data-chat-composer-actions="right"></div>
 <aside data-slot="sidebar-footer"><ul data-slot="sidebar-menu"><li>Settings</li></ul></aside>
-<script>window.fixture=${JSON.stringify(state())};Date.now=()=>${NOW};localStorage.setItem("t3x:settings:v1",${JSON.stringify(JSON.stringify(settings))});
+<script>window.fixture=${JSON.stringify(state())};Date.now=()=>${NOW};localStorage.clear();localStorage.setItem("t3x:settings:v1",${JSON.stringify(JSON.stringify(settings))});
 window.fetch=async(i)=>new URL(i,location.href).pathname==="/state"?Response.json(structuredClone(fixture)):Response.json({samples:[],threads:{},ok:false})</script>
 <script src="/extras.js"></script></html>`;
 
-async function withPage(settings, run) {
+let server, cdp, currentSettings = {}, pageSeq = 0;
+
+before(async () => {
   const files = Object.fromEntries(await Promise.all(["js", "css"].map(async (e) => ["/extras." + e, await readFile(new URL("../public/extras." + e, import.meta.url))])));
-  const server = createServer((req, res) => {
-    const type = req.url.endsWith(".js") ? "text/javascript" : req.url.endsWith(".css") ? "text/css" : "text/html";
-    res.writeHead(200, { "Content-Type": type + "; charset=utf-8" }).end(files[req.url] ?? page(settings));
+  server = createServer((req, res) => {
+    const pathname = new URL(req.url, "http://127.0.0.1").pathname;
+    const type = pathname.endsWith(".js") ? "text/javascript" : pathname.endsWith(".css") ? "text/css" : "text/html";
+    res.writeHead(200, { "Content-Type": type + "; charset=utf-8", "Cache-Control": "no-store" }).end(files[pathname] ?? page(currentSettings));
   }).listen(0, "127.0.0.1");
   await once(server, "listening");
-  const root = path.join(os.homedir(), ".t3/tools/chrome-headless-shell/mac-arm64");
-  const versions = process.env.CHROME_BIN ? [] : (await readdir(root)).filter((s) => /^\d+(\.\d+)+$/.test(s)).sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
-  const profile = await mkdtemp(path.join(os.tmpdir(), "claude-ag-browser-"));
-  const chrome = spawn(process.env.CHROME_BIN || path.join(root, versions[0], "chrome-headless-shell"), ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
-    "--disable-background-networking", "--remote-debugging-pipe", "--user-data-dir=" + profile, "about:blank"], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
-  const exited = once(chrome, "exit"), pending = new Map();
-  let id = 0, buffer = "", sessionId;
-  chrome.stdio[4].setEncoding("utf8").on("data", (chunk) => {
-    buffer += chunk;
-    for (let end; (end = buffer.indexOf("\0")) >= 0;) {
-      const msg = JSON.parse(buffer.slice(0, end)), p = pending.get(msg.id);
-      buffer = buffer.slice(end + 1);
-      if (p) { pending.delete(msg.id); if (msg.error) p.reject(Error(msg.error.message)); else p.resolve(msg.result); }
-    }
-  });
-  const send = (method, params = {}) => new Promise((resolve, reject) => {
-    pending.set(++id, { resolve, reject });
-    chrome.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + "\0");
-  });
+  cdp = await launchCdpBrowser({ width: 1000, height: 960, hideScrollbars: false, prefix: "claude-ag-browser-" });
+});
+
+after(async () => {
+  await cdp?.close();
+  server?.closeAllConnections?.();
+  if (server) await new Promise((r) => server.close(r));
+});
+
+async function withPage(settings, run) {
+  currentSettings = settings;
+  const ev = (expression) => cdp.ev(expression);
+  const wait = (expression) => cdp.waitForPage(expression, { timeoutMs: 4000, intervalMs: 15, label: expression });
+  const size = (height) => cdp.setViewport(1000, height);
+  await size(960);
+  await cdp.navigate(`http://127.0.0.1:${server.address().port}/?case=${++pageSeq}#/local-env/thread-one`);
+  await wait('document.querySelectorAll(".t3x-bar").length>=3');
+  /** New readings through the add-on's own refresh; `done` is what the page shows once they are in. */
+  const show = async (fixture, done) => { await ev(`window.fixture=${JSON.stringify(fixture)};window.dispatchEvent(new Event("focus"));void 0`); await wait(done); };
   try {
-    const { targetId } = await send("Target.createTarget", { url: "about:blank" });
-    ({ sessionId } = await send("Target.attachToTarget", { targetId, flatten: true }));
-    const ev = async (expression) => {
-      const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-      if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
-      return r.result.value;
-    };
-    const wait = async (expression) => {
-      for (let i = 0; i < 160; i++) { if (await ev(expression)) return; await delay(25); }
-      throw Error("Timed out: " + expression);
-    };
-    const size = (height) => send("Emulation.setDeviceMetricsOverride", { width: 1000, height, deviceScaleFactor: 1, mobile: false });
-    await size(960);
-    await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/#/local-env/thread-one` });
-    await wait('document.querySelectorAll(".t3x-bar").length>=3');
-    /** New readings through the add-on's own refresh; `done` is what the page shows once they are in. */
-    const show = async (fixture, done) => { await ev(`window.fixture=${JSON.stringify(fixture)};window.dispatchEvent(new Event("focus"));void 0`); await wait(done); };
     await run({ ev, wait, size, show, look: () => ev(`(${look})()`) });
   } finally {
-    chrome.kill();
-    await exited;
-    await rm(profile, { recursive: true, force: true, maxRetries: 3 });
-    server.closeAllConnections();
-    await new Promise((r) => server.close(r));
+    await ev(`new Promise((r) => { const req = indexedDB.deleteDatabase("t3code:connection-runtime"); req.onsuccess = req.onerror = req.onblocked = () => r(1); })`).catch(() => {});
   }
 }
 
@@ -199,7 +178,7 @@ test("old readings: the row fades once, or the line alone when only Claude AG is
   }
 }));
 
-test("no Gemini bar: nothing to hang a line on, and nothing claims there is one", { timeout: 20_000 }, () => withPage({}, async ({ ev, wait, show, look }) => {
+test("no Gemini bar: nothing to hang a line on, and nothing claims there is one", { timeout: 20_000 }, () => withPage({}, async ({ ev, show, look }) => {
   await show(state([20, 93], { gemini: false }), 'document.querySelectorAll(".t3x-bar").length===2');
   assert.deepEqual([(await look()).names, (await look()).line], [["Claude", "Codex"], null], "Gemini absent");
   // T3's own saved reading, with a percentage for Claude AG but none for Gemini.

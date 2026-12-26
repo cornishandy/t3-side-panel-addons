@@ -13,19 +13,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { launchCdpBrowser, resolveChromePath, sleep } from "./helpers/cdp-browser.mjs";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
-
-function newestHeadlessChrome() {
-  const root = path.join(os.homedir(), ".t3/tools/chrome-headless-shell/mac-arm64");
-  const versions = fs.existsSync(root) ? fs.readdirSync(root).filter((v) => /^\d+(\.\d+)+$/.test(v)) : [];
-  versions.sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
-  return path.join(root, versions[0] ?? "missing", "chrome-headless-shell");
-}
+const EXTRAS_CSS = fs.readFileSync(path.join(SRC, "public/extras.css"), "utf8");
+const EXTRAS_JS = fs.readFileSync(path.join(SRC, "public/extras.js"), "utf8")
+  .replace('const BASE = "http://127.0.0.1:8793/";', 'const BASE = location.origin + "/";');
 
 const lum = ([r, g, b]) => [r, g, b].map((v) => {
   v /= 255;
@@ -224,17 +219,19 @@ ul { list-style: none; margin: 0; padding: 0; }
 </body></html>`;
 
 test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 stationary book, reading controls, group safety & AA contrast", { timeout: 60_000 }, async () => {
-  const chromePath = newestHeadlessChrome();
+  const chromePath = resolveChromePath();
   assert.ok(fs.existsSync(chromePath), `headless Chrome missing: ${chromePath}`);
 
-  const now = Date.now();
+  let clockOffset = 0;
+  const nowMs = () => Date.now() + clockOffset;
+  const now = nowMs();
   const holdRequests = [];
   let refusal = null;
   let failSnapshot = false;
   let releaseLeave;
   let checks = 0;
   const settleThreads = {
-    "safe-1": { state: "read", onLeave:true, autoSettleAllowed: true, unread: false, pinned: false, replyId: "r-s1", reason: "Finished" },
+    "safe-1": { state: "read", onLeave: true, autoSettleAllowed: true, unread: false, pinned: false, replyId: "r-s1", reason: "Finished" },
     "safe-pin": { state: "hold", autoSettleAllowed: false, unread: false, pinned: true, replyId: "r-sp", reason: "Done & opened · pinned (won't auto-settle)" },
     "read-open": { state: "read", autoSettleAllowed: false, unread: true, pinned: false, replyId: "r-ro", reason: "Not opened since latest reply" },
     "read-2": { state: "read", autoSettleAllowed: false, unread: true, pinned: false, replyId: "r-r2", reason: "Not opened since latest reply" },
@@ -245,29 +242,29 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, "http://x");
     const name = u.pathname;
-    const mime = { "/extras.css": "text/css", "/extras.js": "text/javascript" }[name];
     if (name === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); return res.end(PAGE); }
     if (name === "/read-hold" && refusal) {
       res.writeHead(refusal.status, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ ok: false, error: refusal.error }));
     }
-    res.writeHead(200, { "Content-Type": `${mime || "application/json"}; charset=utf-8` });
-    if (mime) return res.end(fs.readFileSync(path.join(SRC, "public", name.slice(1)), "utf8").replace('const BASE = "http://127.0.0.1:8793/";', 'const BASE = location.origin + "/";'));
+    if (name === "/extras.css") { res.writeHead(200, { "Content-Type": "text/css; charset=utf-8" }); return res.end(EXTRAS_CSS); }
+    if (name === "/extras.js") { res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" }); return res.end(EXTRAS_JS); }
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
     if (name === "/state") return res.end(JSON.stringify({ localEnvironmentId: "env-local-1" }));
     if (name === "/font-catalog") return res.end('{"families":[]}');
-    if (name === "/needs") return res.end(JSON.stringify({ ok: true, asOf: now, threads: {} }));
+    if (name === "/needs") return res.end(JSON.stringify({ ok: true, asOf: nowMs(), threads: {} }));
     if (name === "/settle") {
       checks++;
       return res.end(JSON.stringify(failSnapshot
-        ? {ok:false, error:"timeout", asOf:now-120000, threads:{}}
-        : {ok:true, asOf:Date.now(), threads:settleThreads}));
+        ? { ok: false, error: "timeout", asOf: nowMs() - 120000, threads: {} }
+        : { ok: true, asOf: nowMs(), threads: settleThreads }));
     }
     if (name === "/thread-times") {
       const threads = {};
       for (const k of ["safe-1", "safe-pin", "read-open", "read-2", "kept-3", "g-read", "g-safe-blk", "g-subagents", "gw-1", "gsn-1", "gse-1", "f-1"]) {
         threads[k] = { at: now - 15 * 60_000 };
       }
-      return res.end(JSON.stringify({ ok: true, asOf: now, localEnvironmentId: "env-local-1", threads }));
+      return res.end(JSON.stringify({ ok: true, asOf: nowMs(), localEnvironmentId: "env-local-1", threads }));
     }
     if (name === "/read-hold") {
       const tid = u.searchParams.get("thread");
@@ -275,7 +272,7 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
       const rep = u.searchParams.get("reply");
       holdRequests.push({ tid, act, rep });
       if (act === "leave") {
-        releaseLeave = () => res.end(JSON.stringify({ok:true,thread:settleThreads[tid]}));
+        releaseLeave = () => res.end(JSON.stringify({ ok: true, thread: settleThreads[tid] }));
         return;
       }
       if (act === "done" && settleThreads[tid]) {
@@ -284,60 +281,28 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
           ...cur,
           state: "read",
           unread: false,
-          holdAt: Date.now(),
+          holdAt: nowMs(),
           holdMode: "done",
           manualDoneReady: true,
           autoSettleAllowed: !cur.pinned && !cur.groupBlocked,
           reason: "Marked done reading · ready to settle",
         };
       }
-      return res.end(JSON.stringify({ ok: true, threadId: tid, thread: settleThreads[tid], manual: act === "done" ? {[tid]:rep} : null }));
+      return res.end(JSON.stringify({ ok: true, threadId: tid, thread: settleThreads[tid], manual: act === "done" ? { [tid]: rep } : null }));
     }
     res.end("{}");
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
 
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-real-c1-"));
-  const chrome = spawn(chromePath, ["--headless", "--disable-gpu", "--window-size=1100,920", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], { stdio: "ignore" });
-  const timer = setTimeout(() => chrome.kill("SIGKILL"), 55_000);
-  let ws;
+  const cdp = await launchCdpBrowser({ chromePath, width: 1100, height: 920, hideScrollbars: false, prefix: "t3x-real-c1-", killAfterMs: 55_000 });
   try {
-    let wsUrl;
-    for (let i = 0; i < 100 && !wsUrl; i++) {
-      await new Promise((r) => setTimeout(r, 100));
-      try {
-        const [port] = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n");
-        wsUrl = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((p) => p.type === "page")?.webSocketDebuggerUrl;
-      } catch {}
-    }
-    ws = new WebSocket(wsUrl);
-    await new Promise((ok, fail) => { ws.addEventListener("open", ok, { once: true }); ws.addEventListener("error", fail, { once: true }); });
-    let id = 0;
-    const pending = new Map();
-    ws.addEventListener("message", (e) => {
-      const m = JSON.parse(e.data);
-      if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
-    });
-    const send = (method, params = {}) => new Promise((r) => { const n = ++id; pending.set(n, r); ws.send(JSON.stringify({ id: n, method, params })); });
-    const ev = async (expr) => {
-      const m = await send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
-      assert.ok(!m.result?.exceptionDetails, JSON.stringify(m.result?.exceptionDetails));
-      return m.result?.result?.value;
-    };
+    const { ev, frames, waitFor, waitForPage } = cdp;
+    const clock = await cdp.installClock();
+    const advanceClock = async (ms) => { clockOffset += ms; await clock.advance(ms); };
 
-    await send("Runtime.enable");
-    await send("Page.enable");
-    await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
-
-    const ready = await ev(`(async () => {
-      for (let i = 0; i < 100; i++) {
-        if (document.querySelector('[data-t3x="read-hdr"]:not([hidden])')) return "ready";
-        await new Promise(r => setTimeout(r, 50));
-      }
-      return "timeout";
-    })()`);
-    assert.equal(ready, "ready");
-    await new Promise((r) => setTimeout(r, 120));
+    await cdp.navigate(`http://127.0.0.1:${server.address().port}/`);
+    await waitForPage('!!document.querySelector(\'[data-t3x="read-hdr"]:not([hidden])\')', { label: "read-hdr visible" });
+    await frames();
 
     // 1. Verify AL lone-lab collapse runs EVEN WITH inlineIcon: false across ALL states (active, working, snoozed, settled, folder, kept-line card)
     const layoutCheck = await ev(`(() => {
@@ -416,42 +381,41 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
     const refresh = async () => {
       const before = checks;
       await ev('window.dispatchEvent(new Event("focus")); 1');
-      for (let i=0; i<30 && checks===before; ++i) await new Promise(r=>setTimeout(r,20));
-      assert.ok(checks > before);
-      await new Promise(r=>setTimeout(r,100));
+      await waitFor(() => checks > before, { label: "/settle refresh" });
+      await frames();
     };
     const positions = () => ev(`[...document.querySelectorAll('#list > li')].filter(el =>
       el.dataset.t3xRgSec || el.dataset.threadItem).map(el =>
       [el.dataset.t3xRgSec || el.dataset.threadItem, el.style.order, el.offsetTop])`);
     const layout = await positions();
-    assert.ok(layout.some(([key])=>key==="read-first"));
+    assert.ok(layout.some(([key]) => key === "read-first"));
     failSnapshot = true;
     await refresh();
-    assert.deepEqual(await positions(),layout,"failed refresh keeps every section and position");
+    assert.deepEqual(await positions(), layout, "failed refresh keeps every section and position");
     await ev('document.querySelector(".t3x-read-hdr").click(); 1');
-    await new Promise(r=>setTimeout(r,180));
-    assert.equal(holdRequests.length,0);
-    assert.match(await ev('document.querySelector(".t3x-read-toast").textContent'),/check this thread/);
+    await waitForPage('!!document.querySelector(".t3x-read-toast")', { label: "stale toast" });
+    assert.equal(holdRequests.length, 0);
+    assert.match(await ev('document.querySelector(".t3x-read-toast").textContent'), /check this thread/);
     // Keep must not claim the reply is protected when there was no write.
     const hoverBook = async () => {
       await ev(`document.querySelector('[data-thread-item="env-local-1:read-open"] button.t3x-st-read')
         .dispatchEvent(new MouseEvent("mouseenter")); 1`);
-      await new Promise(r=>setTimeout(r,600));
+      await waitForPage('!!document.querySelector(".t3x-st-act")', { label: "hover book tip" });
     };
     await hoverBook();
     await ev('document.querySelector(".t3x-st-act").click(); 1');
-    await new Promise(r=>setTimeout(r,100));
+    await frames();
     await hoverBook();
-    assert.equal(holdRequests.length,0);
-    assert.equal(await ev('document.querySelector(".t3x-st-act")?.textContent'),"Keep to read");
-    assert.doesNotMatch(await ev('document.querySelector(".t3x-needs-tip").textContent'),/Protected by you/);
+    assert.equal(holdRequests.length, 0);
+    assert.equal(await ev('document.querySelector(".t3x-st-act")?.textContent'), "Keep to read");
+    assert.doesNotMatch(await ev('document.querySelector(".t3x-needs-tip").textContent'), /Protected by you/);
     await ev(`document.querySelector('[data-thread-item="env-local-1:read-open"] button.t3x-st-read')
       .dispatchEvent(new MouseEvent("mouseleave")); 1`);
     failSnapshot = false;
     const original = settleThreads["read-open"];
-    settleThreads["read-open"] = {...original, state:"working"};
+    settleThreads["read-open"] = { ...original, state: "working" };
     await refresh();
-    assert.equal(await ev('document.querySelector(".t3x-read-hdr").hidden'),true);
+    assert.equal(await ev('document.querySelector(".t3x-read-hdr").hidden'), true);
     settleThreads["read-open"] = original;
     await refresh();
     // Neither entry point may trigger a native click after a refused write.
@@ -466,10 +430,10 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
       const text = await ev(`(async () => {
         const old = document.querySelector(".t3x-read-toast");
         document.querySelector('${status === 409 ? '[data-thread-item="env-local-1:read-2"] button.t3x-st-read' : '[data-t3x="read-hdr"]'}').click();
-        for (let i = 0; i < 60; i++) {
+        for (let i = 0; i < 80; i++) {
           const toast = document.querySelector(".t3x-read-toast");
           if (toast && toast !== old) return toast.textContent;
-          await new Promise(r => setTimeout(r, 25));
+          await new Promise(r => setTimeout(r, 15));
         }
         return "";
       })()`);
@@ -479,40 +443,43 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
     assert.deepEqual(await ev("window.__SETTLED_CLICKS"), []);
     await ev(`document.querySelector('[data-t3x="read-hdr"]').click();
       document.querySelector('[data-thread-item="env-local-1:read-2"] button.t3x-st-read').click(); 1`);
-    await new Promise(r => setTimeout(r, 210));
-    assert.deepEqual(holdRequests.map(r=>r.tid).sort(), ["read-2","read-open"]);
-    assert.ok(holdRequests.every(r => r.act==="done" && r.rep));
-    assert.deepEqual(await ev("window.__SETTLED_CLICKS.slice().sort()"), ["read-2","read-open"]);
+    await waitForPage('window.__SETTLED_CLICKS.length === 2', { label: "both done clicks landed" });
+    assert.deepEqual(holdRequests.map((r) => r.tid).sort(), ["read-2", "read-open"]);
+    assert.ok(holdRequests.every((r) => r.act === "done" && r.rep));
+    assert.deepEqual(await ev("window.__SETTLED_CLICKS.slice().sort()"), ["read-2", "read-open"]);
     assert.equal(await ev('!!document.querySelector(".t3x-read-toast")'), false, "Successful retry clears the error");
     // The server has accepted Done but the native update has not landed.
-    assert.equal(await ev('document.querySelector(".t3x-read-hdr").getAttribute("aria-busy")'),"true");
+    assert.equal(await ev('document.querySelector(".t3x-read-hdr").getAttribute("aria-busy")'), "true");
     await ev(`document.querySelector(".t3x-read-hdr").click();
       document.querySelector('[data-thread-item="env-local-1:read-2"] button.t3x-st-read').click(); 1`);
     delete settleThreads["read-open"];
     delete settleThreads["read-2"];
-    await new Promise(r => setTimeout(r, 420));
-    assert.equal(holdRequests.length,2,"no duplicate send after acceptance");
-    assert.equal(await ev('document.querySelector(".t3x-read-hdr").hidden'),true);
-    assert.equal(await ev('!!document.querySelector(".t3x-read-toast")'),false);
+    await waitForPage('document.querySelector(".t3x-read-hdr").hidden === true', { label: "read-hdr hides after native settle" });
+    assert.equal(holdRequests.length, 2, "no duplicate send after acceptance");
+    assert.equal(await ev('document.querySelector(".t3x-read-hdr").hidden'), true);
+    assert.equal(await ev('!!document.querySelector(".t3x-read-toast")'), false);
 
     // A focus change or an unsent draft does not count as leaving a finished thread.
-    const changeRoute = async tid => {
-      await ev(`location.hash = "#/env-local-1/" + ` + JSON.stringify(tid));
-      await new Promise(r => setTimeout(r, tid === "safe-1" ? 1850 : 1000));
+    const enterRoute = async (tid, dwellMs = 0) => {
+      await ev(`location.hash = "#/env-local-1/" + ${JSON.stringify(tid)}; 1`);
+      await frames();
+      if (dwellMs > 0) await advanceClock(dwellMs);
     };
-    await changeRoute("safe-1");
+    await enterRoute("safe-1", 1850);
     await ev(`window.dispatchEvent(new Event("blur"));
       localStorage.setItem("t3code:composer-drafts:v1", JSON.stringify({state:{draftsByThreadKey:{"env-local-1:safe-1":{prompt:"still typing"}}}}));
       document.querySelector('[data-t3x="read-hdr"]').click(); 1`);
     assert.match(await ev('document.querySelector(".t3x-read-toast").textContent'), /draft/);
-    await changeRoute("read-open");
+    await enterRoute("read-open");
+    await sleep(820); // past later(750) departure grace to confirm draft blocked leaving
     assert.equal(holdRequests.length, 2, "Draft blocks Done and leaving");
     await ev(`localStorage.removeItem("t3code:composer-drafts:v1"); 1`);
-    await changeRoute("safe-1");
+    await enterRoute("safe-1", 1850);
     assert.equal(holdRequests.length, 2, "Opening the thread cannot settle it");
-    await changeRoute("read-open");
-    assert.deepEqual(holdRequests.slice(2), [{tid:"safe-1", act:"leave", rep:"r-s1"}]);
-    assert.deepEqual(await ev("window.__SETTLED_CLICKS.slice().sort()"), ["read-2","read-open"], "No Settle clicks on departure");
+    await enterRoute("read-open");
+    await waitFor(() => holdRequests.length >= 3, { label: "automatic leave request" });
+    assert.deepEqual(holdRequests.slice(2), [{ tid: "safe-1", act: "leave", rep: "r-s1" }]);
+    assert.deepEqual(await ev("window.__SETTLED_CLICKS.slice().sort()"), ["read-2", "read-open"], "No Settle clicks on departure");
 
     // Clicking while the automatic departure request is pending must queue
     // exactly one explicit action, then check the same reply again.
@@ -521,19 +488,19 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
       btn.click(); btn.click();
       return btn.getAttribute("aria-busy");
     })()`);
-    assert.equal(queued,"true");
-    await new Promise(r=>setTimeout(r,70));
-    assert.equal(holdRequests.length,3,"wait for departure before sending Done");
-    assert.equal(typeof releaseLeave,"function");
+    assert.equal(queued, "true");
+    await sleep(60);
+    assert.equal(holdRequests.length, 3, "wait for departure before sending Done");
+    assert.equal(typeof releaseLeave, "function");
     releaseLeave();
-    await new Promise(r=>setTimeout(r,220));
-    assert.deepEqual(holdRequests.slice(3),[{tid:"safe-1",act:"done",rep:"r-s1"}]);
-    assert.deepEqual(await ev("window.__SETTLED_CLICKS.slice(2)"),["safe-1"]);
+    await waitForPage('window.__SETTLED_CLICKS.includes("safe-1")', { label: "queued Done landed after leave" });
+    assert.deepEqual(holdRequests.slice(3), [{ tid: "safe-1", act: "done", rep: "r-s1" }]);
+    assert.deepEqual(await ev("window.__SETTLED_CLICKS.slice(2)"), ["safe-1"]);
     delete settleThreads["safe-1"];
 
     // A fixture with a saved Done and a native control temporarily missing.
     // Force a genuine reply change, a draft and a lost click during revalidation.
-    const replay = async mode => {
+    const replay = async (mode) => {
       const r = await ev(`(async () => {
         const native = document.querySelector('[data-thread-item="env-local-1:read-open"] [aria-label="Settle thread"]');
         const button = document.querySelector(".t3x-read-hdr");
@@ -563,31 +530,32 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
             ? new Response(JSON.stringify({ok:true,asOf:Date.now(),threads:{"read-open":{state:"read",replyId:"new-reply"}}}))
             : orig(url);
           window.dispatchEvent(new Event("focus"));
-          await new Promise(r=>setTimeout(r,80));
+          await new Promise(r=>setTimeout(r,40));
         }
         release();
-        await new Promise(r=>setTimeout(r,100));
+        await new Promise(r=>setTimeout(r,60));
         window.fetch = orig;
         localStorage.removeItem(key);
         native.disabled = false;
         return [sent,busy,window.__SETTLED_CLICKS.length-before,!button.hidden && button.hasAttribute("aria-busy")];
       })()`);
-      assert.deepEqual(r,[1,"true",mode==="retry"?1:0,mode==="retry"],mode);
+      assert.deepEqual(r, [1, "true", mode === "retry" ? 1 : 0, mode === "retry"], mode);
     };
-    settleThreads["read-open"] = {...original, holdMode:"done", holdAt:22, autoSettleAllowed:true};
+    settleThreads["read-open"] = { ...original, holdMode: "done", holdAt: 22, autoSettleAllowed: true };
     await refresh();
     await replay("navigate");
-    assert.match(await ev('document.querySelector(".t3x-read-toast")?.textContent'),/Marked read.*automatic settlement/);
-    assert.equal(await ev('document.querySelector(".t3x-read-toast").dataset.t3xToastErr'),"0");
-    await changeRoute("read-open");
-    for(const mode of ["draft","changed","missing","retry"]) {
+    assert.match(await ev('document.querySelector(".t3x-read-toast")?.textContent'), /Marked read.*automatic settlement/);
+    assert.equal(await ev('document.querySelector(".t3x-read-toast").dataset.t3xToastErr'), "0");
+    await enterRoute("read-open");
+    for (const mode of ["draft", "changed", "missing", "retry"]) {
       await replay(mode);
       await refresh();
     }
-    await new Promise(r=>setTimeout(r,2000));
-    assert.match(await ev('document.querySelector(".t3x-read-toast").textContent'),/Marked read.*still open/);
-    assert.equal(await ev('document.querySelector(".t3x-read-hdr").hidden'),false);
-    assert.equal(await ev('document.querySelector(".t3x-read-hdr").hasAttribute("aria-busy")'),false);
+    await advanceClock(1900); // expire clicked + 1800ms settlement confirmation deadline
+    await waitForPage('/Marked read.*still open/.test(document.querySelector(".t3x-read-toast")?.textContent || "")', { label: "still open retry toast" });
+    assert.match(await ev('document.querySelector(".t3x-read-toast").textContent'), /Marked read.*still open/);
+    assert.equal(await ev('document.querySelector(".t3x-read-hdr").hidden'), false);
+    assert.equal(await ev('document.querySelector(".t3x-read-hdr").hasAttribute("aria-busy")'), false);
     // A stale UI must still be able to protect this exact reply if an
     // earlier Done landed in the meantime.
     failSnapshot = true;
@@ -595,13 +563,13 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
     await hoverBook();
     const priorRequests = holdRequests.length;
     failSnapshot = false;
-    settleThreads["read-open"] = {...original,holdMode:"done",holdAt:32};
+    settleThreads["read-open"] = { ...original, holdMode: "done", holdAt: 32 };
     await ev('document.querySelector(".t3x-st-act").click(); 1');
-    await new Promise(r=>setTimeout(r,200));
-    assert.deepEqual(holdRequests.slice(priorRequests),[{tid:"read-open",act:"keep",rep:"r-ro"}]);
+    await waitFor(() => holdRequests.length > priorRequests, { label: "keep request sent" });
+    assert.deepEqual(holdRequests.slice(priorRequests), [{ tid: "read-open", act: "keep", rep: "r-ro" }]);
     delete settleThreads["read-open"];
     await refresh();
-    assert.equal(await ev('document.querySelector(".t3x-read-hdr").hidden'),true);
+    assert.equal(await ev('document.querySelector(".t3x-read-hdr").hidden'), true);
     // 7. Regular Dark, Regular Light, and Orange Dusk AA contrast >= 4.5:1 + neutral crisp ink/paper Read first (Option A)!
     const themeSpecs = [
       { name: "regularDark", dark: true, sidebar: "#111111", hdrBg: "#18181b", fg: "#f5f5f5", bg: "#111111", warn: "#f59e0b", succ: "#10b981", info: "#3b82f6" },
@@ -658,11 +626,8 @@ test("Real Orange Dusk setup: AL lone-lab collapse with inlineIcon=false + C1 st
       }
     }
   } finally {
-    clearTimeout(timer);
-    try { ws?.close(); } catch {}
-    try { chrome.kill("SIGKILL"); } catch {}
+    await cdp.close();
     server.closeAllConnections?.();
     server.close();
-    try { fs.rmSync(profile, { recursive: true, force: true }); } catch {}
   }
 });

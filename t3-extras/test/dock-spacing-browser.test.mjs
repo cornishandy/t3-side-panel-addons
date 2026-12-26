@@ -5,25 +5,21 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { fontCatalogProjection, fontAboutProjection } from "../lib.mjs";
+import { launchCdpBrowser, sleep } from "./helpers/cdp-browser.mjs";
 
-function newestHeadlessChrome() {
-  const root = path.join(os.homedir(), ".t3/tools/chrome-headless-shell/mac-arm64");
-  const versions = fs.existsSync(root) ? fs.readdirSync(root).filter((v) => /^\d+(\.\d+)+$/.test(v)) : [];
-  versions.sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
-  return path.join(root, versions[0] ?? "missing", "chrome-headless-shell");
-}
 const SRC = fileURLToPath(new URL("..", import.meta.url));
-const CHROME = process.env.T3X_CHROME || newestHeadlessChrome();
-const OUT_ROOT = process.env.T3X_GROUPING_OUT || path.join(SRC, "task-output");
 const FONT_DIRS = [process.env.T3X_FONTS_DIR, path.join(os.homedir(), ".local/share/t3-extras/fonts")].filter(Boolean);
 const fontFile = (f) => FONT_DIRS.map((d) => path.join(d, f)).find((p) => fs.existsSync(p));
 const FONTS = JSON.parse(fs.readFileSync(path.join(SRC, "fonts.json"), "utf8"));
 const FIXTURE = JSON.parse(fs.readFileSync(path.join(SRC, "test/fixtures/font-about.fixture.json"), "utf8"));
 const HAVE_FONTS = !!fontFile("klee-one-latin-400.woff2") && !!fontFile("zen-kurenaido-latin-400.woff2");
 const SKIP = !HAVE_FONTS && "font files not found";
+
+const EXTRAS_CSS = fs.readFileSync(path.join(SRC, "public/extras.css"), "utf8");
+const EXTRAS_JS = fs.readFileSync(path.join(SRC, "public/extras.js"), "utf8")
+  .replace('const BASE = "http://127.0.0.1:8793/";', 'const BASE = location.origin + "/";');
 
 // Check 13: T3's own UI font is the system font. Scroll bars are forced on below, because this Chrome hides them.
 const THEME = `:root{--foreground:#2d2f3e;--background:#e9ebf0;--border:#c3c6d0;--popover:#f2f3f7;--popover-foreground:#2d2f3e;--muted-foreground:#6f7280;--accent:rgba(100,105,130,.14);--primary:#8a3ffc;--font-sans:system-ui,sans-serif;--font-mono:ui-monospace,monospace}
@@ -35,43 +31,36 @@ const SETTINGS = {
   fontComposer: { family: "Klee One", size: 120 }, fontMain: { family: "Zen Kurenaido", size: 130 }, fontQuestions: { family: "Dekko", size: null },
   fontSources: { composer: "own", prompts: "link:composer", main: "own", questions: "own" },
 };
-const server = { aboutMode: "ok", aboutDelay: 0, body: "", records: "fixture", holdAll: false, holdExcept: "", held: [], heldNames: [] };
+const server = { aboutMode: "ok", aboutDelay: 0, aboutHold: null, body: "", records: "fixture", settings: SETTINGS, holdAll: false, holdExcept: "", held: [], heldNames: [] };
 const page = () => `<!doctype html><html><head><meta charset="utf-8"><style>${THEME}</style><link rel="stylesheet" href="/extras.css"></head><body>${server.body}<button id="anchor" style="position:fixed;left:8px;bottom:8px">star</button>
-<script>window.__T3X_PICK_TEST__ = {}; window.__errors = []; addEventListener("error", (e) => __errors.push(String(e.message))); addEventListener("unhandledrejection", (e) => __errors.push(String(e.reason)));</script><script src="/extras.js"></script></body></html>`;
+<script>localStorage.setItem("t3x:settings:v1", ${JSON.stringify(JSON.stringify(server.settings))}); window.__T3X_PICK_TEST__ = {}; window.__errors = []; addEventListener("error", (e) => __errors.push(String(e.message))); addEventListener("unhandledrejection", (e) => __errors.push(String(e.reason)));</script><script src="/extras.js"></script></body></html>`;
 const replyAt = (top, left = 40, width = 420) => `<div data-message-role="assistant" style="position:fixed;left:${left}px;top:${top}px;width:${width}px"><div class="chat-markdown"><p id="reply" style="margin:0">Reply prose that Replies styles, long enough to pick.</p></div></div>`;
 const composerAt = (top, left = 12, width = 596) => `<div data-testid="composer-editor" contenteditable="true" style="position:fixed;left:${left}px;top:${top}px;width:${width}px;margin:0"><p id="cp" style="margin:0">Typed text in the composer, long enough to run the width of this window.</p></div>`;
 
-let chrome, ws, srv, profile, nextId = 0;
-const pending = new Map();
-const send = (method, params = {}) => new Promise((resolve) => { const id = ++nextId; pending.set(id, resolve); ws.send(JSON.stringify({ id, method, params })); });
-async function ev(expression) {
-  const m = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-  if (m.result?.exceptionDetails) throw new Error(JSON.stringify(m.result.exceptionDetails).slice(0, 700));
-  return m.result?.result?.value;
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const frames = () => ev("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))");
-const mouse = (type, x, y) => send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 });
-const clickAt = async (x, y) => { await mouse("mouseMoved", x, y); await mouse("mousePressed", x, y); await mouse("mouseReleased", x, y); };
-const key = async (k, code = k) => { await send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: code === "Tab" ? 9 : 0 }); await send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: code === "Tab" ? 9 : 0 }); };
+let cdp, srv;
+const ev = (expression) => cdp.ev(expression);
+const frames = () => cdp.frames();
+const waitForPage = (expr, opts) => cdp.waitForPage(expr, opts);
+const mouse = (type, x, y) => cdp.mouse(type, x, y);
+const clickAt = (x, y) => cdp.click(x, y);
+const key = (k, code = k) => cdp.key(k, { code, vk: code === "Tab" ? 9 : 0 });
 
 before(async () => {
   srv = http.createServer((req, res) => {
     const name = new URL(req.url, "http://x").pathname;
     const json = (o) => { res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(o)); };
-    if (name === "/extras.css" || name === "/extras.js") {
-      res.writeHead(200, { "Content-Type": `${name.endsWith("css") ? "text/css" : "text/javascript"}; charset=utf-8`, "Cache-Control": "no-store" });
-      return res.end(fs.readFileSync(path.join(SRC, "public", name.slice(1)), "utf8").replace('const BASE = "http://127.0.0.1:8793/";', "const BASE = location.origin + \"/\";"));
-    }
+    if (name === "/extras.css") { res.writeHead(200, { "Content-Type": "text/css; charset=utf-8", "Cache-Control": "no-store" }); return res.end(EXTRAS_CSS); }
+    if (name === "/extras.js") { res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store" }); return res.end(EXTRAS_JS); }
     if (name === "/font-catalog") return json(fontCatalogProjection(FONTS));
     if (name === "/font-about") {
-      const send = () => {
+      const deliver = () => {
         if (server.aboutMode === "fail") { res.writeHead(500); return res.end("no"); }
         json(fontAboutProjection(FIXTURE, FONTS));
       };
+      if (server.aboutHold) return void server.aboutHold.push(deliver);
       // A fail used to answer at once, so the sentence could arrive before the touch in check 6.
-      if (server.aboutDelay) return void setTimeout(send, server.aboutDelay);
-      return send();
+      if (server.aboutDelay) return void setTimeout(deliver, server.aboutDelay);
+      return deliver();
     }
     if (name.startsWith("/fonts/")) {
       const base = path.basename(name);
@@ -84,57 +73,44 @@ before(async () => {
     json({});
   });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-  fs.mkdirSync(path.join(OUT_ROOT, "tmp"), { recursive: true });
-  profile = fs.mkdtempSync(path.join(OUT_ROOT, "tmp", "chprof-"));
-  chrome = spawn(CHROME, ["--headless", "--disable-gpu", "--hide-scrollbars", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--window-size=1512,945", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-  let wsUrl = "";
-  for (let i = 0; i < 150 && !wsUrl; i++) {
-    await sleep(100);
-    try { const [port] = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n"); wsUrl = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === "page")?.webSocketDebuggerUrl ?? ""; } catch {}
-  }
-  ws = new WebSocket(wsUrl);
-  await new Promise((r) => ws.addEventListener("open", r, { once: true }));
-  ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } });
-  await send("Runtime.enable");
-  await send("Page.enable");
-  await send("Network.enable");
-  await send("Network.setCacheDisabled", { cacheDisabled: true });
+  cdp = await launchCdpBrowser({ width: 1512, height: 945, disableCache: true, prefix: "t3x-dock-spacing-" });
 });
 after(async () => {
-  try { ws?.close(); } catch {}
-  chrome?.kill("SIGKILL");
+  await cdp?.close();
+  srv?.closeAllConnections?.();
   srv?.close();
-  await sleep(200);
-  if (profile) fs.rmSync(profile, { recursive: true, force: true });
 });
 
 const url = () => `http://127.0.0.1:${srv.address().port}/`;
-async function load({ width = 1100, height = 800, settings = SETTINGS, body = "", aboutMode = "ok", aboutDelay = 0 } = {}) {
-  Object.assign(server, { aboutMode, aboutDelay, body, holdAll: false, holdExcept: "", held: [], heldNames: [] });
-  await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+async function load({ width = 1100, height = 800, settings = SETTINGS, body = "", aboutMode = "ok", aboutDelay = 0, aboutHold = null } = {}) {
+  Object.assign(server, { aboutMode, aboutDelay, aboutHold, body, settings, holdAll: false, holdExcept: "", held: [], heldNames: [] });
+  await cdp.setViewport(width, height);
   await mouse("mouseMoved", 2, 2);
-  await send("Page.navigate", { url: url() });
-  await sleep(250);
-  await ev(`localStorage.setItem("t3x:settings:v1", ${JSON.stringify(JSON.stringify(settings))}), 1`);
-  await send("Page.navigate", { url: url() });
-  await ev(`(async () => { for (let i = 0; i < 100; i++) { if (window.__T3X_PICK_TEST__?.startFontPick) return 1; await new Promise((r) => setTimeout(r, 50)); } throw new Error("add-ons did not load"); })()`);
-  await sleep(200);
+  await cdp.navigate(url());
+  await waitForPage("!!window.__T3X_PICK_TEST__?.startFontPick", { label: "add-ons load" });
+  await frames();
 }
 async function pick(id = "reply") {
   await ev(`window.__T3X_PICK_TEST__.startFontPick(), 1`);
-  await sleep(600);
+  await waitForPage('document.documentElement.hasAttribute("data-t3x-picking") && !document.body.textContent.includes("Reading this screen\'s fonts")', { label: "font pick ready" });
+  await frames();
   const p = await ev(`(() => { const r = document.createRange(); r.selectNodeContents(document.getElementById(${JSON.stringify(id)})); const t = r.getClientRects()[0]; return { x: t.left + 24, y: t.top + t.height / 2 }; })()`);
   await clickAt(p.x, p.y);
-  await ev(`(async () => { for (let i = 0; i < 80; i++) { if (document.querySelector(".t3x-font-workspace")?.dataset.mode === "dock") return 1; await new Promise((r) => setTimeout(r, 25)); } throw new Error("dock did not open"); })()`);
+  await waitForPage('document.querySelector(".t3x-font-workspace")?.dataset.mode === "dock"', { label: "dock open" });
   return p;
 }
-const settle = async () => { await sleep(700); await frames(); };
+const settle = async () => {
+  await waitForPage('!!document.querySelector(".t3x-font-docksentence")?.textContent', { label: "dock sentence" });
+  await ev("document.fonts.ready.then(() => 1)");
+  await frames();
+};
 async function openAbout() {
+  const wasOpen = await ev('!!document.querySelector(".t3x-font-dockdetails")?.open');
   await ev(`document.querySelector(".t3x-font-dockdetails > summary").scrollIntoView({ block: "center" }), 1`);
   await frames();
   const s = await ev(`(() => { const r = document.querySelector(".t3x-font-dockdetails > summary").getBoundingClientRect(); return { x: r.left + 16, y: r.top + r.height / 2 }; })()`);
   await clickAt(s.x, s.y);
-  await sleep(200);
+  await waitForPage(`document.querySelector(".t3x-font-dockdetails")?.open === ${!wasOpen}`, { label: "dockdetails toggle" });
   await frames();
 }
 const metrics = () => ev(`(() => {
@@ -215,7 +191,6 @@ test("3. a wrapped bar never puts the tab on a button", { timeout: 90_000, skip:
   await openAbout();
   await ev(`document.querySelector(".t3x-font-workspace").style.width = "200px", 1`);
   await ev(`window.dispatchEvent(new Event("resize")), 1`);
-  await sleep(200);
   await frames();
   const m = await metrics();
   assert.equal(m.cueHidden, false, "the tab is still up on the narrow card");
@@ -235,7 +210,7 @@ test("4. one click on the tab reveals the rest and the tab goes away", { timeout
   assert.ok(before.scroll > 1 && before.cueHidden === false, "there is something below");
   const beforeBtn = before.buttons.find((b) => b.text.startsWith("All fonts"));
   await clickAt(beforeBtn.right + 6, before.bar.top + 6);
-  await sleep(150);
+  await waitForPage('document.querySelector(".t3x-dock-cue")?.hidden === true', { label: "tab hides after click" });
   await frames();
   const after = await metrics();
   assert.ok(after.scroll <= 1, `content remains below (${after.scroll})`);
@@ -267,12 +242,17 @@ test("5. tabbing to Hide scrolls it into view above the bar", { timeout: 90_000,
 
 test("6. a pointer, key, press or wheel before the details arrive blocks the one scroll", { timeout: 180_000, skip: SKIP }, async () => {
   const openDuringWait = async (touch) => {
-    await load({ width: 700, height: 460, aboutMode: "fail", aboutDelay: 800, body: composerAt(200, 16, 660) });
+    const held = [];
+    await load({ width: 700, height: 460, aboutMode: "fail", aboutHold: held, body: composerAt(200, 16, 660) });
     await pick("cp");
     const early = await ev(`document.querySelector(".t3x-font-docksentence")?.textContent || ""`);
     if (early) throw new Error(`details arrived before the touch (${early})`);
     await touch();
-    const sentence = await ev(`(async () => { for (let i = 0; i < 40; i++) { const t = document.querySelector(".t3x-font-docksentence")?.textContent; if (t) return t; await new Promise((r) => setTimeout(r, 100)); } return ""; })()`);
+    await frames();
+    await cdp.waitFor(() => held.length > 0, { label: "about request held" });
+    server.aboutHold = null;
+    for (const fn of held.splice(0)) fn();
+    const sentence = await waitForPage('document.querySelector(".t3x-font-docksentence")?.textContent || ""', { label: "fail sentence arrival" });
     await frames();
     const m = await metrics();
     return { sentence, scrollTop: m.scrollTop, footBelow: m.foot && m.bar && m.foot.top >= m.bar.bottom - 1 };
@@ -283,9 +263,9 @@ test("6. a pointer, key, press or wheel before the details arrive blocks the one
   assert.equal(pointer.footBelow, true, "pointer entry: the foot stays below the bar");
   assert.equal(pointer.scrollTop, 0, "pointer entry: the one scroll did not run");
   // A press dispatched on the card. A bare mouse press at a new point does not move the pointer onto the card first.
-  const press = await openDuringWait(async () => { await ev(`document.querySelector(".t3x-font-workspace").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, isPrimary: true })), 1`); });
-  assert.equal(press.footBelow, true, "press: the foot stays below the bar");
-  assert.equal(press.scrollTop, 0, "press: the one scroll did not run");
+  const pressEv = await openDuringWait(async () => { await ev(`document.querySelector(".t3x-font-workspace").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, isPrimary: true })), 1`); });
+  assert.equal(pressEv.footBelow, true, "press: the foot stays below the bar");
+  assert.equal(pressEv.scrollTop, 0, "press: the one scroll did not run");
   // A drag starts at pointerdown. The card does not listen for a separate drag event.
   const drag = await openDuringWait(async () => { await ev(`(() => { const el = document.querySelector(".t3x-font-workspace"); el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, buttons: 1, isPrimary: true })); el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, buttons: 1 })); return 1; })()`); });
   assert.equal(drag.footBelow, true, "drag: the foot stays below the bar");
@@ -329,14 +309,17 @@ test("8. Next and Previous never re-arm the one scroll", { timeout: 90_000, skip
   assert.equal(quiet.touched, false, "rewinding the scroll did not count as a touch");
   const back = await metrics();
   assert.ok(back.foot && back.foot.top >= back.bar.bottom - 1, "the foot is below the bar again");
+  const prevFam = await ev('document.querySelector("#t3x-font-family").value');
   await press("Next font");
-  await sleep(400);
+  await waitForPage(`document.querySelector("#t3x-font-family").value !== ${JSON.stringify(prevFam)}`, { label: "Next font applied" });
+  await ev("document.fonts.ready.then(() => 1)");
   await frames();
   const next = await metrics();
   assert.equal(next.scrollTop, 0, "Next did not scroll again");
   assert.ok(next.foot && next.foot.top >= next.bar.bottom - 1, "the foot stays below the bar after Next");
   await press("Previous font");
-  await sleep(400);
+  await waitForPage(`document.querySelector("#t3x-font-family").value === ${JSON.stringify(prevFam)}`, { label: "Previous font applied" });
+  await ev("document.fonts.ready.then(() => 1)");
   await frames();
   const prev = await metrics();
   assert.equal(prev.scrollTop, 0, "Previous did not scroll again");
@@ -357,11 +340,9 @@ test("9. the tab shows and hides on scroll, resize and content change", { timeou
   await frames();
   assert.equal((await metrics()).cueHidden, false, "scrolled back up: the tab returns");
   await ev(`document.querySelector(".t3x-font-workspace").style.width = "300px"; window.dispatchEvent(new Event("resize")); 1`);
-  await sleep(150);
   await frames();
   assert.equal((await metrics()).cueHidden, false, "after a resize, with more below, the tab stays");
   await openAbout();
-  await frames();
   const closed = await metrics();
   assert.equal(await ev(`document.querySelector(".t3x-font-dockdetails").open`), false);
   assert.equal(closed.cueHidden, true, "closing About, once nothing remains below, hides the tab");
@@ -397,21 +378,21 @@ test("11. a short-window pin clears when the room comes back, and About's box is
   const pinned = await metrics();
   assert.notEqual(pinned.height, "", "the short window pins a height");
   assert.ok(pinned.gap >= 11.5, `pinned gap ${pinned.gap}`);
-  await send("Emulation.setDeviceMetricsOverride", { width: 1400, height: 900, deviceScaleFactor: 1, mobile: false });
-  await sleep(400);
+  await cdp.setViewport(1400, 900);
+  await waitForPage('innerHeight === 900 && document.querySelector(".t3x-font-workspace")?.style.height === ""', { label: "pin clears on roomy window" });
   await frames();
   const back = await metrics();
   assert.equal(back.height, "", "the pin clears when the window is roomy again");
   assert.ok(back.gap >= 11.5, `after the pin clears, gap ${back.gap}`);
   await openAbout();
   const frozen = (await metrics()).card.height;
-  await send("Emulation.setDeviceMetricsOverride", { width: 1400, height: 320, deviceScaleFactor: 1, mobile: false });
-  await sleep(400);
+  await cdp.setViewport(1400, 320);
+  await waitForPage(`innerHeight === 320 && document.querySelector(".t3x-font-workspace").getBoundingClientRect().height < ${frozen - 5}`, { label: "short window shrinks frozen box" });
   await frames();
   const short = await metrics();
   assert.ok(short.card.height < frozen - 5, `the window forces the frozen box shorter (${short.card.height} vs ${frozen})`);
-  await send("Emulation.setDeviceMetricsOverride", { width: 1400, height: 900, deviceScaleFactor: 1, mobile: false });
-  await sleep(400);
+  await cdp.setViewport(1400, 900);
+  await waitForPage(`innerHeight === 900 && Math.abs(document.querySelector(".t3x-font-workspace").getBoundingClientRect().height - ${frozen}) < 1.5`, { label: "About box restored" });
   await frames();
   const restored = await metrics();
   assert.ok(Math.abs(restored.card.height - frozen) < 1.5, `About's box comes back (${restored.card.height} vs ${frozen})`);
@@ -434,28 +415,21 @@ test("12. Next does not shrink the card and grow it back while the next font loa
   server.held = [];
   server.heldNames = [];
   await press("Next font");
-  let state = null;
-  for (let i = 0; i < 40; i++) {
-    state = await ev(`(() => { const about = document.querySelector(".t3x-font-dockabout"); return { family: document.querySelector("#t3x-font-family").value, hidden: !!about?.hidden, sentence: document.querySelector(".t3x-font-docksentence").textContent }; })()`);
-    if (state.family === "Zen Kurenaido" && state.hidden && state.sentence === "" && server.heldNames.includes("zen-kurenaido-latin-400.woff2")) break;
-    await sleep(50);
-  }
+  const state = await cdp.waitFor(async () => {
+    const s = await ev(`(() => { const about = document.querySelector(".t3x-font-dockabout"); return { family: document.querySelector("#t3x-font-family").value, hidden: !!about?.hidden, sentence: document.querySelector(".t3x-font-docksentence").textContent }; })()`);
+    return s.family === "Zen Kurenaido" && s.hidden && s.sentence === "" && server.heldNames.includes("zen-kurenaido-latin-400.woff2") ? s : null;
+  }, { label: "Next held while Zen Kurenaido loads" });
   assert.equal(state.family, "Zen Kurenaido", "Next lands on the font that has a record");
   assert.equal(state.hidden, true, "the details block hides while the face loads");
   assert.equal(state.sentence, "", "the sentence is empty while the face loads");
   assert.ok(server.heldNames.includes("zen-kurenaido-latin-400.woff2"), `the face is still loading (${server.heldNames.join(", ")})`);
-  await sleep(300);
+  await sleep(120);
   const during = await ev(`window.__bottoms.slice()`);
   const now = (await metrics()).card.bottom;
   for (const b of [...during, now]) assert.ok(b >= start - 2, `the bottom shrank from ${start} to ${b}`);
   server.held.splice(0).forEach((fn) => fn());
   server.holdAll = false;
-  let after = "";
-  for (let i = 0; i < 40; i++) {
-    after = (await metrics()).sentence;
-    if (after) break;
-    await sleep(50);
-  }
+  const after = await waitForPage('document.querySelector(".t3x-font-docksentence")?.textContent || ""', { label: "Zen Kurenaido details arrived" });
   assert.ok(after && after !== "No details for this font." && after !== "Font details couldn't load.", `the details arrived (${after})`);
   const end = (await metrics()).card.bottom;
   assert.ok(end >= start - 2, `after the details, the bottom is ${end}, from ${start}`);
@@ -467,7 +441,6 @@ test("13. system font and a narrower card, as a stand-in for always-on scroll ba
   await pick();
   await settle();
   await ev(`document.querySelector(".t3x-font-workspace").style.width = "220px"; window.dispatchEvent(new Event("resize")); 1`);
-  await sleep(200);
   await frames();
   const m = await metrics();
   assert.match(m.sans, /system-ui/, "the card is set in the system font");
@@ -506,15 +479,19 @@ test("15. 12 px holds while details arrive, load, fail, and the card is used", {
     assert.ok(m.card.top >= 11 && m.card.bottom <= vh - 11, `${label}: card ${m.card.top}–${m.card.bottom} in a ${vh} px window`);
     return m;
   };
-  await load({ width: 1100, height: 760, aboutDelay: 900, body: replyAt(80, 24, 280), settings: { ...SETTINGS, popMove: false } });
+  const heldAbout = [];
+  await load({ width: 1100, height: 760, aboutHold: heldAbout, body: replyAt(80, 24, 280), settings: { ...SETTINGS, popMove: false } });
   await pick();
   const loading = await metrics();
   assert.equal(loading.sentence, "", "details have not arrived yet");
   assert.ok(loading.gap >= 11.5, `while loading: gap ${loading.gap}`);
+  await cdp.waitFor(() => heldAbout.length > 0, { label: "check 15 about held" });
+  server.aboutHold = null;
+  for (const fn of heldAbout.splice(0)) fn();
   await settle();
   await gapAt("details arrived");
   await ev(`document.querySelector('[aria-label="Next font"]').click(), 1`);
-  await sleep(200);
+  await frames();
   await gapAt("Next, while the next face loads");
   await settle();
   await gapAt("Next, once it has settled");
@@ -531,8 +508,8 @@ test("15. 12 px holds while details arrive, load, fail, and the card is used", {
   await gapAt("About open");
   await openAbout();
   await gapAt("About closed");
-  await send("Emulation.setDeviceMetricsOverride", { width: 1100, height: 420, deviceScaleFactor: 1, mobile: false });
-  await sleep(400);
+  await cdp.setViewport(1100, 420);
+  await waitForPage('innerHeight === 420 && document.querySelector(".t3x-font-workspace").getBoundingClientRect().bottom <= 420 - 11', { label: "shorter window check 15" });
   await frames();
   await gapAt("shorter window");
   await load({ width: 700, height: 640, aboutMode: "fail", body: composerAt(300, 16, 660), settings: { ...SETTINGS, popMove: false } });
@@ -555,24 +532,24 @@ test("16. a frozen About box stays 12 px clear when the window shrinks or the te
   await settle();
   await openAbout();
   const spots = JSON.stringify((await metrics()).spots);
-  await send("Emulation.setDeviceMetricsOverride", { width: 700, height: 360, deviceScaleFactor: 1, mobile: false });
-  await sleep(400);
+  await cdp.setViewport(700, 360);
+  await waitForPage('innerHeight === 360 && document.querySelector(".t3x-font-workspace").getBoundingClientRect().bottom <= 360 - 11', { label: "shorter window check 16" });
   await frames();
   await clear("shorter window", 360);
   await load({ width: 1200, height: 800, body: composerAt(300, 16, 660).replace("width:660px", "width:calc(100vw - 32px)") });
   await pick("cp");
   await settle();
   await openAbout();
-  await send("Emulation.setDeviceMetricsOverride", { width: 450, height: 800, deviceScaleFactor: 1, mobile: false });
-  await sleep(400);
+  await cdp.setViewport(450, 800);
+  await waitForPage('innerWidth === 450', { label: "narrow wrap check 16" });
   await frames();
   await clear("text wraps in a narrower window", 800);
   await load({ body: replyAt(40), width: 1200, height: 800 });
   await pick();
   await settle();
   await openAbout();
-  await send("Emulation.setDeviceMetricsOverride", { width: 620, height: 800, deviceScaleFactor: 1, mobile: false });
-  await sleep(400);
+  await cdp.setViewport(620, 800);
+  await waitForPage('innerWidth === 620', { label: "narrower window check 16" });
   await frames();
   const narrow = await clear("narrower window", 800);
   assert.equal(JSON.stringify(narrow.spots), spots, "popSpots is not written");

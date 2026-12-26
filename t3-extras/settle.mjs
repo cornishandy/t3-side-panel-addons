@@ -10,29 +10,11 @@ import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import os from "node:os";
 import path from "node:path";
-import { Worker } from "node:worker_threads";
+import { createSqlWorkerHost } from "./sql-worker-host.mjs";
+import { writeAtomicPrivate } from "./private-file.mjs";
 import { applyGroupSettleGate, classifyThreadState, sanitizeReadHoldInput } from "./settle-core.mjs";
 
 const MAX_HOLDS = 1000;
-
-function writeAtomicPrivate(filePath, data) {
-  if (!filePath) return;
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
-    try {
-      fs.writeFileSync(fd, JSON.stringify(data, null, 2));
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
-    fs.renameSync(tmp, filePath);
-  } finally {
-    try { fs.unlinkSync(tmp); } catch {}
-  }
-}
 
 function readJsonPrivate(filePath) {
   if (!filePath) return null;
@@ -61,10 +43,12 @@ export function createSettle(opts = {}) {
   const timeoutMs = Number(opts.timeoutMs) || 4500;
   const workerUrl = opts.workerUrl ?? new URL("./settle-sql-worker.mjs", import.meta.url);
 
-  let worker = null;
-  let reqId = 0;
-  const waiting = new Map();
+  const workerHost = createSqlWorkerHost(workerUrl);
   let inflight = null;
+  let lastDiskSig = "";
+  let lastDiskWriteAt = 0;
+  let lastDurationMs = null;
+  let cachedSnap = null;
 
   let rawFacts = {}; // threadId -> facts from worker
   let threads = {}; // threadId -> classified state
@@ -144,7 +128,7 @@ export function createSettle(opts = {}) {
     const trimmed = Object.create(null);
     for (const [k, v] of entries) trimmed[k] = v;
     holds = trimmed;
-    writeAtomicPrivate(holdsFile, { version: 1, updatedAt: new Date(now()).toISOString(), holds });
+    writeAtomicPrivate(holdsFile, JSON.stringify({ version: 1, updatedAt: new Date(now()).toISOString(), holds }, null, 2), { mkdir: true });
   }
 
   function recomputeAll(asOf = lastOkAt) {
@@ -195,66 +179,41 @@ export function createSettle(opts = {}) {
       };
     }
     threads = next;
-    try {
-      durable = true;
-      writeAtomicPrivate(statusFile, {
-        version: 2,
-        activeThreadId: open[0] || null,
-        activeThreadIds: [...new Set(open)],
-        activeAt: viewAt,
-        draftThreadIds: [...drafts],
-        valid: viewValid && holdsValid && !lastError && drafts.size <= 50,
-        asOf,
-        asOfIso: new Date(asOf).toISOString(),
-        threads: diskThreads,
-      });
-    } catch (err) {
-      durable = false;
-      log(`settle status write failed: ${err.message}`);
+    cachedSnap = null;
+    const payload = {
+      version: 2,
+      activeThreadId: open[0] || null,
+      activeThreadIds: [...new Set(open)],
+      activeAt: viewAt,
+      draftThreadIds: [...drafts],
+      valid: viewValid && holdsValid && !lastError && drafts.size <= 50,
+      asOf,
+      asOfIso: new Date(asOf).toISOString(),
+      threads: diskThreads,
+    };
+    const sig = JSON.stringify({
+      activeThreadId: payload.activeThreadId,
+      activeThreadIds: payload.activeThreadIds,
+      draftThreadIds: payload.draftThreadIds,
+      valid: payload.valid,
+      threads: diskThreads,
+    });
+    if (sig !== lastDiskSig || !durable || asOf - lastDiskWriteAt >= 30_000) {
+      try {
+        durable = true;
+        writeAtomicPrivate(statusFile, JSON.stringify(payload, null, 2), { mkdir: true });
+        lastDiskSig = sig;
+        lastDiskWriteAt = asOf;
+      } catch (err) {
+        durable = false;
+        cachedSnap = null;
+        log(`settle status write failed: ${err.message}`);
+      }
     }
   }
 
-  function ensureWorker() {
-    if (worker) return worker;
-    const w = new Worker(workerUrl);
-    w.unref();
-    w.on("message", (msg) => {
-      const cb = waiting.get(msg?.id);
-      if (cb) {
-        waiting.delete(msg.id);
-        cb(msg);
-      }
-    });
-    const failAll = (code) => {
-      // A timed-out worker may exit after the next scan has started.
-      if (worker !== w) return;
-      worker = null;
-      for (const cb of waiting.values()) cb({ ok: false, error: code });
-      waiting.clear();
-    };
-    w.on("error", () => failAll("worker"));
-    w.on("exit", () => failAll("exit"));
-    worker = w;
-    return w;
-  }
-
   function runWorker(nowMs) {
-    return new Promise((resolve) => {
-      let w;
-      try { w = ensureWorker(); } catch { return resolve({ ok: false, error: "worker" }); }
-      const id = ++reqId;
-      const timer = setTimeout(() => {
-        waiting.delete(id);
-        try { w.terminate(); } catch {}
-        if (worker === w) worker = null;
-        resolve({ ok: false, error: "timeout" });
-      }, timeoutMs);
-      waiting.set(id, (msg) => {
-        clearTimeout(timer);
-        resolve(msg || { ok: false, error: "read" });
-      });
-      w.postMessage({ id, statev2, nowMs });
-    });
+    return workerHost.request({ statev2, nowMs }, timeoutMs);
   }
 
   function tick() {
@@ -263,9 +222,12 @@ export function createSettle(opts = {}) {
       const ts = now();
       if (!fs.existsSync(statev2)) {
         lastError = "missing";
+        cachedSnap = null;
         return snapshot();
       }
+      const started = Date.now();
       const res = await runWorker(ts);
+      lastDurationMs = Math.max(0, Date.now() - started);
       if (res && res.ok && res.facts && typeof res.facts === "object") {
         rawFacts = res.facts;
         lastOkAt = ts;
@@ -273,6 +235,7 @@ export function createSettle(opts = {}) {
         recomputeAll(ts);
       } else {
         lastError = res?.error || "read";
+        cachedSnap = null;
       }
       return snapshot();
     })().finally(() => {
@@ -379,20 +342,20 @@ export function createSettle(opts = {}) {
   }
 
   function snapshot() {
-    return {
-      ok: lastOkAt > 0 && lastError === null && durable && holdsValid,
-      asOf: lastOkAt || null,
-      error: lastError,
-      threads,
-    };
+    if (!cachedSnap) {
+      cachedSnap = {
+        ok: lastOkAt > 0 && lastError === null && durable && holdsValid,
+        asOf: lastOkAt || null,
+        error: lastError,
+        threads,
+      };
+    }
+    return cachedSnap;
   }
 
   function dispose() {
-    if (worker) {
-      try { worker.terminate(); } catch {}
-      worker = null;
-    }
+    workerHost.close();
   }
 
-  return { tick, fresh, updateView, justLeft, confirmLeave, confirmDone, finishDone, snapshot, applyHold, dispose };
+  return { tick, fresh, updateView, justLeft, confirmLeave, confirmDone, finishDone, snapshot, applyHold, dispose, workerStats: () => ({ ...workerHost.stats(), lastDurationMs }) };
 }

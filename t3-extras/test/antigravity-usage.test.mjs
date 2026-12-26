@@ -142,7 +142,7 @@ before(async () => {
   const dir = path.join(tmp, "install");
   fs.mkdirSync(path.join(dir, "public"), { recursive: true });
   fs.mkdirSync(path.join(dir, "fonts"));
-  for (const f of ["server.mjs", "lib.mjs", "history.mjs", "burn.mjs", "burn-core.mjs", "burn-sql-worker.mjs", "fonts.json", "payload.mjs", "private-file.mjs"]) {
+  for (const f of ["server.mjs", "lib.mjs", "history.mjs", "sql-worker-host.mjs", "burn.mjs", "burn-core.mjs", "burn-sql-worker.mjs", "fonts.json", "payload.mjs", "private-file.mjs"]) {
     fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
   }
   fs.writeFileSync(path.join(dir, "public/extras.js"), "void 0;");

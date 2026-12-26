@@ -239,11 +239,11 @@ test("extras.js requires positive retirement for grok-usage and keeps T3 authori
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3x-grok-test-"));
 process.on("exit", () => fs.rmSync(tmp, { recursive: true, force: true }));
 
-function startServer({ floorMs = 30_000, hasLu = true, hasAg = true, hasGrok = true } = {}) {
+function startServer({ floorMs = 30_000, hasLu = true, hasAg = true, hasGrok = true, env = {} } = {}) {
   const dir = path.join(tmp, `srv-${Math.random().toString(36).slice(2, 8)}`);
   fs.mkdirSync(path.join(dir, "public"), { recursive: true });
   fs.mkdirSync(path.join(dir, "fonts"));
-  for (const f of ["server.mjs", "lib.mjs", "history.mjs", "burn.mjs", "burn-core.mjs", "burn-sql-worker.mjs", "fonts.json", "payload.mjs", "private-file.mjs"]) {
+  for (const f of ["server.mjs", "lib.mjs", "history.mjs", "sql-worker-host.mjs", "burn.mjs", "burn-core.mjs", "burn-sql-worker.mjs", "fonts.json", "payload.mjs", "private-file.mjs"]) {
     fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
   }
   fs.writeFileSync(path.join(dir, "public/extras.js"), "void 0;");
@@ -308,6 +308,7 @@ exit "$(cat ${JSON.stringify(exitFile)})"
       T3X_ENV_ID_FILE: path.join(dir, "env-id"),
       T3X_HOME: home,
       T3X_STATEV2: path.join(home, "no-statev2.sqlite"),
+      ...env,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -437,22 +438,29 @@ test("repeated /state and /state?fresh=1 after cold-start 401 respect the refres
   assert.equal(srv.runs(srv.files.grokRuns), 1, "401 failure must respect FRESH_FLOOR_MS");
 });
 
-test("a 7.2s healthy helper succeeds alongside an 11s grok hang under the 10s ordinary poll deadline", async (t) => {
-  const srv = await startServer({ floorMs: 30_000, hasLu: true, hasAg: true, hasGrok: true });
+test("a slow healthy helper succeeds alongside a hanging grok helper under the helper timeout", async (t) => {
+  const srv = await startServer({
+    floorMs: 30_000,
+    hasLu: true,
+    hasAg: true,
+    hasGrok: true,
+    env: { T3X_HELPER_TIMEOUT_MS: "350", T3X_USAGE_WAIT_MS: "550" },
+  });
   t.after(() => srv.child.kill());
 
+  const agBody = fs.readFileSync(srv.files.agJson, "utf8").replace(/'/g, "'\\''");
   fs.writeFileSync(srv.files.agBin, `#!/bin/sh
 [ "$1 $2" = "--json --read-only" ] || exit 9
-sleep 7.2
-cat ${JSON.stringify(srv.files.agJson)}
+sleep 0.12
+printf '%s\n' '${agBody}'
 `, { mode: 0o755 });
-  fs.writeFileSync(srv.files.grokBin, "#!/bin/sh\nsleep 11\nexit 1\n", { mode: 0o755 });
+  fs.writeFileSync(srv.files.grokBin, "#!/bin/sh\nsleep 0.8\nexit 1\n", { mode: 0o755 });
   const t0 = Date.now();
   const res = await srv.get("/state", { Origin: "t3code://app" });
   const elapsed = Date.now() - t0;
 
   assert.equal(res.status, 200);
-  assert.ok(elapsed >= 7_000 && elapsed < 9_800, `cold /state took ${elapsed}ms, expected 7.2s-9.8s`);
+  assert.ok(elapsed >= 100 && elapsed < 1_200, `cold /state took ${elapsed}ms, expected 100ms-1200ms`);
   const st = JSON.parse(res.body);
   assert.deepEqual(st.usage.labs.map((l) => l.id).sort(), ["agclaude", "claude", "codex", "gemini"]);
   assert.equal(st.usage.error, null);

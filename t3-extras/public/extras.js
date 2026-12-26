@@ -21,6 +21,8 @@
   // This install's token, left by the keeper's loader for this script alone. The service answers nothing without it.
   const KEY = W.t3xKey;
   delete W.t3xKey;
+  const BOOT_VERSION = typeof W.t3xVersion === "string" && W.t3xVersion ? W.t3xVersion : null;
+  delete W.t3xVersion;
   const api = (path) => BASE + path + (KEY ? `${path.includes("?") ? "&" : "?"}k=${KEY}` : "");
   const MIN = 60e3;
   const HOUR = 3600e3;
@@ -114,7 +116,6 @@
     showPartly: false,
     showHidden: false, // list fonts you hid; off until you ask, and only offered once one is hidden
     hiddenFonts: Object.freeze([]), // family names hidden from every font list
-    interfaceFontsOpen: false,
     settingsOpen: false, // the ✦ panel's Settings show/hide, remembered
     fontPicker: true, // Fonts: "Pick from screen" (hover names the area under the pointer; click opens it)
     fontPickDock: true, // a picked area opens as a small Fonts card beside the text, not the full window
@@ -129,7 +130,7 @@
     chatWidthLimit: "full", // preserve the original auto-size behavior until a limit is chosen
     fontTargets: Object.freeze({ composer: true, quotes: true, projects: true, pills: true, headings: true, replies: true, mine: true, ...Object.fromEntries(INTERFACE_TARGETS.map(([key]) => [key, false])) }),
   });
-  const BOOL_KEYS = ["groupPreviews", "usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "needsYou", "settleStates", "resultGroups", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "fitSections", "snoozedHat", "settledDone", "showLastMessageTime", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "fitTitles", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "interfaceFontsOpen", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "detailsFloat", "detailsCenter", "chatAutoSize"];
+  const BOOL_KEYS = ["groupPreviews", "usageHeader", "usageComposer", "usageSidebar", "usageSidebarShort", "burnTells", "needsYou", "settleStates", "resultGroups", "handoverButton", "chainPill", "tighter", "inlineIcon", "projectFull", "workingHeader", "fitSections", "snoozedHat", "settledDone", "showLastMessageTime", "compactThreads", "pinnedLabel", "foldOlder", "olderOpen", "oneRowTitles", "timeGaps", "fitTitles", "narrowAutoHide", "printOnly", "showPartly", "showHidden", "settingsOpen", "fontPicker", "fontPickDock", "fontPickLabels", "fontShowOnScreen", "popMove", "detailsFloat", "detailsCenter", "chatAutoSize"];
   const RESULT_GROUPS = Object.freeze([
     Object.freeze({ id: "needs-input", label: "Needs input", short: "Needs input" }),
     Object.freeze({ id: "dont-settle", label: "Don't settle", short: "Don't settle" }),
@@ -531,11 +532,13 @@
   }
   function usageContainerMatches(classNames, headingText, hash) {
     if (!usagePageHash(hash)) return false;
+    if (String(headingText ?? "").trim() !== "Usage") return false;
     const names = new Set(String(classNames ?? "").split(/\s+/).filter(Boolean));
+    if (names.has("@container/usage-header")) return true;
     for (const need of ["mx-auto", "flex", "w-full", "flex-col", "gap-6", "px-5", "pt-6", "pb-12", "sm:px-6"]) {
       if (!names.has(need)) return false;
     }
-    return String(headingText ?? "").trim() === "Usage";
+    return true;
   }
 
   function readSettings(raw) {
@@ -1132,8 +1135,9 @@
     { id: "cursor", name: "Cursor", colour: "#8a8f98" },
     { id: "pi", name: "Pi", colour: "#c08a3e" },
     { id: "muse", name: "Muse", colour: "#c0679a" },
+    { id: "copilot", name: "Copilot", colour: "#6e7681" },
   ];
-  const DRIVER_LAB = { claudeAgent: "claude", codex: "codex", antigravity: "gemini", grok: "grok", opencode: "opencode", cursor: "cursor", pi: "pi", muse: "muse" };
+  const DRIVER_LAB = { claudeAgent: "claude", codex: "codex", antigravity: "gemini", grok: "grok", opencode: "opencode", cursor: "cursor", pi: "pi", muse: "muse", githubCopilot: "copilot" };
   // One provider's reading can hold another lab's windows: Antigravity's shared "Claude & GPT"
   // windows (3p-*) are their own lab, Claude AG, apart from its Gemini windows and the Claude plan.
   const SPLIT_LAB = { gemini: { agclaude: ["3p-5h", "3p-weekly"] } };
@@ -1181,7 +1185,6 @@
   // ---------- T3's cached server config -> numbers only ----------
 
   const T3_KINDS = new Set(["session", "weekly", "monthly", "other"]);
-  const str = (v, n) => (typeof v === "string" ? v.slice(0, n) : null);
   const isoMs = (v) => {
     if (typeof v !== "string" || v.length > 40) return null;
     const t = Date.parse(v);
@@ -1193,6 +1196,9 @@
     five_hour: "Session", seven_day: "Weekly", seven_day_fable: "Weekly · Fable", seven_day_opus: "Weekly · Opus", seven_day_sonnet: "Weekly · Sonnet",
     primary: null, secondary: null, subscription: null, // labelled by kind
     "gemini-5h": "5-hour", "gemini-weekly": "Weekly", "gemini-quota": "Quota", "3p-5h": "5-hour", "3p-weekly": "Weekly",
+    session: "Session", weekly: "Weekly",
+    totalPercentUsed: "Total", autoPercentUsed: "Auto", apiPercentUsed: "API",
+    premium_interactions: "Premium", chat: "Chat",
   };
   const KIND_LABEL = { session: "Session", weekly: "Weekly", monthly: "Monthly", other: "Window" };
   function projectLimits(u) {
@@ -2320,6 +2326,7 @@
       "data-t3x-inline-icon": st.inlineIcon ? "" : null,
       "data-t3x-project-full": st.projectFull ? "" : null,
       "data-t3x-working": st.workingHeader ? "" : null,
+      "data-t3x-settle-states": st.settleStates ? "" : null,
       "data-t3x-result-groups": st.resultGroups ? "" : null,
       "data-t3x-fit": st.fitSections ? "" : null,
       "data-t3x-snoozed-hat": st.snoozedHat ? "" : null,
@@ -3081,7 +3088,7 @@
 
   // ---------- <html> switches for the CSS-only parts ----------
 
-  const ROOT_ATTRS = ["data-t3x-title-fit", "data-t3x-selecting", "data-t3x-tight", "data-t3x-compact", "data-t3x-pinned-label", "data-t3x-fold", "data-t3x-older-open", "data-t3x-onerow", "data-t3x-title-lines", "data-t3x-gaps", "data-t3x-inline-icon", "data-t3x-project-full", "data-t3x-working", "data-t3x-result-groups", "data-t3x-fit", "data-t3x-snoozed-hat", "data-t3x-settled-done", "data-t3x-last-msg", "data-t3x-keep-sidebar", "data-t3x-marker", "data-t3x-fh", "data-t3x-fb", "data-t3x-fm", ...TARGETS.map((t) => `data-t3x-ft-${t}`)];
+  const ROOT_ATTRS = ["data-t3x-title-fit", "data-t3x-selecting", "data-t3x-tight", "data-t3x-pop-move", "data-t3x-compact", "data-t3x-pinned-label", "data-t3x-fold", "data-t3x-older-open", "data-t3x-onerow", "data-t3x-title-lines", "data-t3x-gaps", "data-t3x-inline-icon", "data-t3x-project-full", "data-t3x-working", "data-t3x-settle-states", "data-t3x-result-groups", "data-t3x-fit", "data-t3x-snoozed-hat", "data-t3x-settled-done", "data-t3x-last-msg", "data-t3x-keep-sidebar", "data-t3x-marker", "data-t3x-fh", "data-t3x-fb", "data-t3x-fm", ...TARGETS.map((t) => `data-t3x-ft-${t}`)];
   // T3 owns wrapping for the rest of the window's lifetime once a customizable row appears.
   let nativeTitles = false;
   function applyRootAttrs() {
@@ -3244,22 +3251,77 @@
   const requests = new Set(); // AbortControllers of in-flight fetches
   let rafId = 0;
 
+  const etags = new Map(); // endpoint key -> last server ETag
+  const NOT_MODIFIED = Symbol("304");
+  function fetchJsonConditional(key, url, { signal, keepalive = false, sendTag = true } = {}) {
+    const tag = sendTag ? etags.get(key) : null;
+    const opts = { cache: "no-store", signal };
+    if (keepalive) opts.keepalive = true;
+    if (tag) opts.headers = { "If-None-Match": tag };
+    return fetch(url, opts).then(async (r) => {
+      const nextTag = r.headers?.get?.("etag") || null;
+      if (r.status === 304) {
+        return { data: NOT_MODIFIED, commit: () => { if (nextTag) etags.set(key, nextTag); } };
+      }
+      if (!r.ok) throw new Error(`${key} ${r.status}`);
+      const data = await r.json();
+      return { data, commit: () => { if (nextTag) etags.set(key, nextTag); else etags.delete(key); } };
+    });
+  }
+
   let inflight = null; // { token, p }
+  let lastFreshStateAt = 0;
+  let lastStateThread = null;
+  function shouldFreshState(now = Date.now(), st = lastState) {
+    if (!st || now - lastFreshStateAt < 30_000) return false;
+    const tools = st.tools;
+    const check = (enabled, fetchedAt) => enabled && (!fetchedAt || now - fetchedAt > 180_000);
+    if (!tools) return check(true, st.usage?.fetchedAt);
+    return check(Boolean(tools.labUsage), st.usage?.fetchedAt)
+      || check(Boolean(tools.antigravityUsage), st.usage?.antigravityFetchedAt)
+      || check(Boolean(tools.grokUsage), st.usage?.grokFetchedAt);
+  }
+  function fetchStateMaybeFresh() {
+    if (!lastState) {
+      return fetchState({ fresh: false }).then(() => {
+        if (!disposed && shouldFreshState(Date.now(), lastState)) return fetchState({ fresh: true });
+      });
+    }
+    const now = Date.now();
+    const fresh = shouldFreshState(now, lastState);
+    return fetchState({ fresh });
+  }
   async function fetchState({ fresh = false } = {}) {
     if (disposed) return;
     if (inflight && !fresh && inflight.token === routeToken) return inflight.p;
+    if (fresh) lastFreshStateAt = Date.now();
     const token = routeToken; // changes on navigation and on teardown
     const thread = route.kind === "thread" ? route.threadId : "";
     const ctrl = new AbortController();
     requests.add(ctrl);
     const kill = setTimeout(() => ctrl.abort(), fresh ? 20e3 : 10e3);
     const current = () => !disposed && token === routeToken;
-    const p = fetch(api(`state?thread=${encodeURIComponent(thread)}${fresh ? "&fresh=1" : ""}`), { cache: "no-store", signal: ctrl.signal })
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`state ${r.status}`))))
-      .then((st) => {
+    const p = fetchJsonConditional("state", api(`state?thread=${encodeURIComponent(thread)}${fresh ? "&fresh=1" : ""}`), {
+      signal: ctrl.signal,
+      sendTag: !fresh && Boolean(lastState && lastStateThread === thread),
+    })
+      .then(({ data: st, commit }) => {
         if (!current()) return; // a response for the previous thread, or for a torn-down copy
+        if (st === NOT_MODIFIED) {
+          commit();
+          if (lastState) {
+            const hadFail = Boolean(lastState.transportFailedAt);
+            lastState = { ...lastState, receivedAt: Date.now(), transportFailedAt: undefined };
+            if (hadFail) render();
+            readT3Cache();
+          }
+          return;
+        }
         const firstLocalView = st.localEnvironmentId && st.localEnvironmentId !== lastState?.localEnvironmentId;
+        lastStateThread = thread;
         lastState = { ...st, receivedAt: Date.now() };
+        commit();
+        if (st.version && typeof maybeReportVersion === "function") maybeReportVersion(st.version);
         if (firstLocalView) fetchSettle(true);
         render();
         readT3Cache();
@@ -3275,7 +3337,7 @@
         requests.delete(ctrl);
         if (inflight?.p === p) inflight = null;
       });
-    if (!fresh) inflight = { token, p };
+    if (!inflight || !fresh) inflight = { token, p };
     return p;
   }
 
@@ -3284,6 +3346,14 @@
     const hash = String(location.hash ?? "");
     const wanted = new Set();
     if (usagePageHash(hash)) {
+      for (const hdr of D.querySelectorAll('header[class*="@container/usage-header"]')) {
+        const heading = hdr.querySelector("h1");
+        if (usageContainerMatches(hdr.className, heading ? heading.textContent : "", hash)) {
+          const container = hdr.parentElement && hdr.parentElement !== D.body && hdr.parentElement !== D.documentElement ? hdr.parentElement : hdr;
+          container.setAttribute("data-t3x-usage-page", "1");
+          wanted.add(container);
+        }
+      }
       for (const el of D.querySelectorAll("div.mx-auto.flex.w-full.flex-col")) {
         const heading = el.querySelector("h1");
         if (usageContainerMatches(el.className, heading ? heading.textContent : "", hash)) {
@@ -3749,6 +3819,8 @@
   let pop = null;
   function closePopover(restoreFocus = false) {
     rowCardHide();
+    fsHideObserver?.disconnect();
+    fsHideObserver = null;
     if (!pop) return;
     const { el, trigger, onClose } = pop;
     closeFontPreviews();
@@ -4442,9 +4514,20 @@
     return "";
   }
   function readShelfRowTimes(li) {
-    if (!groupTimes || !groupEnv) return null;
-    const id = extractRowThreadId(li, groupEnv);
-    return id ? groupTimes.get(id) ?? null : null;
+    const env = groupEnv || threadTimesData?.env || lastState?.localEnvironmentId || null;
+    if (!env) return null;
+    const id = extractRowThreadId(li, env);
+    if (!id) return null;
+    if (groupTimes && groupTimes.has(id)) return groupTimes.get(id);
+    const rec = threadTimesData?.threads && Object.prototype.hasOwnProperty.call(threadTimesData.threads, id) ? threadTimesData.threads[id] : null;
+    if (rec && (Number.isFinite(rec.ageAt) || Number.isFinite(rec.snoozedUntil))) {
+      return {
+        ageAt: Number.isFinite(rec.ageAt) ? rec.ageAt : null,
+        settledAt: Number.isFinite(rec.settledAt) ? rec.settledAt : null,
+        snoozedUntil: Number.isFinite(rec.snoozedUntil) ? rec.snoozedUntil : null,
+      };
+    }
+    return null;
   }
   function shelfHeaderAnchor(list, headerLi, shelf) {
     const ph = list.querySelector(`:scope > li[data-testid="sidebar-${shelf}-placeholder"]`);
@@ -5844,6 +5927,12 @@
       if (fitTogglePressed || shelfTogglePressed || sidebarPointerPressed) fitSyncDeferred = true;
       return;
     }
+    if (fitSyncRaf && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(fitSyncRaf);
+      fitSyncRaf = 0;
+      if (fitSyncUser && !opts?.user) opts = { ...opts, user: true };
+      fitSyncUser = false;
+    }
     fitSyncDeferred = false;
     const manualLimits = FIT_PRIMARY.some((id) => settings[SECTION_LIMITS[id].key].unit !== "auto");
     if (!settings.fitSections && !manualLimits) {
@@ -6299,7 +6388,20 @@
   }
 
   // ---------- shared /grouping timestamps (gaps by time + shelf time limits) ----------
-  let gapTimes = null, groupTimes = null, groupInflight = null, groupTriedAt = 0, groupForceAt = 0, groupEnv = null, groupAsOf = 0, groupOk = false;
+  const GROUPING_STALE_HOLD_MS = 180e3; // preserve last good snapshot across a single transient failure
+  let gapTimes = null, groupTimes = null, groupInflight = null, groupTriedAt = 0, groupForceAt = 0, groupEnv = null, groupAsOf = 0, groupOk = false, groupConsecutiveFails = 0;
+  function handleGroupingFailure() {
+    groupConsecutiveFails++;
+    const canHold = groupConsecutiveFails <= 1 && groupOk && groupAsOf > 0 && (Date.now() - groupAsOf) <= GROUPING_STALE_HOLD_MS;
+    if (!canHold) {
+      gapTimes = null;
+      groupTimes = null;
+      groupOk = false;
+      groupAsOf = 0;
+    }
+    decorateGaps();
+    syncShelfLimits();
+  }
   function fetchGroupingTimes(force = false) {
     if (disposed || groupInflight) return;
     const now = Date.now();
@@ -6313,13 +6415,30 @@
     const ctrl = new AbortController();
     requests.add(ctrl);
     const kill = setTimeout(() => ctrl.abort(), 15e3);
-    const req = fetch(api("grouping"), { cache: "no-store", signal: ctrl.signal })
-      .then((r) => (r.ok ? r.json() : null))
-      .then(guarded("gaps", (j) => {
+    const req = fetchJsonConditional("grouping", api("grouping"), {
+      signal: ctrl.signal,
+      sendTag: !force && Boolean(groupOk && (gapTimes || groupTimes)),
+    })
+      .then(guarded("gaps", ({ data: j, commit }) => {
         if (disposed) return;
+        if (groupInflight === req) groupInflight = null;
+        if (j === NOT_MODIFIED) {
+          commit();
+          groupConsecutiveFails = 0;
+          if (groupOk) groupAsOf = Date.now();
+          return;
+        }
+        const env = typeof j?.localEnvironmentId === "string" && j.localEnvironmentId ? j.localEnvironmentId : null;
+        if (j?.ok !== true || !env) {
+          etags.delete("grouping");
+          handleGroupingFailure();
+          return;
+        }
+        commit();
+        groupConsecutiveFails = 0;
         const gm = new Map();
         const tm = new Map();
-        for (const t of Array.isArray(j?.threads) ? j.threads : []) {
+        for (const t of Array.isArray(j.threads) ? j.threads : []) {
           if (typeof t?.id !== "string") continue;
           if (Number.isFinite(t.ageAt)) gm.set(t.id, t.ageAt);
           if (Number.isFinite(t.ageAt) || Number.isFinite(t.settledAt) || Number.isFinite(t.snoozedUntil)) {
@@ -6332,21 +6451,14 @@
         }
         gapTimes = gm.size ? gm : null;
         groupTimes = tm.size ? tm : null;
-        groupEnv = typeof j?.localEnvironmentId === "string" && j.localEnvironmentId ? j.localEnvironmentId : null;
-        groupOk = j?.ok === true && Boolean(groupEnv);
-        groupAsOf = Number.isFinite(j?.asOf) ? j.asOf : 0;
-        if (groupInflight === req) groupInflight = null;
+        groupEnv = env;
+        groupOk = true;
+        groupAsOf = Number.isFinite(j.asOf) ? j.asOf : Date.now();
         decorateGaps();
         syncShelfLimits();
       }), () => {
         if (groupInflight === req) groupInflight = null;
-        if (!disposed) {
-          gapTimes = null;
-          groupTimes = null;
-          groupOk = false;
-          groupAsOf = 0;
-          syncShelfLimits();
-        }
+        if (!disposed) handleGroupingFailure();
       })
       .finally(() => {
         clearTimeout(kill);
@@ -6362,10 +6474,14 @@
   // T3 keys a row "<environment id>:<thread id>"; the service reads this Mac's database only, so
   // a row matches only with this Mac's environment and the complete thread id.
   function rowTime(li) {
-    if (!gapTimes || !groupEnv) return null;
+    const env = groupEnv || threadTimesData?.env || null;
+    if (!env) return null;
     const key = li.getAttribute("data-thread-item") || "";
-    if (!key.startsWith(`${groupEnv}:`)) return null;
-    return gapTimes.get(key.slice(groupEnv.length + 1)) ?? null;
+    if (!key.startsWith(`${env}:`)) return null;
+    const id = key.slice(env.length + 1);
+    if (gapTimes && gapTimes.has(id)) return gapTimes.get(id);
+    const rec = threadTimesData?.threads && Object.prototype.hasOwnProperty.call(threadTimesData.threads, id) ? threadTimesData.threads[id] : null;
+    return rec && Number.isFinite(rec.ageAt) ? rec.ageAt : null;
   }
   function decorateGaps() {
     const on = settings.timeGaps;
@@ -6426,7 +6542,7 @@
     try {
       const width = box.getBoundingClientRect().width;
       let fit = 0;
-      for (const title of box.querySelectorAll(TITLE_SEL + ", .t3x-g-title")) {
+      for (const title of box.querySelectorAll(TITLE_SEL)) {
         if (title.firstChild?.nodeType !== 3 || !usable(title)) continue;
         text.selectNodeContents(title.firstChild);
         const needed = text.getBoundingClientRect().width;
@@ -6517,7 +6633,13 @@
           if (!disposed && !paused) decorateTitles();
         }));
       }));
-      cleanups.push(() => titleRO.disconnect());
+      cleanups.push(() => {
+        titleRO.disconnect();
+        if (titleRaf && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(titleRaf);
+          titleRaf = 0;
+        }
+      });
     }
     if (titleBox) titleRO.unobserve(titleBox);
     titleBox = box;
@@ -6537,6 +6659,10 @@
       D.documentElement.removeAttribute("data-t3x-onerow");
       D.documentElement.removeAttribute("data-t3x-title-lines");
       titleRO?.disconnect();
+      if (titleRaf && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(titleRaf);
+        titleRaf = 0;
+      }
       for (const copy of D.querySelectorAll('[data-t3x="sfx"]')) copy.remove();
       if (pop?.kind === "panel") fillPopover();
       return;
@@ -6611,11 +6737,17 @@
     const ctrl = new AbortController();
     requests.add(ctrl);
     const kill = setTimeout(() => ctrl.abort(), 10e3);
-    burnInflight = fetch(api("burn"), { cache: "no-store", signal: ctrl.signal })
-      .then((r) => (r.ok ? r.json() : null))
-      .then(guarded("burn", (j) => {
+    burnInflight = fetchJsonConditional("burn", api("burn"), { signal: ctrl.signal, sendTag: Boolean(burnData) })
+      .then(guarded("burn", ({ data: j, commit }) => {
         if (disposed) return;
+        if (j === NOT_MODIFIED) {
+          commit();
+          if (burnData) burnData.at = Date.now();
+          return;
+        }
         burnData = j && typeof j === "object" && j.threads && typeof j.threads === "object" ? { at: Date.now(), threads: j.threads, ok: j.ok !== false } : null;
+        if (burnData) commit();
+        else etags.delete("burn");
         render();
       }), () => {
         if (!disposed) burnData = null; // unreachable: show nothing rather than old heat
@@ -6650,7 +6782,7 @@
   function layoutBurn(li, node, kind) {
     const L = li.getBoundingClientRect();
     if (!L.width) return;
-    const slot = kind === "card" ? li.querySelector('[class*="group/sidebar-status-slot"]') : kind === "slim" ? li.querySelector(':is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-outline"], [data-testid="sidebar-row-folder"]) span.relative[class*="ml-auto"]') : null;
+    const slot = kind === "card" ? li.querySelector('[class*="group/sidebar-status-slot"]') : kind === "slim" ? li.querySelector(':is([data-testid="sidebar-row-slim"], [data-testid="sidebar-row-outline"], [data-testid="sidebar-row-folder"]) :is(span.relative[class*="ml-auto"], span.relative[class*="-ml-2.5"])') : null;
     const icon = kind === "card" ? li.querySelector('[data-testid="sidebar-row-card"] div.relative > div:nth-child(3) > span.ml-auto, [data-testid="sidebar-row-card"] div.relative > div:nth-child(2):last-child > span.min-w-0.flex-1.text-start ~ span[aria-hidden].inline-flex') : null;
     const S = slot?.getBoundingClientRect();
     const I = icon?.getBoundingClientRect();
@@ -6675,7 +6807,7 @@
   function decorateBurn() {
     const keep = new Set();
     if (settings.burnTells && burnData && lastState?.localEnvironmentId) {
-      const lis = [...D.querySelectorAll("li[data-thread-item]")].slice(0, 600);
+      const lis = getThreadItems(600);
       for (const { li, threadId, kind } of burnTargets(lis, burnData.threads, lastState.localEnvironmentId, route)) {
         const v = burnView(burnData.threads[threadId]);
         if (!v) continue;
@@ -6719,37 +6851,55 @@
   let pendingNeedsScroll = null; // { env, threadId, replyId, liEl, at, seenRoute }
   let forwardingNeedsClick = false;
   let pendingHeaderReveal = null; // { btn, shelf, targetIds: Set, at, loadsLeft, lastLoadAt }
-  const needsBaseCache = new WeakMap(); // li -> { key, base, pb, card }
+  let needsStartupRetried = false;
   const needsCounts = { rows: 0, hdrs: 0, err: "none", budget: 0 };
   const NEEDS_ERR_TOKENS = new Set(["none", "timeout", "read", "schema", "exit", "worker", "fetch", "err"]);
   const NEEDS_STALE_HOLD_MS = 60e3; // keep last good snapshot through a single transient busy-DB poll, then clear
+
+  function scheduleNeedsStartupRetry() {
+    if (disposed || !settings.needsYou || needsData || needsStartupRetried) return;
+    needsStartupRetried = true;
+    later(2000, () => {
+      if (!disposed && settings.needsYou && !needsData) fetchNeeds();
+    });
+  }
 
   function fetchNeeds() {
     if (disposed || !settings.needsYou || needsInflight) return needsInflight;
     const ctrl = new AbortController();
     requests.add(ctrl);
     const kill = setTimeout(() => ctrl.abort(), 10e3);
-    needsInflight = fetch(api("needs"), { cache: "no-store", signal: ctrl.signal })
-      .then((r) => (r.ok ? r.json() : null))
-      .then(guarded("needs", (j) => {
+    needsInflight = fetchJsonConditional("needs", api("needs"), { signal: ctrl.signal, sendTag: Boolean(needsData?.ok) })
+      .then(guarded("needs", ({ data: j, commit }) => {
         if (disposed) return;
+        if (j === NOT_MODIFIED) {
+          commit();
+          if (needsData) needsData.at = Date.now();
+          needsCounts.err = "none";
+          return;
+        }
         const now = Date.now();
         if (j && typeof j === "object" && j.ok !== false && j.threads && typeof j.threads === "object") {
           needsData = { at: Number.isFinite(j.asOf) ? j.asOf : now, threads: j.threads, ok: true };
+          commit();
+          needsStartupRetried = true;
           needsCounts.err = "none";
           needsCounts.budget = Number(j.stats?.budgetSkipped) || 0;
         } else {
+          etags.delete("needs");
           const code = typeof j?.error === "string" && NEEDS_ERR_TOKENS.has(j.error) ? j.error : "err";
           needsCounts.err = code;
           const asOf = Number.isFinite(j?.asOf) ? j.asOf : (needsData?.at ?? 0);
           const freshEnough = Boolean(j && j.threads && typeof j.threads === "object" && asOf > 0 && now - asOf <= NEEDS_STALE_HOLD_MS);
           needsData = freshEnough ? { at: asOf, threads: j.threads, ok: false } : null;
+          if (!needsData && (!j?.error || code === "timeout")) scheduleNeedsStartupRetry();
         }
         render();
       }), () => {
         if (!disposed) {
           needsCounts.err = "fetch";
           if (!needsData || Date.now() - needsData.at > NEEDS_STALE_HOLD_MS) needsData = null;
+          if (!needsData) scheduleNeedsStartupRetry();
           render();
         }
       })
@@ -6817,7 +6967,6 @@
   }
 
   const NEEDS_ROW_SEL = '[data-sidebar-row], [data-testid^="sidebar-row-"], [data-testid^="thread-row-"]';
-  const NEEDS_TITLE_SEL = 'span.min-w-0.flex-1.text-start, span[aria-hidden].min-w-0.flex-1, span.text-start';
 
   function folderHiddenFromFiber(node) {
     let f = reactFiber(node);
@@ -7188,7 +7337,7 @@
     const L = li.getBoundingClientRect();
     if (L.width <= 0 || L.height <= 0) return null;
     const R = row.getBoundingClientRect();
-    const slot = row.querySelector('[class*="group/sidebar-status-slot"], span.relative.ml-auto');
+    const slot = row.querySelector('[class*="group/sidebar-status-slot"], span.relative.ml-auto, span.relative[class*="-ml-2.5"]');
     if (slot) {
       const sr = slot.getBoundingClientRect();
       if (sr.width > 0 && sr.height > 0) {
@@ -7236,10 +7385,6 @@
     const row = li.querySelector(NEEDS_ROW_SEL);
     removeDescribedBy(row);
     li.removeAttribute("data-t3x-needs");
-    li.removeAttribute("data-t3x-needs-card");
-    li.style.removeProperty("--t3x-needs-base");
-    li.style.removeProperty("--t3x-needs-pb");
-    li.style.removeProperty("--t3x-needs-x");
     li.style.removeProperty("--t3x-needs-r");
     li.style.removeProperty("--t3x-needs-hover-r");
     li.style.removeProperty("--t3x-needs-top");
@@ -7265,7 +7410,7 @@
   }
 
   function tryScrollToNeedsRow() {
-    if (!pendingNeedsScroll) return;
+    if (disposed || !pendingNeedsScroll) return;
     const onTarget = route?.kind === "thread"
       && route.threadId === pendingNeedsScroll.threadId
       && (!pendingNeedsScroll.env || normId(route.environmentId) === normId(pendingNeedsScroll.env));
@@ -7343,7 +7488,7 @@
             if (!isOpenNow()) {
               pendingNeedsScroll.foldRetries = (pendingNeedsScroll.foldRetries || 0) + 1;
               if (pendingNeedsScroll.foldRetries <= 25) {
-                setTimeout(tryScrollToNeedsRow, 40);
+                later(40, tryScrollToNeedsRow);
                 return PENDING_FOLD;
               }
               return preHit ? sum : null;
@@ -7568,18 +7713,51 @@
     requests.add(ctrl);
     const kill = setTimeout(() => ctrl.abort(), 10e3);
     const qs = fresh ? "?fresh=1" : "";
-    threadTimesInflight = fetch(api(`thread-times${qs}`), { cache: "no-store", signal: ctrl.signal })
-      .then((r) => (r.ok ? r.json() : null))
-      .then(guarded("thread-times", (j) => {
+    threadTimesInflight = fetchJsonConditional("thread-times", api(`thread-times${qs}`), {
+      signal: ctrl.signal,
+      sendTag: !fresh && Boolean(threadTimesData?.ok),
+    })
+      .then(guarded("thread-times", ({ data: j, commit }) => {
         if (disposed) return;
+        if (j === NOT_MODIFIED) {
+          commit();
+          const ts = Date.now();
+          if (threadTimesData) threadTimesData.at = ts;
+          if (groupOk && threadTimesData?.hasGrouping) groupAsOf = ts;
+          return;
+        }
         const ts = Date.now();
         if (j && typeof j === "object" && j.ok !== false && j.threads && typeof j.threads === "object") {
-          threadTimesData = {
-            at: Number.isFinite(j.asOf) ? j.asOf : ts,
-            env: typeof j.localEnvironmentId === "string" && j.localEnvironmentId ? j.localEnvironmentId : null,
-            threads: j.threads,
-            ok: true,
-          };
+          commit();
+          const asOf = Number.isFinite(j.asOf) ? j.asOf : ts;
+          const env = typeof j.localEnvironmentId === "string" && j.localEnvironmentId ? j.localEnvironmentId : null;
+          let hasGrouping = false;
+          const gm = new Map();
+          const tm = new Map();
+          for (const [id, rec] of Object.entries(j.threads)) {
+            if (!rec || typeof rec !== "object") continue;
+            if (Object.prototype.hasOwnProperty.call(rec, "ageAt") || Object.prototype.hasOwnProperty.call(rec, "snoozedUntil")) {
+              hasGrouping = true;
+            }
+            if (Number.isFinite(rec.ageAt)) gm.set(id, rec.ageAt);
+            if (Number.isFinite(rec.ageAt) || Number.isFinite(rec.settledAt) || Number.isFinite(rec.snoozedUntil)) {
+              tm.set(id, {
+                ageAt: Number.isFinite(rec.ageAt) ? rec.ageAt : null,
+                settledAt: Number.isFinite(rec.settledAt) ? rec.settledAt : null,
+                snoozedUntil: Number.isFinite(rec.snoozedUntil) ? rec.snoozedUntil : null,
+              });
+            }
+          }
+          threadTimesData = { at: asOf, env, threads: j.threads, ok: true, hasGrouping };
+          if (hasGrouping && env) {
+            gapTimes = gm.size ? gm : null;
+            groupTimes = tm.size ? tm : null;
+            groupEnv = env;
+            groupOk = true;
+            groupAsOf = asOf;
+            groupConsecutiveFails = 0;
+            groupTriedAt = ts;
+          }
         } else {
           const asOf = Number.isFinite(j?.asOf) ? j.asOf : (threadTimesData?.at ?? 0);
           const freshEnough = Boolean(j && j.threads && typeof j.threads === "object" && asOf > 0 && ts - asOf <= THREAD_TIMES_STALE_HOLD_MS);
@@ -7588,6 +7766,7 @@
             env: typeof j.localEnvironmentId === "string" && j.localEnvironmentId ? j.localEnvironmentId : (threadTimesData?.env ?? null),
             threads: j.threads,
             ok: false,
+            hasGrouping: Boolean(threadTimesData?.hasGrouping),
           } : null;
         }
         render();
@@ -7688,14 +7867,14 @@
 
     if (threads) {
       const nowMs = Date.now();
-      const lis = [...D.querySelectorAll("li[data-thread-item]")].slice(0, 800);
+      const lis = getThreadItems(800);
       const targets = [];
       let sawMissing = false;
 
       for (const li of lis) {
         const row = li.querySelector(NEEDS_ROW_SEL);
         if (!row) continue;
-        const slot = row.querySelector('[class*="group/sidebar-status-slot"], span.relative[class*="ml-auto"]');
+        const slot = row.querySelector('[class*="group/sidebar-status-slot"], span.relative[class*="ml-auto"], span.relative[class*="-ml-2.5"]');
         if (!slot) continue;
         const item = parseThreadItem(li.getAttribute("data-thread-item"));
         let tid = null;
@@ -7811,7 +7990,7 @@
     const localEnv = lastState?.localEnvironmentId || null;
 
     if (threads) {
-      const lis = [...D.querySelectorAll("li[data-thread-item]")].slice(0, 800);
+      const lis = getThreadItems(800);
       const targets = needsTargets(lis, threads, localEnv, route);
 
       // Phase 1 (writes only): apply zero-extra-row D1 marks, compact red count badge, and accessible descriptions
@@ -7823,7 +8002,6 @@
         if (!row) continue;
 
         if (li.getAttribute("data-t3x-needs") !== String(info.n)) li.setAttribute("data-t3x-needs", String(info.n));
-        li.removeAttribute("data-t3x-needs-card");
 
         let entry = needsNodes.get(li);
         if (!entry) {
@@ -7908,7 +8086,7 @@
     } else {
       const domThreadIds = new Set();
       const visibleDomIds = new Set();
-      for (const li of D.querySelectorAll("li[data-thread-item]")) {
+      for (const li of getThreadItems()) {
         const item = parseThreadItem(li.getAttribute("data-thread-item"));
         if (!item || normId(item.env) !== normId(localEnv)) continue;
         domThreadIds.add(item.threadId);
@@ -8054,7 +8232,6 @@
   let lastViewReport = 0;
   let viewClosed = false;
   let settleSeq = 0;
-  const settleBaseCache = new WeakMap(); // li -> { key, base, pb, card }
   // A failed refresh has no authority to move rows or authorize a click.
   // Keep the last complete map for display until a successful replacement.
   function markReadingStale() {
@@ -8087,15 +8264,24 @@
     const ctrl = new AbortController();
     requests.add(ctrl);
     const kill = setTimeout(() => ctrl.abort(), 10e3);
-    settleInflight = fetch(api(`settle?${q}`), { cache: "no-store", signal: ctrl.signal })
-      .then((r) => (r.ok ? r.json() : null))
-      .then(guarded("settle", (j) => {
+    const etagKey = "settle";
+    settleInflight = fetchJsonConditional(etagKey, api(`settle?${q}`), {
+      signal: ctrl.signal,
+      sendTag: !fresh && Boolean(settleData?.ok),
+    })
+      .then(guarded("settle", ({ data: j, commit }) => {
         if (disposed || revision !== readingRevision) return;
+        if (j === NOT_MODIFIED) {
+          commit();
+          return settleData;
+        }
         if (j?.ok === true && j.threads && typeof j.threads === "object" && !Array.isArray(j.threads)) {
           const at = Number.isFinite(j.asOf) ? j.asOf : Date.now();
           if (at < (settleData?.at ?? 0)) return;
           settleData = { at, threads: j.threads, ok: true };
+          commit();
         } else {
+          etags.delete("settle");
           markReadingStale();
         }
         render();
@@ -8580,7 +8766,7 @@
   }
 
   function hasNativeWorkingIcon(row) {
-    const slot = row?.querySelector?.('[class*="group/sidebar-status-slot"], span.relative.ml-auto');
+    const slot = row?.querySelector?.('[class*="group/sidebar-status-slot"], span.relative.ml-auto, span.relative[class*="-ml-2.5"]');
     if (!slot) return false;
     const rest = slot.firstElementChild;
     if (!rest) return false;
@@ -8591,11 +8777,7 @@
   function clearSettleRow(li, entry) {
     if (entry?.lane) entry.lane.remove();
     li.removeAttribute("data-t3x-settle");
-    li.removeAttribute("data-t3x-settle-card");
     li.removeAttribute("data-t3x-settle-rail-only");
-    li.style.removeProperty("--t3x-settle-base");
-    li.style.removeProperty("--t3x-settle-pb");
-    li.style.removeProperty("--t3x-settle-x");
     li.style.removeProperty("--t3x-settle-r");
     li.style.removeProperty("--t3x-settle-hover-r");
     li.style.removeProperty("--t3x-settle-top");
@@ -8610,7 +8792,7 @@
     const localEnv = lastState?.localEnvironmentId || null;
 
     if (threads) {
-      const lis = [...D.querySelectorAll("li[data-thread-item]")].slice(0, 600);
+      const lis = getThreadItems(600);
       const targets = [];
       for (const li of lis) {
         if (li.hasAttribute("data-t3x-needs")) continue; // Needs you owns the right-side indicator
@@ -8640,7 +8822,6 @@
         const railOnly = info.state === "working" && hasNativeWorkingIcon(row);
         if (li.getAttribute("data-t3x-settle") !== info.state) li.setAttribute("data-t3x-settle", info.state);
         li.toggleAttribute("data-t3x-settle-rail-only", railOnly);
-        li.removeAttribute("data-t3x-settle-card");
         if (railOnly) {
           const prev = settleNodes.get(li);
           if (prev?.lane) {
@@ -8825,6 +9006,11 @@
 
   const ORDER = ["panel", "bars", "header", "composer", "older"];
   const insertCounts = {};
+  let cachedThreadItems = null;
+  function getThreadItems(limit = Infinity) {
+    const all = cachedThreadItems ?? [...D.querySelectorAll("li[data-thread-item]")];
+    return limit < all.length ? all.slice(0, limit) : all;
+  }
   function ensure(opts) {
     if (paused || disposed) return;
     const now = Date.now();
@@ -8860,7 +9046,7 @@
       }
     }
     try {
-      syncShelfLimits(opts);
+      syncShelfLimits(opts ? { ...opts, fromFit: true } : { fromFit: true });
     } catch (e) {
       noteError("shelves", e);
     }
@@ -8870,25 +9056,30 @@
     } catch (e) {
       noteError("resultGroups", e);
     }
+    cachedThreadItems = [...D.querySelectorAll("li[data-thread-item]")];
     try {
-      decorateLastMsg();
-    } catch (e) {
-      noteError("lastMsg", e);
-    }
-    try {
-      decorateNeeds();
-    } catch (e) {
-      noteError("needs", e);
-    }
-    try {
-      decorateSettle();
-    } catch (e) {
-      noteError("settle", e);
-    }
-    try {
-      decorateBurn();
-    } catch (e) {
-      noteError("burn", e);
+      try {
+        decorateLastMsg();
+      } catch (e) {
+        noteError("lastMsg", e);
+      }
+      try {
+        decorateNeeds();
+      } catch (e) {
+        noteError("needs", e);
+      }
+      try {
+        decorateSettle();
+      } catch (e) {
+        noteError("settle", e);
+      }
+      try {
+        decorateBurn();
+      } catch (e) {
+        noteError("burn", e);
+      }
+    } finally {
+      cachedThreadItems = null;
     }
     try {
       decorateTitles();
@@ -9123,7 +9314,7 @@
   const nameFaceWaiters = new Set();
   let nameFaceTimer = 0;
   function nameFaceSettled(name) {
-    if (!nameFaceWaiters.delete(name) || nameFaceTimer) return;
+    if (disposed || !nameFaceWaiters.delete(name) || nameFaceTimer) return;
     nameFaceTimer = setTimeout(guarded("font-face-ready", () => {
       nameFaceTimer = 0;
       if (disposed) return;
@@ -9140,6 +9331,8 @@
   function closeFontPreviews() {
     nameGeneration++;
     nameQueue.length = 0;
+    if (nameFaceTimer) { clearTimeout(nameFaceTimer); nameFaceTimer = 0; }
+    nameFaceWaiters.clear();
     for (const entry of nameFaces.values()) if (entry.face) D.fonts.delete(entry.face);
     nameFaces.clear();
   }
@@ -9866,7 +10059,7 @@
     if (!pillGuardOn) {
       pillGuardOn = true;
       for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
-        D.addEventListener(type, (e) => {
+        listen(D, type, (e) => {
           const hit = e.target?.closest?.(".mk");
           const menu = hit?.closest?.("select");
           if (!hit || !menu) return;
@@ -10740,6 +10933,7 @@
     if (!s) return;
     inspector = null;
     for (const [type, fn] of s.listeners) W.removeEventListener(type, fn, true);
+    for (const ro of s.observers ?? []) ro.disconnect();
     cancelAnimationFrame(s.raf);
     clearTimeout(s.timer);
     s.layer.remove();
@@ -10749,7 +10943,7 @@
   }
   function beginInspector(onEnd) {
     endInspector();
-    const s = { layer: h("div", { [OWN]: "pick", class: "t3x-pick" }), listeners: [], raf: 0, timer: 0, onEnd };
+    const s = { layer: h("div", { [OWN]: "pick", class: "t3x-pick" }), listeners: [], observers: [], raf: 0, timer: 0, onEnd };
     s.on = (type, fn) => { const g = guarded(`pick-${type}`, fn); W.addEventListener(type, g, true); s.listeners.push([type, g]); };
     s.bar = (text, button) => {
       const bar = h("div", { class: "t3x-pick-bar", "data-pick-ui": "" }, grip("this bar"), h("span", { text }), h("button", { type: "button", class: "t3x-btn", onclick: () => endInspector() }, button));
@@ -10758,10 +10952,14 @@
       if (spot) queueMicrotask(() => { if (bar.isConnected) { bar.setAttribute("data-t3x-moved", ""); pinBar(bar, spot); } }); // once the caller has placed it
       // Its text changes ("Reading this screen's fonts…", then the hint): pinned by its spot's own edges, it grows
       // away from them, and a size change re-checks that it still fits.
-      new ResizeObserver(guarded("pick-bar-size", () => {
-        const sp = settings.popMove && settings.popSpots.pickbar;
-        if (sp && bar.isConnected && bar.hasAttribute("data-t3x-moved") && !bar.hasAttribute("data-t3x-dragging")) pinBar(bar, sp);
-      })).observe(bar);
+      if (typeof ResizeObserver === "function") {
+        const ro = new ResizeObserver(guarded("pick-bar-size", () => {
+          const sp = settings.popMove && settings.popSpots.pickbar;
+          if (sp && bar.isConnected && bar.hasAttribute("data-t3x-moved") && !bar.hasAttribute("data-t3x-dragging")) pinBar(bar, sp);
+        }));
+        ro.observe(bar);
+        s.observers.push(ro);
+      }
       return bar;
     };
     s.on("resize", () => { // a moved bar stays in reach when the window shrinks
@@ -10944,7 +11142,6 @@
     syncFontWorkspace();
     ui.title.focus({ preventScroll: true });
   }
-  const keepCardIn = (el) => { const b = el.getBoundingClientRect(); moveBox(el, b.left, b.top, null, 12); };
   /** The full Fonts window at its saved spot, if it has one (else centred, as ever). */
   function placeBigSaved(el) {
     const spot = settings.popMove && settings.popSpots.fonts;
@@ -11785,14 +11982,16 @@
     }
     for (const r of records) {
       if (r.type === "attributes") {
-        if (!isOwned(r.target)) return detailsSync();
+        if (isOwned(r.target)) continue;
+        if (r.target.matches?.(DETAILS_REL) || (det.aside && r.attributeName === "aria-expanded" && det.aside.contains(r.target))) return detailsSync();
         continue;
       }
       // Any change in the header row (a new neighbour, the padlock taken out) re-checks the padlock's place.
       if (det.active && r.target === det.lock?.parentElement) return detailsSync();
       if (det.active && r.removedNodes.length && [...r.removedNodes].includes(det.lock)) return detailsSync();
+      if (isOwned(r.target) || r.target.closest?.(".messages-timeline-scroll")) continue;
       for (const n of [...r.addedNodes, ...r.removedNodes]) {
-        if (n.nodeType !== 1 || isOwned(n)) continue;
+        if (n.nodeType !== 1 || isOwned(n) || n.matches?.(".messages-timeline-scroll")) continue;
         if (n.matches(DETAILS_REL) || n.querySelector(DETAILS_REL)) return detailsSync();
       }
     }
@@ -11889,10 +12088,39 @@
   };
   let scheduled = false;
   let lastRun = 0;
+  let transcriptSkipped = false;
+  let transcriptBackupTimer = 0;
+  const IN_TRANSCRIPT_SEL = ".messages-timeline-scroll, [data-timeline-row-kind]";
+  const CHROME_SEL = '[data-slot="sidebar-inner"], [data-slot="sidebar-content"], [data-slot="sidebar-footer"], [data-workspace-titlebar-controls], [data-chat-composer-actions], [data-testid="composer-editor"], [data-thread-details-panel], [data-thread-panel-toggle], [data-panel-layout-controls]';
+  const isPureTranscriptTarget = (n) => {
+    const el = n && (n.nodeType === 1 ? n : n.parentElement);
+    return Boolean(el && el.closest?.(IN_TRANSCRIPT_SEL) && !el.closest?.(CHROME_SEL));
+  };
+  const clearTranscriptBackup = () => {
+    transcriptSkipped = false;
+    if (transcriptBackupTimer) {
+      clearTimeout(transcriptBackupTimer);
+      timers.delete(transcriptBackupTimer);
+      transcriptBackupTimer = 0;
+    }
+  };
+  const scheduleTranscriptBackup = () => {
+    transcriptSkipped = true;
+    if (transcriptBackupTimer || disposed || paused || scheduled) return;
+    transcriptBackupTimer = later(5000, () => {
+      transcriptBackupTimer = 0;
+      if (!transcriptSkipped || disposed || paused || scheduled) return;
+      if (D.visibilityState !== "visible") return;
+      transcriptSkipped = false;
+      scheduled = true;
+      rafId = requestAnimationFrame(run);
+    });
+  };
   const run = guarded("observer", () => {
     rafId = 0;
     if (disposed) return;
     scheduled = false;
+    clearTranscriptBackup();
     lastRun = performance.now();
     checkRoute();
     ensure();
@@ -11900,6 +12128,7 @@
   const rowText = (n) => Boolean(n?.parentElement?.closest('[data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"]'));
   observer = new MutationObserver((records) => {
     if (scheduled || paused || disposed) return;
+    let sawTranscriptOnly = false;
     for (const r of records) {
       if (isOwned(r.target)) continue;
       if (r.type === "characterData" && !rowText(r.target)) continue; // of text edits, only the sidebar rows' count
@@ -11910,15 +12139,21 @@
         const panel = features.panel.node;
         if (!panel || panel.isConnected || !nodes.includes(panel)) continue;
       }
+      if (!pendingNeedsScroll && isPureTranscriptTarget(r.target)) {
+        sawTranscriptOnly = true;
+        continue;
+      }
+      clearTranscriptBackup();
       scheduled = true;
       later(Math.max(0, 250 - (performance.now() - lastRun)), () => {
         if (!disposed) rafId = requestAnimationFrame(run);
       });
       return;
     }
+    if (sawTranscriptOnly) scheduleTranscriptBackup();
   });
   observer.observe(D.body, { childList: true, subtree: true, characterData: true });
-  cleanups.push(() => observer.disconnect());
+  cleanups.push(() => { observer.disconnect(); clearTranscriptBackup(); });
 
   const shelfAttrObserver = new MutationObserver((records) => {
     if (paused || disposed) return;
@@ -11956,9 +12191,13 @@
   const routeTick = () => {
     // A member can change without changing the header's winning icon.
     if (!D.hidden && groupPreviews.size && !paused && !disposed) syncGroupPreviews();
-    if (checkRoute()) { render(); later(800, () => { fetchSettle(); fetchThreadTimes(); }); }
+    if (checkRoute()) { render(); later(800, () => { fetchSettle(); fetchThreadTimes(); }); return true; }
+    return false;
   };
-  every(1000, routeTick); // TanStack's pushState doesn't fire hashchange
+  every(1000, () => {
+    if (D.visibilityState !== "visible") return;
+    routeTick();
+  }); // TanStack's pushState doesn't fire hashchange
   listen(W, "hashchange", routeTick);
   every(POLL_MS, () => {
     if (D.visibilityState === "visible") fetchState(); // T3's cache is read right after each answer
@@ -11994,11 +12233,16 @@
     else later(750, () => fetchSettle(true));
   }, true);
   listen(W, "storage", e => { if (e.key === "t3code:composer-drafts:v1") fetchSettle(); });
-  listen(W, "focus", () => { enteredAt = Date.now(); fetchBurn(); fetchNeeds(); fetchSettle(); fetchThreadTimes(); fetchState(); });
-  every(30e3, () => render({ fromClockTick: true })); // ages, time-limit shelves, and "stale" marks move on even without new data
+  listen(W, "focus", () => { enteredAt = Date.now(); fetchBurn(); fetchNeeds(); fetchSettle(); fetchThreadTimes(); fetchStateMaybeFresh(); });
+  every(30e3, () => {
+    if (D.visibilityState !== "visible") return;
+    render({ fromClockTick: true });
+  }); // ages, time-limit shelves, and "stale" marks move on even without new data
   listen(D, "visibilitychange", () => {
     if (D.visibilityState === "visible") {
-      fetchState();
+      clearTranscriptBackup();
+      if (!routeTick()) render({ fromClockTick: true });
+      fetchStateMaybeFresh();
       fetchBurn();
       fetchNeeds();
       fetchSettle();
@@ -12015,9 +12259,15 @@
     const p = new URLSearchParams({ v: "r2", route: route.kind, local: String(isLocalThread()), chain: String(Boolean(lastState?.handover?.chain)) });
     for (const [k, v] of Object.entries(status)) p.set(`f.${k}`, v);
     const cards = [...D.querySelectorAll('[data-testid="sidebar-row-card"]')];
+    const visCards = cards.filter((c) => c.offsetHeight > 0);
     p.set("cards", String(cards.length));
-    p.set("cardsInline", String(cards.filter((c) => getComputedStyle(c.querySelector(":scope > div.relative") ?? c).display === "grid").length));
-    p.set("cardH", cards.slice(0, 6).map((c) => c.offsetHeight).join("|"));
+    p.set("cardsInline", String(visCards.filter((c) => getComputedStyle(c.querySelector(":scope > div.relative") ?? c).display === "grid").length));
+    p.set("cardH", visCards.slice(0, 6).map((c) => c.offsetHeight).join("|"));
+    p.set("cUsage", String(D.querySelectorAll('[data-t3x-usage-page="1"]').length));
+    p.set("cMermaid", String(D.querySelectorAll('[data-t3x-diagram="1"], [data-markdown-mermaid]').length));
+    p.set("cQuestions", String(D.querySelectorAll('.ms-7.mt-2.space-y-2 > .space-y-1 > p.whitespace-pre-wrap, .ms-7\\.5.mt-2.space-y-2 > .space-y-1 > p.whitespace-pre-wrap, [data-slot="collapsible"]:has(> [data-pending-user-input-toggle]) > [data-slot="collapsible-panel"] .chat-markdown p').length));
+    p.set("cOutline", String(D.querySelectorAll('[data-testid="sidebar-row-outline"] :is([class*="group/sidebar-status-slot"], span.relative.ml-auto, span.relative[class*="-ml-2.5"])').length));
+    p.set("cHead", String(D.querySelectorAll('[data-testid="sidebar-row-card"] > div.relative > div:first-child > span.truncate, [data-testid="sidebar-row-card"] > div.relative > div:first-child > div:first-child > span.truncate').length));
     const cur = D.querySelector('[data-testid^="sidebar-row-"][aria-current="page"]');
     p.set("marker", !cur ? "norow" : getComputedStyle(cur, "::after").content !== "none" ? "bar" : getComputedStyle(cur).outlineStyle !== "none" ? "outline" : "none");
     const curTitle = cur?.querySelector(TITLE_SEL);
@@ -12067,23 +12317,25 @@
     p.set("paused", String(paused));
     fetch(api(`diag?${p}`), { cache: "no-store" }).catch(() => {});
   };
+  let versionReported = false;
+  function maybeReportVersion(v) {
+    if (disposed || versionReported || !v || safeGet("t3x:diag") === "1") return;
+    versionReported = true;
+    if (safeGet("t3x:reported-version") === v) return;
+    later(8000, () => {
+      if (disposed) return;
+      try {
+        localStorage.setItem("t3x:reported-version", v);
+      } catch {}
+      report();
+    });
+  }
   if (safeGet("t3x:diag") === "1") {
     later(8000, report);
     every(5 * 60e3, report);
-  } else {
-    fetch(api("version"), { cache: "no-store" })
-      .then((r) => (r.ok ? r.text() : null))
-      .then((v) => {
-        if (disposed || !v || safeGet("t3x:reported-version") === v) return;
-        try {
-          localStorage.setItem("t3x:reported-version", v);
-        } catch {}
-        later(8000, report);
-      }, () => {});
+  } else if (BOOT_VERSION) {
+    maybeReportVersion(BOOT_VERSION);
   }
-  try {
-    localStorage.removeItem("t3x:dev-until"); // the build-time 20 s reload aid is gone
-  } catch {}
 
   W.t3xTeardown = () => {
     suppressShelfCommit = true;
@@ -12093,8 +12345,12 @@
     inflight = null;
     for (const c of requests) c.abort();
     requests.clear();
+    if (typeof etags !== "undefined") etags.clear();
     for (const stop of [...t3Pending]) stop(); // abort T3 reads in flight, close their connections
     if (rafId && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+    if (typeof titleRaf !== "undefined" && titleRaf && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(titleRaf); titleRaf = 0; }
+    if (typeof nameFaceTimer !== "undefined" && nameFaceTimer) { clearTimeout(nameFaceTimer); nameFaceTimer = 0; }
+    if (typeof fsHideObserver !== "undefined" && fsHideObserver) { fsHideObserver.disconnect(); fsHideObserver = null; }
     for (const fn of cleanups.splice(0)) {
       try {
         fn();
@@ -12109,6 +12365,8 @@
     endInspector();
     closeFontWorkspace(false);
     closeFontPreviews();
+    if (typeof burnNodes !== "undefined") burnNodes.clear();
+    if (typeof groupPreviews !== "undefined") groupPreviews.clear();
     if (needsTipEl) { needsTipEl.remove(); needsTipEl = null; }
     needsTipOwner = null;
     if (settleTipEl) { settleTipEl.remove(); settleTipEl = null; }
@@ -12128,6 +12386,7 @@
     D.querySelectorAll(`[${OWN}]`).forEach((n) => n.remove());
     for (const a of ROOT_ATTRS) D.documentElement.removeAttribute(a);
     for (const el of D.querySelectorAll("[data-t3x-usage-page]")) el.removeAttribute("data-t3x-usage-page");
+    for (const el of D.querySelectorAll("[data-t3x-gap]")) el.removeAttribute("data-t3x-gap");
     for (const el of D.querySelectorAll("[data-t3x-shelf-folded]")) el.removeAttribute("data-t3x-shelf-folded");
     for (const el of D.querySelectorAll("[data-t3x-settled-folded]")) el.removeAttribute("data-t3x-settled-folded");
     for (const el of D.querySelectorAll("[data-t3x-fit-folded]")) el.removeAttribute("data-t3x-fit-folded");
@@ -12156,7 +12415,7 @@
   updateMarkColor();
   writeDyn();
   ensure();
-  fetchState();
+  fetchStateMaybeFresh();
   fetchBurn();
   fetchNeeds();
   fetchSettle();

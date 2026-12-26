@@ -414,50 +414,26 @@ function mini(rows, limits = {}) {
 }
 const cheapLine = (n, dollars, key) => `${JSON.stringify({ type: "assistant", timestamp: iso(NOW), sessionId: U(n), requestId: key, message: { id: key, model: "cheap", usage: { input_tokens: 0, output_tokens: dollars * 1e6 } } })}\n`;
 
-test("thread provider lookup works with legacy schemas and keeps the database read-only", async () => {
-  const m = mini([{ thread: "legacy", native: U(50) }]);
-  const file = path.join(m.home, ".t3/userdata/statev2.sqlite");
-  const db = new DatabaseSync(file);
-  db.exec(`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, default_provider TEXT);
-    INSERT INTO orchestration_v2_projection_threads VALUES ('legacy', 'claudeAgent');`);
-  db.close();
-  const before = sha(file);
-  assert.deepEqual(await m.b.lookupThreadProvider("mcp:legacy"), { instanceId: "claudeAgent", driver: "claudeAgent" });
-  assert.equal(await m.b.lookupThreadProvider("missing"), null);
-  assert.equal(sha(file), before);
-});
-
-test("an empty session driver falls back to provider for routing and burn", async () => {
+test("an empty session driver falls back to provider for burn", async () => {
   const m = mini([{ thread: "empty-driver", provider: "claudeAgent", driver: "", native: U(50) }]);
-  const db = new DatabaseSync(path.join(m.home, ".t3/userdata/statev2.sqlite"));
-  try {
-    db.exec(`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, provider_instance_id TEXT);
-      INSERT INTO orchestration_v2_projection_threads VALUES ('empty-driver', 'claudeAgent');`);
-  } finally {
-    db.close();
-  }
   const transcript = m.claude(50);
   fs.writeFileSync(transcript, cheapLine(50, 2, "direct-charge"));
-  assert.deepEqual(await m.b.lookupThreadProvider("empty-driver"), { instanceId: "claudeAgent", driver: "claudeAgent" });
   await m.b.tick();
   assert.equal(m.b._files.get(fs.realpathSync(transcript))?.events[0]?.cost, 2);
 });
 
-test("a stalled thread provider lookup returns unknown at the 500 ms deadline", async (t) => {
-  const m = mini([]);
-  const post = t.mock.method(Worker.prototype, "postMessage", () => {});
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  let finished = false;
-  const result = m.b.lookupThreadProvider("mcp:stalled").then((provider) => {
-    finished = true;
-    return provider;
-  });
-  assert.equal(post.mock.calls[0].arguments[0].op, "threadProvider");
-  t.mock.timers.tick(499);
-  await Promise.resolve();
-  assert.equal(finished, false);
-  t.mock.timers.tick(1);
-  assert.equal(await result, null);
+test("deleted transcript evicts stale found cache cleanly without ENOENT error noise", async () => {
+  const logs = [];
+  const m = mini([{ thread: "gone", native: U(59) }], { log: (s) => logs.push(s) });
+  const file = m.claude(59);
+  fs.writeFileSync(file, cheapLine(59, 2, "before-delete"));
+  await m.b.tick();
+  assert.equal(m.b._files.size, 1);
+  fs.unlinkSync(file);
+  await m.b.tick();
+  await m.b.tick();
+  assert.equal(m.b._files.size, 0);
+  assert.equal(logs.some((l) => l.includes("ENOENT")), false);
 });
 
 test("an alternate Claude driver instance uses the default transcript root and a changed home invalidates its cached hit", async () => {
@@ -632,5 +608,47 @@ test("discovery visits a bounded number of directory entries per tick and stops 
   }
   assert.ok(visited <= 41, `visited ${visited}`);
   assert.equal(m.b.snapshot().threads.a, undefined, "a search cut short is unknown, not a recorded miss");
+});
+
+test("joined provider-threads query filters and orders by session updated_at so old sessions cannot crowd out active threads", async () => {
+  const home = fs.mkdtempSync(path.join(tmp, "burn-join-"));
+  for (const d of [".t3/userdata", ".claude/projects/p"]) fs.mkdirSync(path.join(home, d), { recursive: true });
+  fs.writeFileSync(path.join(home, ".t3/userdata/usage-model-rates.json"), JSON.stringify({
+    document: { cheap: { input_cost_per_token: 0, output_cost_per_token: 1e-6 } },
+  }));
+  const db = new DatabaseSync(path.join(home, ".t3/userdata/statev2.sqlite"));
+  db.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (
+      thread_id TEXT PRIMARY KEY, updated_at TEXT NOT NULL, archived_at TEXT, deleted_at TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_provider_threads (
+      thread_id TEXT, provider TEXT, provider_instance_id TEXT, updated_at TEXT, payload_json TEXT, driver TEXT
+    );
+  `);
+  // Thread "busy" is recent and has 5 old historical sessions (2 days ago) + 1 fresh session (1 min ago).
+  db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, NULL, NULL)").run("busy", iso(NOW - 60_000));
+  db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, NULL, NULL)").run("fresh-other", iso(NOW - 30_000));
+  const insPt = db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?)");
+  for (let i = 1; i <= 5; i++) {
+    insPt.run("busy", "claudeAgent", "claudeAgent", iso(NOW - 48 * 3600_000 - i * 1000), JSON.stringify({ nativeThreadRef: { nativeId: U(90 + i) } }), "claudeAgent");
+    fs.writeFileSync(path.join(home, ".claude/projects/p", `${U(90 + i)}.jsonl`), cheapLine(90 + i, 5, `old-${i}`));
+  }
+  insPt.run("busy", "claudeAgent", "claudeAgent", iso(NOW - 60_000), JSON.stringify({ nativeThreadRef: { nativeId: U(98) } }), "claudeAgent");
+  insPt.run("fresh-other", "claudeAgent", "claudeAgent", iso(NOW - 30_000), JSON.stringify({ nativeThreadRef: { nativeId: U(99) } }), "claudeAgent");
+  db.close();
+
+  const recentBusy = path.join(home, ".claude/projects/p", `${U(98)}.jsonl`);
+  const recentOther = path.join(home, ".claude/projects/p", `${U(99)}.jsonl`);
+  fs.writeFileSync(recentBusy, cheapLine(98, 2, "busy-now"));
+  fs.writeFileSync(recentOther, cheapLine(99, 3, "other-now"));
+
+  // maxThreads=2 ensures old sessions would crowd out "fresh-other" if pt.updated_at were not filtered & ordered.
+  const b = createBurn({ home, now: () => NOW, maxThreads: 2 });
+  burns.push(b);
+  await b.tick();
+  assert.equal(b.snapshot().ok, true);
+  assert.equal(b._files.size, 2, "only the 2 recent sessions are discovered, none of the 5 stale sessions");
+  assert.equal(b._files.has(fs.realpathSync(recentBusy)), true);
+  assert.equal(b._files.has(fs.realpathSync(recentOther)), true);
 });
 

@@ -9,53 +9,49 @@ import { pathToFileURL } from "node:url";
 
 // updated_at is ISO text ("2026-10-20T04:10:46.071Z"), so the cutoff is bound as ISO text too
 // (datetime('now', …) gives "2026-10-20 03:31:00", which every same-day row sorts after).
-const burnSql = (driver, instance) => `SELECT thread_id AS t, ${driver} AS p, ${instance} AS i,
+const burnJoinedSql = (driver, instance) => `SELECT pt.thread_id AS t, ${driver} AS p, ${instance} AS i,
+  json_extract(pt.payload_json, '$.nativeThreadRef.nativeId') AS n
+  FROM orchestration_v2_projection_threads t
+  JOIN orchestration_v2_projection_provider_threads pt ON pt.thread_id = t.thread_id
+  WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+    AND t.updated_at >= ? AND pt.updated_at >= ?
+  ORDER BY pt.updated_at DESC LIMIT ?`;
+
+const burnFallbackSql = (driver, instance) => `SELECT thread_id AS t, ${driver} AS p, ${instance} AS i,
   json_extract(payload_json, '$.nativeThreadRef.nativeId') AS n
   FROM orchestration_v2_projection_provider_threads
   WHERE updated_at >= ? ORDER BY updated_at DESC LIMIT ?`;
 
-function threadProvider(db, threadId, exactId) {
-  const columns = new Set(db.prepare("PRAGMA table_info(orchestration_v2_projection_threads)").all().map((c) => c.name));
-  if (!columns.has("thread_id")) return null;
-  const instance = columns.has("provider_instance_id") ? "NULLIF(provider_instance_id, '')" : "NULL";
-  const provider = columns.has("default_provider") ? "NULLIF(default_provider, '')" : "NULL";
-  const payload = columns.has("payload_json")
-    ? "CASE WHEN json_valid(payload_json) THEN NULLIF(json_extract(payload_json, '$.providerInstanceId'), '') END"
-    : "NULL";
-  const ids = [threadId, `mcp:${threadId}`];
-  const current = db.prepare(`SELECT COALESCE(${instance}, ${payload}, ${provider}) AS instanceId,
-    ${provider} AS defaultProvider
-    FROM orchestration_v2_projection_threads
-    WHERE thread_id IN (?, ?) ORDER BY (thread_id = ?) DESC LIMIT 1`).get(...ids, exactId);
-  if (typeof current?.instanceId !== "string") return null;
-  const sessionColumns = new Set(db.prepare("PRAGMA table_info(orchestration_v2_projection_provider_threads)").all().map((c) => c.name));
-  let session;
-  if (sessionColumns.has("provider_instance_id")) {
-    const driver = sessionColumns.has("driver") ? "COALESCE(NULLIF(driver, ''), provider)" : "provider";
-    session = db.prepare(`SELECT ${driver} AS driver
-      FROM orchestration_v2_projection_provider_threads
-      WHERE thread_id IN (?, ?) AND COALESCE(NULLIF(provider_instance_id, ''), provider) = ?
-      ORDER BY updated_at DESC LIMIT 1`).get(...ids, current.instanceId);
-  }
-  const driver = session?.driver ?? current.defaultProvider;
-  return typeof driver === "string" ? { driver, instanceId: current.instanceId } : null;
+function hasActiveThreadJoin(db) {
+  const row = db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'orchestration_v2_projection_threads'",
+  ).get();
+  if (!row) return false;
+  const cols = new Set(
+    db.prepare("PRAGMA table_info(orchestration_v2_projection_threads)").all().map((c) => c.name),
+  );
+  return cols.has("thread_id") && cols.has("updated_at") && cols.has("deleted_at") && cols.has("archived_at");
 }
 
-parentPort.on("message", ({ id, file, op, cutoff, limit, threadId, exactId }) => {
+parentPort.on("message", ({ id, file, cutoff, limit }) => {
   let db = null;
   try {
     const url = pathToFileURL(file);
     url.search = "?mode=ro";
     db = new DatabaseSync(url, { readOnly: true, timeout: 500 });
-    if (op === "threadProvider") {
-      parentPort.postMessage({ id, provider: threadProvider(db, threadId, exactId) });
-    } else {
-      const columns = new Set(db.prepare("PRAGMA table_info(orchestration_v2_projection_provider_threads)").all().map((c) => c.name));
-      const driver = columns.has("driver") ? "COALESCE(NULLIF(driver, ''), provider)" : "provider";
-      const instance = columns.has("provider_instance_id") ? "COALESCE(NULLIF(provider_instance_id, ''), provider)" : "provider";
-      const rows = db.prepare(burnSql(driver, instance)).all(String(cutoff), Number(limit));
-      parentPort.postMessage({ id, rows });
-    }
+    db.exec("PRAGMA query_only = ON");
+    const columns = new Set(db.prepare("PRAGMA table_info(orchestration_v2_projection_provider_threads)").all().map((c) => c.name));
+    const useJoin = hasActiveThreadJoin(db);
+    const col = (name) => (useJoin ? `pt.${name}` : name);
+    const driver = columns.has("driver") ? `COALESCE(NULLIF(${col("driver")}, ''), ${col("provider")})` : col("provider");
+    const instance = columns.has("provider_instance_id")
+      ? `COALESCE(NULLIF(${col("provider_instance_id")}, ''), ${col("provider")})`
+      : col("provider");
+    const sql = useJoin ? burnJoinedSql(driver, instance) : burnFallbackSql(driver, instance);
+    const rows = useJoin
+      ? db.prepare(sql).all(String(cutoff), String(cutoff), Number(limit))
+      : db.prepare(sql).all(String(cutoff), Number(limit));
+    parentPort.postMessage({ id, rows });
   } catch (error) {
     parentPort.postMessage({ id, error: typeof error?.code === "string" ? error.code : "sqlite" });
   } finally {

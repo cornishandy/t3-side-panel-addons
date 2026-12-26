@@ -3,8 +3,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
-import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { usageView, labsFromView, historySample, parseSample } from "../lib.mjs";
 const lc = (t) => t.charAt(0).toLowerCase() + t.slice(1); // the board's "All models: estimated…"
 
@@ -80,37 +78,93 @@ const view = (opts, fails) => C.labView(lab(opts), NOW, fails ?? {});
 const textOf = (parts) => C.plain(parts);
 const fitted = (v, px, measure) => textOf(C.fitParts(C.sidebarCands(v, NOW), px, measure));
 
-test("parity: labs without a per-model limit match the previous file", () => {
-  const repo = fileURLToPath(new URL("../..", import.meta.url));
-  // The previous file computes the one-line string but does not export it. Attach it for this comparison only.
-  const oldSrc = execFileSync("git", ["show", "HEAD:t3-extras/public/extras.js"], { cwd: repo, encoding: "utf8" })
-    .replace("if (W.__T3X_TEST__) {", "core.shortBarText = shortBarText;\n  if (W.__T3X_TEST__) {");
-  const old = load(oldSrc);
+test("parity: labs without a per-model limit keep their exact labels, legends, forecasts, and single-track glyphs", () => {
+  const weekWhen = C.fmtWhen(NOW + 3 * DAY);
+  const weekClock = C.fmtClock(NOW + 3 * DAY, NOW);
+  const fiveWhen = C.fmtWhen(NOW + 2.5 * HOUR);
+  const fiveClock = C.fmtClock(NOW + 2.5 * HOUR, NOW);
+  const aheadWhen = C.fmtWhen(NOW + 4.5 * HOUR);
+  const aheadClock = C.fmtClock(NOW + 4.5 * HOUR, NOW);
+  const legendWithTank = "Bar: week remaining. Needle position: even weekly pace. Tank level: 5-hour remaining, a separate limit.";
+  const legendNoTank = "Bar: week remaining. Needle position: even weekly pace.";
   const cases = [
-    ["week healthy, 5h healthy", { week: 37, five: 20 }],
-    ["week healthy, no 5h", { week: 40 }],
-    ["week low, 5h healthy", { week: 90, five: 20 }],
-    ["week at 100, 5h blocked", { week: 100, five: 10 }],
-    ["5h low", { week: 40, five: 80 }],
-    ["5h ahead of its clock", { week: 40, five: 40, fiveAt: NOW + 4.5 * HOUR }],
+    ["week healthy, 5h healthy", { week: 37, five: 20 }, {
+      wide: "63% left · 5h 80%", narrow: "63% left · 5h 80%", one: "63% · 5h 80%",
+      chip: { main: "Claude 63%", refill: null },
+      tip: `Claude · This Mac. Week: 63% left; even pace 43% left; resets ${weekWhen}. 5-hour: 80% left; even pace 50% left; resets ${fiveWhen}. Amber tank means spending more than 5 percentage points ahead of the 5-hour clock. Updated 2 min ago.`,
+      legend: legendWithTank, fcState: "lasts", fcText: "Estimated to last until reset at this pace.",
+      fillW: 113.4, tank: { level: 0.8, amber: false, blocked: false }, needle: false,
+    }],
+    ["week healthy, no 5h", { week: 40 }, {
+      wide: "60% left", narrow: "60% left", one: "60%",
+      chip: { main: "Claude 60%", refill: null },
+      tip: `Claude · This Mac. Week: 60% left; even pace 43% left; resets ${weekWhen}. Updated 2 min ago.`,
+      legend: legendNoTank, fcState: "lasts", fcText: "Estimated to last until reset at this pace.",
+      fillW: 108, tank: null, needle: true,
+    }],
+    ["week low, 5h healthy", { week: 90, five: 20 }, {
+      wide: `10% left · 5h 80% · week refills ${weekClock}`, narrow: `10% left · 5h 80% · week ${weekClock}`, one: `10% · 5h 80% · ${weekClock}`,
+      chip: { main: "Claude 10%", refill: weekWhen },
+      tip: `Week: 10% left, refills ${weekClock}. Claude · This Mac. Week: 10% left; even pace 43% left; resets ${weekWhen}. 5-hour: 80% left; even pace 50% left; resets ${fiveWhen}. Amber tank means spending more than 5 percentage points ahead of the 5-hour clock. Updated 2 min ago.`,
+      legend: legendWithTank, fcState: "out", fcText: null,
+      fillW: 18, tank: { level: 0.8, amber: false, blocked: false }, needle: false,
+    }],
+    ["week at 100, 5h blocked", { week: 100, five: 10 }, {
+      wide: `0% left · 5h blocked · week refills ${weekClock}`, narrow: `0% left · 5h blocked · week ${weekClock}`, one: `0% · 5h blocked · ${weekClock}`,
+      chip: { main: "Claude 0%", refill: weekWhen },
+      tip: `Week: 0% left (5-hour blocked too), refills ${weekClock}. Claude · This Mac. Week: 0% left; even pace 43% left; resets ${weekWhen}. 5-hour: blocked by the weekly limit until ${weekWhen}. Amber tank means spending more than 5 percentage points ahead of the 5-hour clock. Updated 2 min ago.`,
+      legend: legendWithTank, fcState: "limit", fcText: "Limit reached (100% used)",
+      fillW: 0, tank: { level: 0, amber: false, blocked: true }, needle: false,
+    }],
+    ["5h low", { week: 40, five: 80 }, {
+      wide: `60% left · 5h 20% · refills ${fiveClock}`, narrow: `60% left · 5h 20% · ${fiveClock}`, one: `60% · 5h 20% · ${fiveClock}`,
+      chip: { main: "Claude 5h 20%", refill: fiveWhen },
+      tip: `5-hour: 20% left, refills ${fiveClock}. Claude · This Mac. Week: 60% left; even pace 43% left; resets ${weekWhen}. 5-hour: 20% left; even pace 50% left; resets ${fiveWhen}. Amber tank means spending more than 5 percentage points ahead of the 5-hour clock. Updated 2 min ago.`,
+      legend: legendWithTank, fcState: "lasts", fcText: "Estimated to last until reset at this pace.",
+      fillW: 108, tank: { level: 0.2, amber: true, blocked: false }, needle: false,
+    }],
+    ["5h ahead of its clock", { week: 40, five: 40, fiveAt: NOW + 4.5 * HOUR }, {
+      wide: `60% left · 5h 60% · refills ${aheadClock}`, narrow: `60% left · 5h 60% · ${aheadClock}`, one: `60% · 5h 60% · ${aheadClock}`,
+      chip: { main: "Claude 60%", refill: null },
+      tip: `5-hour: 60% left, refills ${aheadClock}. Claude · This Mac. Week: 60% left; even pace 43% left; resets ${weekWhen}. 5-hour: 60% left; even pace 90% left; resets ${aheadWhen}. Amber tank means spending more than 5 percentage points ahead of the 5-hour clock. Updated 2 min ago.`,
+      legend: legendWithTank, fcState: "lasts", fcText: "Estimated to last until reset at this pace.",
+      fillW: 108, tank: { level: 0.6, amber: true, blocked: false }, needle: false,
+    }],
   ];
-  for (const [name, opts] of cases) {
-    const raw = lab({ ...opts, verdict: null });
-    const a = old.labView(raw, NOW, {});
-    const b = C.labView(raw, NOW, {});
-    assert.equal(C.compactLabel(b, NOW, false), old.compactLabel(a, NOW, false), `${name} wide`);
-    assert.equal(C.compactLabel(b, NOW, true), old.compactLabel(a, NOW, true), `${name} narrow`);
-    assert.equal(C.shortBarText(b, NOW), old.shortBarText(a, NOW), `${name} one-line`);
-    assert.deepEqual(plain(C.composerLabel(b, NOW)), plain(old.composerLabel(a, NOW)), `${name} chip`);
-    assert.equal(C.bTooltip(b, NOW), old.bTooltip(a, NOW), `${name} tooltip`);
-    // 13 Nov 2026: with no short window the legend no longer names a tank. The file before that change did.
-    const oldLegend = b.short ? old.bLegend([a]) : old.bLegend([a]).replace(" Tank level: 5-hour remaining, a separate limit.", "");
-    assert.equal(C.bLegend([b]), oldLegend, `${name} legend`);
-    assert.deepEqual(plain(C.forecast(b, NOW)), plain(old.forecast(a, NOW)), `${name} forecast`);
+  const TRACK = {
+    md: { y: 5, h: 7, r: 3.5, tankW: 6, needleY: [2, 15] },
+    sm: { y: 3.5, h: 5, r: 2.5, tankW: 5, needleY: [0.5, 11.5] },
+    lg: { y: 6, h: 10, r: 5, tankW: 8, needleY: [3, 19] },
+  };
+  for (const [name, opts, want] of cases) {
+    const b = C.labView(lab({ ...opts, verdict: null }), NOW, {});
+    assert.equal(C.compactLabel(b, NOW, false), want.wide, `${name} wide`);
+    assert.equal(C.compactLabel(b, NOW, true), want.narrow, `${name} narrow`);
+    assert.equal(C.shortBarText(b, NOW), want.one, `${name} one-line`);
+    assert.deepEqual(plain(C.composerLabel(b, NOW)), want.chip, `${name} chip`);
+    assert.equal(C.bTooltip(b, NOW), want.tip, `${name} tooltip`);
+    assert.equal(C.bLegend([b]), want.legend, `${name} legend`);
+    const fc = plain(C.forecast(b, NOW));
+    assert.equal(fc.state, want.fcState, `${name} forecast state`);
+    if (want.fcText) assert.equal(fc.text, want.fcText, `${name} forecast text`);
+    else assert.equal(fc.text, `Estimated to run out ${C.fmtWhen(fc.crossing)} at this pace`, `${name} forecast crossing`);
     for (const size of ["md", "sm", "lg"]) {
       const h = size === "lg" ? 22 : size === "sm" ? 12 : 17;
+      const spec = TRACK[size];
       const geo = plain(C.bGeometry(b, 180, h, size));
-      assert.deepEqual(geo, plain(old.bGeometry(a, 180, h, size)), `${name} glyph ${size}`);
+      assert.deepEqual(geo.track, { x: 0, y: spec.y, w: 180, h: spec.h, r: spec.r }, `${name} track ${size}`);
+      assert.ok(Math.abs(geo.fillW - want.fillW) < 1e-6, `${name} fillW ${size}`);
+      if (want.tank) {
+        assert.equal(geo.needle, null, `${name} ${size} no needle with tank`);
+        assert.equal(geo.tank.w, spec.tankW, `${name} tank width ${size}`);
+        assert.equal(geo.tank.h, h, `${name} tank height ${size}`);
+        assert.equal(geo.tank.level, want.tank.level, `${name} tank level ${size}`);
+        assert.equal(geo.tank.amber, want.tank.amber, `${name} tank amber ${size}`);
+        assert.equal(geo.tank.blocked, want.tank.blocked, `${name} tank blocked ${size}`);
+      } else {
+        assert.equal(geo.tank, null, `${name} ${size} no tank`);
+        assert.deepEqual([geo.needle.y1, geo.needle.y2], spec.needleY, `${name} needle ${size}`);
+      }
       assert.equal(geo.fable, undefined, `${name} ${size} adds no second track`);
       assert.equal("needleBelow" in geo, false);
       assert.equal("stop" in geo, false);

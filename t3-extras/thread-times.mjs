@@ -1,12 +1,12 @@
 /**
- * Lightweight per-thread last-message timestamp service.
- * Runs one read-only SQLite worker (`thread-times-sql-worker.mjs`) with single-flight polling
- * and bounded timeout. Returns only thread IDs and epoch-ms timestamps (never titles or text).
+ * Lightweight per-thread timestamp service (`at`, `ageAt`, `settledAt`, `snoozedUntil`).
+ * Runs one read-only SQLite worker (`thread-times-sql-worker.mjs`) with single-flight polling,
+ * in-worker incremental caching, and bounded timeout. Never returns titles or message text.
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Worker } from "node:worker_threads";
+import { createSqlWorkerHost } from "./sql-worker-host.mjs";
 
 export function createThreadTimes(opts = {}) {
   const home = opts.home ?? os.homedir();
@@ -19,54 +19,19 @@ export function createThreadTimes(opts = {}) {
   const cap = Number(opts.cap) || 5000;
   const workerUrl = opts.workerUrl ?? new URL("./thread-times-sql-worker.mjs", import.meta.url);
 
-  let worker = null;
-  let reqId = 0;
-  const waiting = new Map();
+  const workerHost = createSqlWorkerHost(workerUrl);
   let inflight = null;
 
   let threads = Object.create(null);
   let lastOkAt = 0;
   let lastError = null;
-
-  function ensureWorker() {
-    if (worker) return worker;
-    const w = new Worker(workerUrl);
-    w.unref();
-    w.on("message", (msg) => {
-      const cb = waiting.get(msg?.id);
-      if (cb) {
-        waiting.delete(msg.id);
-        cb(msg);
-      }
-    });
-    const failAll = (code) => {
-      if (worker === w) worker = null;
-      for (const cb of waiting.values()) cb({ ok: false, error: code });
-      waiting.clear();
-    };
-    w.on("error", () => failAll("worker"));
-    w.on("exit", () => failAll("exit"));
-    worker = w;
-    return w;
-  }
+  let lastDurationMs = null;
+  let lastStats = null;
+  let cachedSnap = null;
+  let cachedEnvId = null;
 
   function runWorker(nowMs) {
-    return new Promise((resolve) => {
-      let w;
-      try { w = ensureWorker(); } catch { return resolve({ ok: false, error: "worker" }); }
-      const id = ++reqId;
-      const timer = setTimeout(() => {
-        waiting.delete(id);
-        try { w.terminate(); } catch {}
-        if (worker === w) worker = null;
-        resolve({ ok: false, error: "timeout" });
-      }, timeoutMs);
-      waiting.set(id, (msg) => {
-        clearTimeout(timer);
-        resolve(msg || { ok: false, error: "read" });
-      });
-      w.postMessage({ id, statev2, nowMs, cap });
-    });
+    return workerHost.request({ statev2, nowMs, cap }, timeoutMs);
   }
 
   function tick() {
@@ -75,15 +40,21 @@ export function createThreadTimes(opts = {}) {
       const ts = now();
       if (!fs.existsSync(statev2)) {
         lastError = "missing";
+        cachedSnap = null;
         return snapshot();
       }
+      const started = Date.now();
       const res = await runWorker(ts);
+      lastDurationMs = Math.max(0, Date.now() - started);
       if (res && res.ok && res.threads && typeof res.threads === "object") {
         threads = res.threads;
         lastOkAt = ts;
         lastError = null;
+        lastStats = res.stats ?? null;
+        cachedSnap = null;
       } else {
         lastError = res?.error || "read";
+        cachedSnap = null;
       }
       return snapshot();
     })().finally(() => {
@@ -93,21 +64,28 @@ export function createThreadTimes(opts = {}) {
   }
 
   function snapshot() {
-    return {
-      ok: lastOkAt > 0 && lastError === null,
-      asOf: lastOkAt || null,
-      localEnvironmentId: getLocalEnvironmentId() || null,
-      error: lastError,
-      threads,
-    };
+    const envId = getLocalEnvironmentId() || null;
+    if (!cachedSnap || cachedEnvId !== envId) {
+      cachedEnvId = envId;
+      cachedSnap = {
+        ok: lastOkAt > 0 && lastError === null,
+        asOf: lastOkAt || null,
+        localEnvironmentId: envId,
+        error: lastError,
+        threads,
+      };
+    }
+    return cachedSnap;
   }
 
   function dispose() {
-    if (worker) {
-      try { worker.terminate(); } catch {}
-      worker = null;
-    }
+    workerHost.close();
   }
 
-  return { tick, snapshot, dispose };
+  return {
+    tick,
+    snapshot,
+    dispose,
+    workerStats: () => ({ ...workerHost.stats(), lastDurationMs, lastStats }),
+  };
 }
