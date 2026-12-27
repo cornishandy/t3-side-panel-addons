@@ -308,8 +308,9 @@ test("thread groups sort inline with threads across Result Groups, Working, Snoo
     "need-g-ask": { at: NOW - 3 * DAY, ageAt: NOW - 3 * DAY },
     "need-g-sib": { at: NOW - 15 * MIN, ageAt: NOW - 15 * MIN },
     "wk-g-1": { at: NOW - 1 * MIN, ageAt: NOW - 12 * MIN }, // at is streaming 1m, send clock ageAt is 12m!
-    "need-1": { at: NOW - 5 * MIN, ageAt: NOW - 5 * MIN },
-    "need-2": { at: NOW - 2 * H, ageAt: NOW - 2 * H },
+    // Long runs: the user's send is much older than the reply asking for input.
+    "need-1": { at: NOW - 5 * MIN, ageAt: NOW - 2 * H },
+    "need-2": { at: NOW - 2 * H, ageAt: NOW - 3 * DAY },
     "need-3": { at: NOW - 4 * DAY, ageAt: NOW - 4 * DAY },
     "rf-drag-up": { at: NOW - 4 * DAY, ageAt: NOW - 4 * DAY },
     "rf-1": { at: NOW - 10 * MIN, ageAt: NOW - 10 * MIN },
@@ -605,6 +606,10 @@ test("thread groups sort inline with threads across Result Groups, Working, Snoo
       nativeRank, "A missing matching clock suppresses rank, gap and age");
     assert.deepEqual(await updateGroup(`group.members[2].createdAt = iso(NOW - 12 * MIN);`),
       { age: "12m", after2h: false, before5m: false, gap: false }, "Newest matching ask moves the whole group");
+    assert.deepEqual(await updateGroup(`group.members[2].createdAt = iso(NOW - 115 * MIN);`),
+      { age: "1h", after2h: false, before5m: false, gap: true }, "A 5m reply followed by a 115m ask gets a gap");
+    assert.equal(await ev(`document.querySelector('[data-thread-item="env:need-2"]').hasAttribute('data-t3x-gap')`),
+      false, "A 115m ask and a 120m reply are only five minutes apart, regardless of send times");
     assert.deepEqual(await updateGroup(`
       group.members.pop();
       ask.querySelector(".cnt").textContent = "2";

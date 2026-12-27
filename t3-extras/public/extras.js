@@ -7160,7 +7160,9 @@
               const targetEl = entry.kind === "row" ? entry.li : entry.headerLi;
               if (!targetEl?.isConnected || !targetEl.checkVisibility()) continue;
               if (entry.kind === "row" && rowNativeGroup(entry.li)) continue;
-              let time = entry.inputTs;
+              // In a mixed Needs input list, compare both sides of each gap
+              // using the same clock that positioned the group among loose rows.
+              let time = gid === "needs-input" ? entry.ts : undefined;
               if (time === undefined) {
                 time = entry.kind === "row"
                   ? rowTime(entry.li)
