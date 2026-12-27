@@ -1474,6 +1474,8 @@ button[data-sidebar-row^="group:"] > :is(.tabular-nums.min-w-3, .cnt, [data-t3x=
   font-variant-numeric: tabular-nums;
   opacity: .86;
 }
+/* Hide immediately, before the expansion observer removes the injected age. */
+button:not([aria-expanded="false"]) > [data-t3x="group-age"] { display: none; }
 [data-t3x="group-age"] {
   flex: none;
   order: 3;

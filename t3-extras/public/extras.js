@@ -2353,8 +2353,7 @@
     return isoTimestampMs(rec?.at) ?? isoTimestampMs(rec?.ageAt);
   }
 
-  /** Group rank timestamp across ALL members in the section. Fail closed (null) if any member
-   *  is missing or unreadable, so unknown groups stay in T3's native slot. */
+  /** Rank the relevant members only. Missing times keep a group in its native slot. */
   function groupRankTs(memberTimestamps, mode = "active", expectedCount = 0) {
     if (!Array.isArray(memberTimestamps) || !memberTimestamps.length) return null;
     if (expectedCount > memberTimestamps.length) return null;
@@ -5571,6 +5570,38 @@
     }
     return false;
   }
+  // Rank only groups that result classification already routed to Needs input.
+  // Check membership before filtering times: a known non-ask needs no timestamp.
+  function needsInputGroupTs(entry, matches, outline, knownCount, localEnv) {
+    if (outline?.partial || (outline?.id && outline.id !== entry.groupKey)) return null;
+    const threads = new Map();
+    for (const t of outline?.members || []) {
+      if (!t?.id || !t.environmentId) return null;
+      const key = normId(t.environmentId) + ":" + t.id;
+      if (threads.has(key)) return null;
+      threads.set(key, t);
+    }
+    if ((threads.size || knownCount) !== entry.memberCount) return null;
+    const times = new Map();
+    for (const { id, row } of matches) {
+      // A visible remote row can match via its native status. Never look up its
+      // bare ID in the local time feed, even when the IDs happen to coincide.
+      const key = id ? normId(localEnv) + ":" + id : row.getAttribute("data-thread-item");
+      if (threads.size && !threads.has(key)) return null;
+      const thread = threads.get(key) || threadFromFiber(row);
+      times.set(key, threadActivityTs(thread, id ? lookupThreadTimesRec(id) : null, "active", settings.showLastMessageTime));
+    }
+    // A collapsed row has no DOM status. Use explicit preview requests as
+    // the same fallback, still giving a local result state precedence.
+    for (const [key, thread] of threads) {
+      if (times.has(key) || !["approval", "input", "action"].includes(groupMemberStatus(thread))) continue;
+      const local = normId(thread.environmentId) === normId(localEnv);
+      if (local && classifyRowResultGroup(settleData?.threads?.[thread.id], needsData?.threads?.[thread.id], "Input") !== "needs-input") continue;
+      const rec = local ? lookupThreadTimesRec(thread.id) : null;
+      times.set(key, threadActivityTs(thread, rec, "active", settings.showLastMessageTime));
+    }
+    return groupRankTs([...times.values()]);
+  }
   function stampEntriesSortTs(entries, mode, localEnv, useLastMsg) {
     for (const entry of entries) {
       if (entry.kind === "row") {
@@ -5578,7 +5609,10 @@
         const rec = tid ? lookupThreadTimesRec(tid) : null;
         entry.ts = threadActivityTs(threadFromFiber(entry.li), rec, mode, useLastMsg);
       } else {
-        entry.ts = computeGroupSortTs(entry.headerLi, entry.hdrBtn, entry.memberLis, entry.groupKey, mode, localEnv, useLastMsg);
+        // Needs input already has a rank. Even null is intentional for incomplete groups.
+        entry.ts = entry.inputTs !== undefined
+          ? entry.inputTs
+          : computeGroupSortTs(entry.headerLi, entry.hdrBtn, entry.memberLis, entry.groupKey, mode, localEnv, useLastMsg);
         entry.manualPinned = mode === "active" && groupHasActiveManualOrder(entry.headerLi, entry.hdrBtn, entry.memberLis);
       }
     }
@@ -5755,6 +5789,7 @@
           const seenMemberIds = new Set();
           const failedMemberKeys = new Set();
           const workingMemberLis = new Set();
+          const inputRows = [];
           for (const m of entry.memberLis) {
             const mtid = extractRowThreadId(m, localEnv);
             if (mtid) seenMemberIds.add(mtid);
@@ -5762,6 +5797,7 @@
             const nInfo = mtid && needsThreads ? needsThreads[mtid] : null;
             const domSt = readRowDomStatus(m);
             const mg = classifyRowResultGroup(sInfo, nInfo, domSt);
+            if (mg === "needs-input") inputRows.push({ id: mtid, row: m });
             if (mg === "working") workingMemberLis.add(m);
             if (isFailureHold(sInfo, domSt)) failedMemberKeys.add(mtid || m);
             if (RESULT_GROUP_RANK[mg] < bestRank) {
@@ -5797,6 +5833,7 @@
             const sInfo = settleThreads?.[hid] ?? null;
             const nInfo = needsThreads?.[hid] ?? null;
             const mg = classifyRowResultGroup(sInfo, nInfo, "");
+            if (mg === "needs-input") inputRows.push({ id: hid, row: null });
             if (isFailureHold(sInfo, "")) failedMemberKeys.add(hid);
             if (RESULT_GROUP_RANK[mg] < bestRank) {
               bestRank = RESULT_GROUP_RANK[mg];
@@ -5804,6 +5841,9 @@
             }
           }
           entry.failedCount = failedMemberKeys.size;
+          if (settings.sortGroupsWithThreads && inputRows.length) {
+            entry.inputTs = needsInputGroupTs(entry, inputRows, outline, seenMemberIds.size + hiddenIds.size, localEnv);
+          }
         }
         if (holdKey) seenHoldKeys.add(holdKey);
         const resolved = resolveWorkingHysteresis(holdKey, rawGid, nowMs, workingHoldUntil, graceMs);
@@ -7120,9 +7160,12 @@
               const targetEl = entry.kind === "row" ? entry.li : entry.headerLi;
               if (!targetEl?.isConnected || !targetEl.checkVisibility()) continue;
               if (entry.kind === "row" && rowNativeGroup(entry.li)) continue;
-              const time = entry.kind === "row"
-                ? rowTime(entry.li)
-                : unitGapTime({ kind: "native-group", groupKey: entry.groupKey, headerLi: entry.headerLi, hdrBtn: entry.hdrBtn, rows: entry.memberLis }, localEnv);
+              let time = entry.inputTs;
+              if (time === undefined) {
+                time = entry.kind === "row"
+                  ? rowTime(entry.li)
+                  : unitGapTime({ kind: "native-group", groupKey: entry.groupKey, headerLi: entry.headerLi, hdrBtn: entry.hdrBtn, rows: entry.memberLis }, localEnv);
+              }
               run.push({ el: targetEl, time });
             }
             applyRun(run);
@@ -8626,6 +8669,10 @@
     if (list && !listHasActiveFolderRows(list)) {
       const nowMs = Date.now();
       const localEnv = threadTimesData?.env || groupEnv || lastState?.localEnvironmentId || null;
+      const inputRanks = new Map();
+      for (const entry of rgState["needs-input"].entries || []) {
+        if (entry.kind === "native-group") inputRanks.set(entry.headerLi, entry.inputTs);
+      }
       const membersByGroup = new Map();
       for (const li of list.children) {
         if (!li.matches("li[data-thread-item]")) continue;
@@ -8636,6 +8683,7 @@
         arr.push(li);
       }
       for (const btn of list.querySelectorAll('button[data-sidebar-row^="group:"]')) {
+        if (btn.getAttribute("aria-expanded") !== "false") continue;
         const li = btn.parentElement;
         if (!li || li.parentElement !== list) continue;
         const gKey = btn.getAttribute("data-sidebar-row") || "";
@@ -8657,10 +8705,11 @@
           tipText = `Soonest wake: ${fmtLastMsgExact(ts, nowMs)}`;
           ageKind = "wake";
         } else {
-          const ts = computeGroupSortTs(li, btn, memberLis, gKey, "active", localEnv, true);
+          const needsInput = li.getAttribute("data-t3x-rg") === "needs-input";
+          const ts = needsInput ? inputRanks.get(li) : computeGroupSortTs(li, btn, memberLis, gKey, "active", localEnv, true);
           if (!Number.isFinite(ts)) continue;
           shortText = fmtShortAge(ts, nowMs);
-          tipText = `Latest message: ${fmtLastMsgExact(ts, nowMs)}`;
+          tipText = needsInput ? `Latest activity needing input: ${fmtLastMsgExact(ts, nowMs)}` : `Latest message: ${fmtLastMsgExact(ts, nowMs)}`;
         }
         if (!shortText) continue;
         let badge = btn.querySelector(':scope > [data-t3x="group-age"]');
@@ -12895,8 +12944,9 @@
     for (const r of records) {
       const t = r.target;
       if (!t || t.nodeType !== 1 || isOwned(t)) continue;
-      if ((r.attributeName === "aria-expanded" && t.matches?.(previewSelector)) ||
-          (r.attributeName === "data-sidebar-row" && (groupPreviews.has(t) || t.matches?.(previewSelector)))) {
+      if ((r.attributeName === "aria-expanded" || r.attributeName === "data-sidebar-row") &&
+          (t.matches?.(previewSelector) || groupPreviews.has(t) ||
+           (settings.sortGroupsWithThreads && settings.showLastMessageTime && t.matches?.('button[data-sidebar-row^="group:snoozed:"]')))) {
         render();
         return;
       }

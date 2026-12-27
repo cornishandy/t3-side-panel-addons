@@ -1,6 +1,6 @@
 // Headless-Chrome verification for interleaving T3 thread groups with the rest of the threads:
 // 1. Result Groups ON: groups sort inline across Needs input, Read first, Working (native+routed), & Snoozed
-// 2. Group header muted age (open & collapsed, right edge, tabular-nums, hover hides, respects showLastMessageTime, skipped on Working & shared-wake Snoozed)
+// 2. Collapsed header ages reflect rank, clear on expansion and leave native shared wakes alone
 // 3. Result Groups OFF: Active groups sort inline, stale groups fold atomically under Older, protected groups stay out
 // 4. Manual drag preservation (LDS backbone), unknown-member fail-closed, Time Gaps as one unit, visual-order compact hairlines
 // 5. Auto-Fit & Shelf Limits fold in exact visual order keeping groups atomic
@@ -175,7 +175,7 @@ ul { list-style: none; margin: 0; padding: 0; }
       ul.appendChild(makeOutlineRow("active", "g-rf-mid", "rf-g-old", "Old draft", "3d", mRfOld));
       ul.appendChild(makeOutlineRow("active", "g-rf-mid", "rf-g-new", "Fresh reply", "45m", mRfNew));
 
-      // 2. Needs-input collapsed group g-need-col: ask member 3d + fresh sibling 15m -> whole-group ranks at 15m (BETWEEN need-1 5m and need-2 2h)!
+      // 2. An unrelated 15m reply cannot lift a 3d ask above a 2h ask.
       const grpNeed = { id: "g-need-col", name: "Release checklist" };
       const mNeedAsk = { environmentId: "env", id: "need-g-ask", group: grpNeed, title: "Approve deploy", createdAt: iso(NOW - 3 * DAY), hasPendingApprovals: true };
       const mNeedSib = { environmentId: "env", id: "need-g-sib", group: grpNeed, title: "Recent check", createdAt: iso(NOW - 15 * MIN) };
@@ -196,6 +196,7 @@ ul { list-style: none; margin: 0; padding: 0; }
       // Loose Active rows (in T3 order, including an upward-dragged 4d row at top of Read first and downward-dragged 2m row):
       ul.appendChild(makeLooseRow("active", "active", "need-1", "Fresh question", "5m", { environmentId: "env", id: "need-1", createdAt: iso(NOW - 5 * MIN) }));
       ul.appendChild(makeLooseRow("active", "active", "need-2", "Older question", "2h", { environmentId: "env", id: "need-2", createdAt: iso(NOW - 2 * H) }));
+      ul.appendChild(makeLooseRow("active", "active", "need-3", "Oldest question", "4d", { environmentId: "env", id: "need-3", createdAt: iso(NOW - 4 * DAY) }));
 
       ul.appendChild(makeLooseRow("active", "active", "rf-drag-up", "Manually pinned top", "4d", { environmentId: "env", id: "rf-drag-up", createdAt: iso(NOW - 4 * DAY) }));
       ul.appendChild(makeLooseRow("active", "active", "rf-1", "Recent summary", "10m", { environmentId: "env", id: "rf-1", createdAt: iso(NOW - 10 * MIN) }));
@@ -309,6 +310,7 @@ test("thread groups sort inline with threads across Result Groups, Working, Snoo
     "wk-g-1": { at: NOW - 1 * MIN, ageAt: NOW - 12 * MIN }, // at is streaming 1m, send clock ageAt is 12m!
     "need-1": { at: NOW - 5 * MIN, ageAt: NOW - 5 * MIN },
     "need-2": { at: NOW - 2 * H, ageAt: NOW - 2 * H },
+    "need-3": { at: NOW - 4 * DAY, ageAt: NOW - 4 * DAY },
     "rf-drag-up": { at: NOW - 4 * DAY, ageAt: NOW - 4 * DAY },
     "rf-1": { at: NOW - 10 * MIN, ageAt: NOW - 10 * MIN },
     "rf-2": { at: NOW - 2 * H, ageAt: NOW - 2 * H },
@@ -361,6 +363,9 @@ test("thread groups sort inline with threads across Result Groups, Working, Snoo
       threads: {
         "need-1": { state: "needs", n: 1, topics: ["1. Confirm"], more: 0, reason: "1. Confirm", unread: false, autoSettleAllowed: false },
         "need-2": { state: "needs", n: 1, topics: ["1. Old ask"], more: 0, reason: "1. Old ask", unread: false, autoSettleAllowed: false },
+        "need-3": { state: "needs", n: 1 },
+        "second-ask": { state: "needs", n: 1 },
+        "untimed-reply": { state: "read" },
         "need-g-ask": { state: "needs", n: 1, topics: ["1. Approve deploy"], more: 0, reason: "1. Approve deploy", unread: false, autoSettleAllowed: false, groupId: "g-need-col" },
         "need-g-sib": { state: "read", reason: "Done", unread: false, autoSettleAllowed: false, groupId: "g-need-col" },
         "wk-g-1": { state: "working", workingKind: "running", reason: "Running", unread: false, autoSettleAllowed: false, groupId: "g-work-mid" },
@@ -416,7 +421,7 @@ test("thread groups sort inline with threads across Result Groups, Working, Snoo
     const ready = await ev(`(async () => {
       for (let i = 0; i < 120; i++) {
         if (document.querySelector('#list[data-t3x-rg-active][data-t3x-rg-reordered]')
-          && document.querySelector('button[data-sidebar-row="group:active:g-rf-mid"] [data-t3x="group-age"]')) return "ready";
+          && document.querySelector('button[data-sidebar-row="group:active:g-need-col"] [data-t3x="group-age"]')) return "ready";
         await new Promise(r => setTimeout(r, 50));
       }
       return "timeout";
@@ -446,11 +451,10 @@ test("thread groups sort inline with threads across Result Groups, Working, Snoo
           work: age("group:active:g-work-mid"),
           unk: age("group:active:g-unknown"),
           snMixed: age("group:snoozed:g-sn-mixed"),
-          snMixedKind: document.querySelector('button[data-sidebar-row="group:snoozed:g-sn-mixed"] [data-t3x="group-age"]')?.getAttribute("data-t3x-group-age-kind") || null,
-          snMixedHasSvg: Boolean(document.querySelector('button[data-sidebar-row="group:snoozed:g-sn-mixed"] [data-t3x="group-age"] svg')),
+          nativeWake: document.querySelector('button[data-sidebar-row="group:snoozed:g-sn-shared"] .text-info-foreground')?.textContent,
           snShared: age("group:snoozed:g-sn-shared"),
-          ageOrder: getComputedStyle(document.querySelector('button[data-sidebar-row="group:active:g-rf-mid"] [data-t3x="group-age"]')).order,
-          cntOrder: getComputedStyle(document.querySelector('button[data-sidebar-row="group:active:g-rf-mid"] .cnt')).order,
+          ageOrder: getComputedStyle(document.querySelector('button[data-sidebar-row="group:active:g-need-col"] [data-t3x="group-age"]')).order,
+          cntOrder: getComputedStyle(document.querySelector('button[data-sidebar-row="group:active:g-need-col"] .cnt')).order,
         },
         gaps: {
           rfGrpGap: gap('button[data-sidebar-row="group:active:g-rf-mid"]'),
@@ -463,8 +467,8 @@ test("thread groups sort inline with threads across Result Groups, Working, Snoo
     })()`);
 
     const idxOf = (k) => s1.visual.indexOf(k);
-    // Needs input: need-1 (5m) < g-need-col (15m whole-group!) < need-2 (2h)
-    assert.ok(idxOf("env:need-1") < idxOf("group:active:g-need-col") && idxOf("group:active:g-need-col") < idxOf("env:need-2"),
+    assert.ok(idxOf("env:need-1") < idxOf("env:need-2") && idxOf("env:need-2") < idxOf("group:active:g-need-col")
+      && idxOf("group:active:g-need-col") < idxOf("env:need-3"),
       `Needs input order wrong: ${JSON.stringify(s1.visual)}`);
     // Working: nw-1 (3m send) < g-work-mid (12m send, NOT 1m streaming at!) < nw-2 (40m send)
     assert.ok(idxOf("env:nw-1") < idxOf("group:active:g-work-mid") && idxOf("group:active:g-work-mid") < idxOf("env:nw-2"),
@@ -485,13 +489,12 @@ test("thread groups sort inline with threads across Result Groups, Working, Snoo
     assert.ok(idxOf("group:snoozed:g-sn-shared:folded") > idxOf("env:sn-2:folded"), `Snoozed shared group should fold after sn-2: ${JSON.stringify(s1.visual)}`);
 
     // Header ages + Snoozed T3 clock/rounding + count alignment (age order 3 < count order 4)
-    assert.equal(s1.ages.rfOpen, "45m", "Open active group shows newest member age");
-    assert.equal(s1.ages.needCol, "15m", "Collapsed active group shows newest member age");
+    assert.equal(s1.ages.rfOpen, null, "Open active group omits the header age");
+    assert.equal(s1.ages.needCol, "3d", "Collapsed age follows the ask, ignoring the 15m reply");
     assert.equal(s1.ages.work, null, "Working group omits age to avoid streaming churn");
     assert.equal(s1.ages.unk, null, "Unknown-time group omits age");
-    assert.equal(s1.ages.snMixed, "2h", "Mixed-wake 80m Snoozed group matches T3 ceiling rounding (2h)");
-    assert.equal(s1.ages.snMixedKind, "wake", "Snoozed wake badge uses wake styling");
-    assert.equal(s1.ages.snMixedHasSvg, true, "Snoozed wake badge renders T3 clock icon");
+    assert.equal(s1.ages.snMixed, null, "Expanded Snoozed group omits the injected wake");
+    assert.equal(s1.ages.nativeWake, "in 4h");
     assert.equal(s1.ages.snShared, null, "Shared-wake Snoozed group skips duplicate badge");
     assert.ok(Number(s1.ages.ageOrder) < Number(s1.ages.cntOrder), "Age sits left of count so counts align vertically");
 
@@ -499,10 +502,118 @@ test("thread groups sort inline with threads across Result Groups, Working, Snoo
     assert.equal(s1.gaps.rfGrpGap, true, "35m jump from rf-1 (10m) to g-rf-mid (45m) puts gap on group header");
     assert.equal(s1.gaps.rfAfterGrpGap, true, "75m jump from g-rf-mid (45m) to rf-2 (2h) puts gap on rf-2");
     assert.equal(s1.gaps.rfIntraGap, false, "Zero intra-group time gaps");
-    assert.equal(s1.gaps.needColGap, false, "10m diff from need-1 (5m) to g-need-col (15m) gets no gap");
-    assert.equal(s1.gaps.need2Gap, true, "105m diff from collapsed g-need-col (15m) to need-2 (2h) puts gap on need-2");
+    assert.equal(s1.gaps.needColGap, true, "Gap before the 3d ask follows its rank, ignoring the 15m reply");
+    assert.equal(s1.gaps.need2Gap, true, "Gap between 5m and 2h asks");
     const gapBg = await ev(`getComputedStyle(document.querySelector('[data-thread-item="env:rf-2"]')).backgroundImage`);
     assert.equal(gapBg, "none", "Time Gaps ON suppresses compact hairline background-image even on DOM-adjacent loose rows");
+
+    // Toggle existing header nodes. An aria-only change must also refresh mixed Snoozed wakes.
+    await ev(`(() => {
+      const btn = key => document.querySelector('[data-sidebar-row="' + key + '"]');
+      const ask = btn("group:active:g-need-col"), wake = btn("group:snoozed:g-sn-mixed");
+      const outline = b => b.__reactFiber$test.memoizedProps.outline;
+      const toggle = (b, open) => {
+        outline(b).collapsed = !open;
+        b.setAttribute("aria-expanded", String(open));
+      };
+      const badge = b => b.querySelector('[data-t3x="group-age"]');
+      const snapshot = () => {
+        const label = badge(ask);
+        const order = el => Number(el.closest('li').style.order);
+        return {
+          age: label?.textContent ?? null,
+          after2h: order(ask) > order(btn('env:need-2')),
+          before5m: order(ask) < order(btn('env:need-1')),
+          gap: ask.closest('li').hasAttribute("data-t3x-gap"),
+        };
+      };
+      window.testGroup = { ask, wake, outline, toggle, badge, snapshot };
+      toggle(wake, false);
+    })()`);
+    await frames();
+    assert.deepEqual(await ev(`(() => {
+      const { wake, badge, toggle } = testGroup, el = badge(wake);
+      const state = [el?.textContent, el?.dataset.t3xGroupAgeKind, Boolean(el?.querySelector("svg"))];
+      toggle(wake, true);
+      return [...state, getComputedStyle(el).display];
+    })()`), ["2h", "wake", true, "none"], "80m rounds up with the clock, hidden synchronously on expansion");
+    await frames();
+    assert.equal(await ev(`testGroup.badge(testGroup.wake) === null`), true);
+
+    const askRank = { age: "3d", after2h: true, before5m: false, gap: true };
+    const nativeRank = { age: null, after2h: false, before5m: true, gap: false };
+    const updateGroup = async (mutation, patch = {}) => {
+      await ev(`(() => {
+        const { ask, outline, toggle } = testGroup, group = outline(ask);
+        ${mutation}
+        window.__T3X_PICK_TEST__.change(${JSON.stringify(patch)});
+      })()`);
+      await frames();
+      return ev("testGroup.snapshot()");
+    };
+    assert.equal(await ev(`(() => {
+      const { ask, badge } = testGroup, label = badge(ask);
+      return label.title.includes("needing input") && label.title === label.getAttribute("aria-label");
+    })()`), true);
+    assert.deepEqual(await updateGroup(`
+      toggle(ask, true);
+      ask.closest("li").after(...group.members.map(m =>
+        makeOutlineRow("active", "g-need-col", m.id, m.title, "", m)));
+    `), { ...askRank, age: null }, "Opening shows individual threads without changing rank or gaps");
+    assert.deepEqual(await updateGroup(`
+      document.querySelectorAll('[data-sidebar-parent="group:active:g-need-col"]').forEach(r => r.closest("li").remove());
+      toggle(ask, false);
+    `), askRank, "Closing restores the matching age");
+    assert.deepEqual(await updateGroup("", { showLastMessageTime: false }), { ...askRank, age: null });
+    assert.equal((await updateGroup("", { showLastMessageTime: true, resultGroups: false })).age, "15m",
+      "Flat Active keeps whole-group activity");
+    assert.deepEqual(await updateGroup("", { resultGroups: true }), askRank);
+    assert.deepEqual(await updateGroup(`group.partial = true;`), nativeRank, "Partial membership stays native");
+    assert.deepEqual(await updateGroup(`group.partial = false; ask.querySelector(".cnt").textContent = "3";`),
+      nativeRank, "An unaccounted member prevents guessing the age");
+    assert.deepEqual(await updateGroup(`
+      group.members.push({ environmentId: "env", id: "untimed-reply", title: "Read", group: group.group });
+    `), askRank, "A nonmatching sibling needs no clock");
+    assert.deepEqual(await updateGroup(`
+      Object.assign(group.members[2], { environmentId: "remote", id: "need-1", createdAt: iso(NOW - 45 * MIN) });
+    `), askRank, "An unrelated remote member cannot inherit a local ask with the same ID");
+    const remoteRank = { age: "45m", after2h: false, before5m: false, gap: true };
+    assert.deepEqual(await updateGroup(`group.members[2].hasPendingApprovals = true;`),
+      remoteRank, "A collapsed remote approval uses its own clock despite a local ID collision");
+    assert.deepEqual(await updateGroup(`
+      const m = group.members[2];
+      const remote = makeOutlineRow("active", "g-need-col", m.id, m.title, "Approval", m);
+      remote.dataset.threadItem = "remote:" + m.id;
+      remote.firstElementChild.dataset.sidebarRow = remote.dataset.threadItem;
+      ask.closest("li").after(remote);
+      toggle(ask, true);
+    `), { ...remoteRank, age: null }, "Opening the remote approval preserves its rank");
+    assert.deepEqual(await updateGroup(`
+      document.querySelector('[data-thread-item="remote:need-1"]').remove();
+      toggle(ask, false);
+      group.members[2].hasPendingApprovals = false;
+      group.members[2].hasPendingUserInput = true;
+    `), remoteRank, "A pending remote question also survives collapse");
+    assert.deepEqual(await updateGroup(`
+      Object.assign(group.members[2], { environmentId: "env", id: "new-local" });
+    `), remoteRank, "A pending local question is visible before the status feed catches up");
+    assert.deepEqual(await updateGroup(`group.members[2].id = "untimed-reply";`),
+      askRank, "An explicit read state overrides the preview fallback");
+    assert.deepEqual(await updateGroup(`
+      group.members[2] = { environmentId: "env", id: "second-ask", group: group.group, title: "Confirm" };
+    `),
+      nativeRank, "A missing matching clock suppresses rank, gap and age");
+    assert.deepEqual(await updateGroup(`group.members[2].createdAt = iso(NOW - 12 * MIN);`),
+      { age: "12m", after2h: false, before5m: false, gap: false }, "Newest matching ask moves the whole group");
+    assert.deepEqual(await updateGroup(`
+      group.members.pop();
+      ask.querySelector(".cnt").textContent = "2";
+    `), askRank);
+    assert.deepEqual(await updateGroup(`
+      testGroup.fiber = ask.__reactFiber$test;
+      delete ask.__reactFiber$test;
+    `), askRank, "Hidden membership from status data works without a mounted outline");
+    await ev("testGroup.ask.__reactFiber$test = testGroup.fiber; delete window.testGroup");
 
     // 2. Compact hairlines (when timeGaps OFF): computed backgroundImage must be "none" on rows adjacent to groups!
     await ev(`(() => { const s = JSON.parse(localStorage.getItem("t3x:settings:v1")); window.dispatchEvent(new StorageEvent("storage", { key: "t3x:settings:v1", newValue: JSON.stringify({ ...s, timeGaps: false }) })); return 1; })()`);
@@ -521,7 +632,8 @@ test("thread groups sort inline with threads across Result Groups, Working, Snoo
         rf1: attrs("rf-1"),            // follows g-unknown -> first, bg none (no hairline touching group!)
         rf2: attrs("rf-2"),            // follows g-rf-mid -> first, bg none (beats DOM rf-1 + rf-2 rule!)
         rfDragDn: attrs("rf-drag-dn"), // follows rf-2 -> mid, hairline gradient!
-        need2: attrs("need-2"),        // follows collapsed g-need-col -> first, bg none!
+        need2: attrs("need-2"),
+        need3: attrs("need-3"),
       };
     })()`);
     assert.equal(edges.rfDragUp.first, true);
@@ -532,8 +644,10 @@ test("thread groups sort inline with threads across Result Groups, Working, Snoo
     assert.equal(edges.rf2.bg, "none", "DOM-adjacent loose row after interleaved group has zero computed hairline");
     assert.equal(edges.rfDragDn.mid, true);
     assert.match(edges.rfDragDn.bg, /linear-gradient/, "Adjacent visual loose rows keep compact hairline");
-    assert.equal(edges.need2.first, true);
-    assert.equal(edges.need2.bg, "none");
+    assert.equal(edges.need2.mid, true);
+    assert.match(edges.need2.bg, /linear-gradient/);
+    assert.equal(edges.need3.first, true);
+    assert.equal(edges.need3.bg, "none");
 
     // 3. Safety: visual-order ArrowDown/Up/Home/End (entering closed group previews!), inner-button non-hijack,
     //    per-section sweep guard, Cmd-click (NO jump) vs Shift-click (DOM snap + Escape restore)!
@@ -543,10 +657,12 @@ test("thread groups sort inline with threads across Result Groups, Working, Snoo
       const press = (k) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
       press("ArrowDown");
       const afterDown1 = document.activeElement.getAttribute("data-sidebar-row");
+      press("ArrowDown");
+      const afterDown2 = document.activeElement.getAttribute("data-sidebar-row");
       // g-need-col has a Closed Group Preview: ArrowDown MUST enter the preview (not skip it!)
       press("ArrowDown");
       const enteredPreview = Boolean(document.activeElement.closest('[data-t3x="group-preview"]'));
-      // Advance through preview buttons until leaving the preview into visual next row (need-2)
+      // Advance through preview buttons until leaving the preview into visual next row (need-3)
       for (let i = 0; i < 6 && document.activeElement.closest('[data-t3x="group-preview"]'); i++) press("ArrowDown");
       const afterPreviewExit = document.activeElement.getAttribute("data-sidebar-row");
       press("ArrowUp");
@@ -583,13 +699,14 @@ test("thread groups sort inline with threads across Result Groups, Working, Snoo
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       const restoredOrder = getComputedStyle(rf1Li).order;
       return {
-        afterDown1, enteredPreview, afterPreviewExit, afterUp1, atHome, atEnd, stayedOnInnerBtn,
+        afterDown1, afterDown2, enteredPreview, afterPreviewExit, afterUp1, atHome, atEnd, stayedOnInnerBtn,
         sweep, beforeOrder, cmdOrder, cmdHdrDisplay, selectingOrder, rgHdrDisplay, snapMidBg, restoredOrder,
       };
     })()`);
-    assert.equal(safety.afterDown1, "group:active:g-need-col", "ArrowDown moves in visual order from need-1 to interleaved group");
+    assert.equal(safety.afterDown1, "env:need-2");
+    assert.equal(safety.afterDown2, "group:active:g-need-col", "ArrowDown reaches the group after the 2h request");
     assert.equal(safety.enteredPreview, true, "ArrowDown enters Closed Group Preview instead of skipping it");
-    assert.equal(safety.afterPreviewExit, "env:need-2", "ArrowDown exits Closed Group Preview into visual next row (need-2)");
+    assert.equal(safety.afterPreviewExit, "env:need-3", "ArrowDown exits the preview into the 4d request");
     assert.equal(safety.afterUp1, "group:active:g-need-col", "ArrowUp reverses cleanly in visual order");
     assert.equal(safety.atHome, "env:need-1", "Home jumps to first visual sidebar row");
     assert.ok(safety.atEnd && safety.atEnd !== "env:need-1", "End jumps to last visual sidebar row");
@@ -623,7 +740,7 @@ test("thread groups sort inline with threads across Result Groups, Working, Snoo
 
     // 4. Reduced motion honored on [data-t3x="group-age"] (not overridden by later rule!)
     await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
-    const rmDur = await ev(`getComputedStyle(document.querySelector('button[data-sidebar-row="group:active:g-rf-mid"] [data-t3x="group-age"]')).transitionDuration`);
+    const rmDur = await ev(`getComputedStyle(document.querySelector('button[data-sidebar-row="group:active:g-need-col"] [data-t3x="group-age"]')).transitionDuration`);
     assert.equal(rmDur, "0s", "prefers-reduced-motion disables group-age opacity transition");
     await send("Emulation.setEmulatedMedia", { features: [] });
 
@@ -646,7 +763,7 @@ test("thread groups sort inline with threads across Result Groups, Working, Snoo
       const lum = ([r,g,b]) => [r,g,b].map(v => { v /= 255; return v <= 0.03928 ? v/12.92 : Math.pow((v+0.055)/1.055, 2.4); }).reduce((a,v,i) => a + v*[0.2126,0.7152,0.0722][i], 0);
       const ratio = (a, b) => { const la = lum(a), lb = lum(b); return (Math.max(la,lb)+0.05)/(Math.min(la,lb)+0.05); };
       const out = [];
-      const ageEl = document.querySelector('button[data-sidebar-row="group:active:g-rf-mid"] [data-t3x="group-age"]');
+      const ageEl = document.querySelector('button[data-sidebar-row="group:active:g-need-col"] [data-t3x="group-age"]');
       for (const th of themes) {
         document.documentElement.className = th.cls;
         for (const [k, v] of Object.entries(th.vars)) document.documentElement.style.setProperty(k, v);
